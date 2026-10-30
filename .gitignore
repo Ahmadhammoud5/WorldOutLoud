@@ -1,0 +1,27 @@
+# Python environment
+.venv/
+__pycache__/
+*.pyc
+
+# AI models
+models/
+*.gguf
+*.bin
+*.safetensors
+
+# Test recordings
+tests/audio/
+tests/video/
+
+# Database files
+*.db
+*.sqlite3
+
+# Environment variables and secrets
+.env
+.env.*
+
+# IDE and operating system
+.vscode/
+.idea/
+.DS_Store
