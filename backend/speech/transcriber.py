@@ -60,6 +60,8 @@ def decode_audio(data: bytes) -> np.ndarray:
 
 
 class SpeechTranscriber:
+    model_name = "faster-whisper-base"
+
     def __init__(self, model_path: Path = LOCAL_MODEL_PATH) -> None:
         self.model_path = model_path
         self._model = None

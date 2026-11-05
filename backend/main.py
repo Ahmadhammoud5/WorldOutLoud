@@ -12,9 +12,11 @@ from ollama import AsyncClient
 from starlette.concurrency import run_in_threadpool
 
 from backend.ai.ollama_client import AssistantError, VisualAssistant
+from backend.assistant.frames import FrameProvider, SuppliedImageProvider, VisualFrame
+from backend.assistant.orchestrator import AssistantWorkflow, WorkflowError
 from backend.config import Settings
 from backend.images import MAX_IMAGE_BYTES, SUPPORTED_CONTENT_TYPES, validate_image
-from backend.schemas import AnswerResponse, HealthResponse, TranscriptionResponse
+from backend.schemas import AnswerResponse, AssistantResponse, HealthResponse, TranscriptionResponse
 from backend.speech.transcriber import MAX_AUDIO_BYTES, SpeechTranscriber, TranscriptionError
 
 
@@ -28,13 +30,14 @@ async def lifespan(app: FastAPI):
     )
     app.state.assistant = VisualAssistant(client, settings.model)
     app.state.transcriber = SpeechTranscriber()
+    app.state.frame_provider = SuppliedImageProvider()
     try:
         yield
     finally:
         await client.close()
 
 
-app = FastAPI(title="WorldOutLoud AI Backend", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="WorldOutLoud AI Backend", version="0.3.0", lifespan=lifespan)
 TEST_UI_DIRECTORY = Path(__file__).resolve().parents[1] / "web" / "local-test"
 app.mount("/test-assets", StaticFiles(directory=TEST_UI_DIRECTORY), name="test-assets")
 
@@ -50,6 +53,18 @@ def get_assistant(request: Request) -> VisualAssistant:
 
 def get_transcriber(request: Request) -> SpeechTranscriber:
     return request.app.state.transcriber
+
+
+def get_frame_provider(request: Request) -> FrameProvider:
+    return request.app.state.frame_provider
+
+
+def get_assistant_workflow(
+    transcriber: Annotated[SpeechTranscriber, Depends(get_transcriber)],
+    vision: Annotated[VisualAssistant, Depends(get_assistant)],
+    frames: Annotated[FrameProvider, Depends(get_frame_provider)],
+) -> AssistantWorkflow:
+    return AssistantWorkflow(transcriber, vision, frames)
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -97,4 +112,23 @@ async def transcribe(
     try:
         return await run_in_threadpool(transcriber.transcribe, audio_bytes)
     except TranscriptionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/assistant/ask", response_model=AssistantResponse)
+async def assistant_ask(
+    audio: Annotated[UploadFile, File(description="Question recording; at most 10 MiB and 60 seconds")],
+    image: Annotated[UploadFile, File(description="Visual evidence: JPEG, PNG, or WebP; at most 10 MiB / 20 MP")],
+    workflow: Annotated[AssistantWorkflow, Depends(get_assistant_workflow)],
+) -> AssistantResponse:
+    try:
+        image_bytes = await image.read(MAX_IMAGE_BYTES + 1)
+        audio_bytes = await audio.read(MAX_AUDIO_BYTES + 1)
+    finally:
+        await image.close()
+        await audio.close()
+
+    try:
+        return await workflow.ask(audio_bytes, VisualFrame(image_bytes, image.content_type or ""))
+    except (TranscriptionError, AssistantError, WorkflowError) as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

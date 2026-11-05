@@ -2,9 +2,13 @@
 
 Milestone 1 sends **one image and one text question** to your local
 `qwen3-vl:4b-instruct` model through Ollama. Milestone 2 adds **audio transcription**
-with the existing local faster-whisper Base model on CPU. There is no database,
-retrieval, object detector, or streaming yet. The two endpoints are independent;
-transcription does not automatically call `/ask`.
+with the existing local faster-whisper Base model on CPU. Milestone 3 adds
+**`POST /assistant/ask`**: audio + image -> Whisper -> frame provider -> Qwen3-VL
+-> one JSON response. The standalone `/ask` and `/transcribe` APIs remain
+independent. No database, object detector or streaming is implemented.
+
+See the [Milestone 3 request/response and integration contracts](../docs/ASSISTANT_API.md)
+for Karim's client and Mira's future frame provider.
 
 For a combined browser workflow, open **http://127.0.0.1:8000/test** after starting
 FastAPI. The [local testing page instructions](../web/local-test/README.md) cover
@@ -329,6 +333,16 @@ files, silence, and load/inference failures (including lazy segment iteration).
 No test recording or model weights are required by the automated suite, and it
 does not download files. Real endpoint requests are still needed to assess model
 accuracy on actual images and recordings.
+
+Milestone 3 adds 27 orchestration tests, bringing the suite to **68 tests**.
+They cover the combined upload/response contract, stage timings, invalid files
+and limits, silence/overlong questions, STT and Ollama failures, worker-thread
+execution, preservation of language and safety instructions, shared model-service
+reuse, frame-provider replacement/no-result/failure, and legacy routes.
+All 68 tests passed on November 5, 2026. The existing Chrome smoke suite also
+passed against the real standalone services after adding the unified endpoint.
+The [Milestone 3 API documentation](../docs/ASSISTANT_API.md) records the real
+unified HTTP result and integration details.
 
 Verification on November 4, 2026: all 20 automated tests passed. A real HTTP
 request through Uvicorn and local `qwen3-vl:4b-instruct` returned
