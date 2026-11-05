@@ -10,3 +10,9 @@ class HealthResponse(BaseModel):
 class AnswerResponse(BaseModel):
     answer: str
     model: str
+
+
+class TranscriptionResponse(BaseModel):
+    text: str
+    language: str | None
+    transcription_seconds: float

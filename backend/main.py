@@ -1,17 +1,21 @@
 """Run from the repository root: python -m uvicorn backend.main:app --reload."""
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from ollama import AsyncClient
 from starlette.concurrency import run_in_threadpool
 
 from backend.ai.ollama_client import AssistantError, VisualAssistant
 from backend.config import Settings
 from backend.images import MAX_IMAGE_BYTES, SUPPORTED_CONTENT_TYPES, validate_image
-from backend.schemas import AnswerResponse, HealthResponse
+from backend.schemas import AnswerResponse, HealthResponse, TranscriptionResponse
+from backend.speech.transcriber import MAX_AUDIO_BYTES, SpeechTranscriber, TranscriptionError
 
 
 @asynccontextmanager
@@ -23,17 +27,29 @@ async def lifespan(app: FastAPI):
         trust_env=False,
     )
     app.state.assistant = VisualAssistant(client, settings.model)
+    app.state.transcriber = SpeechTranscriber()
     try:
         yield
     finally:
         await client.close()
 
 
-app = FastAPI(title="WorldOutLoud AI Backend", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="WorldOutLoud AI Backend", version="0.2.0", lifespan=lifespan)
+TEST_UI_DIRECTORY = Path(__file__).resolve().parents[1] / "web" / "local-test"
+app.mount("/test-assets", StaticFiles(directory=TEST_UI_DIRECTORY), name="test-assets")
+
+
+@app.get("/test", include_in_schema=False)
+async def local_test_page() -> FileResponse:
+    return FileResponse(TEST_UI_DIRECTORY / "index.html")
 
 
 def get_assistant(request: Request) -> VisualAssistant:
     return request.app.state.assistant
+
+
+def get_transcriber(request: Request) -> SpeechTranscriber:
+    return request.app.state.transcriber
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -66,3 +82,19 @@ async def ask(
     except AssistantError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     return AnswerResponse(answer=answer, model=assistant.model)
+
+
+@app.post("/transcribe", response_model=TranscriptionResponse)
+async def transcribe(
+    audio: Annotated[UploadFile, File(description="Audio recording; at most 10 MiB and 60 seconds")],
+    transcriber: Annotated[SpeechTranscriber, Depends(get_transcriber)],
+) -> TranscriptionResponse:
+    try:
+        audio_bytes = await audio.read(MAX_AUDIO_BYTES + 1)
+    finally:
+        await audio.close()
+
+    try:
+        return await run_in_threadpool(transcriber.transcribe, audio_bytes)
+    except TranscriptionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

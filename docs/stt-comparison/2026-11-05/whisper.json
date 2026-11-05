@@ -1,0 +1,158 @@
+{
+  "engine": "whisper",
+  "python": "C:\\Users\\user\\Desktop\\MultimediaAI\\.venv\\Scripts\\python.exe",
+  "source": {
+    "source": "C:\\Users\\user\\Desktop\\MultimediaAI\\tests\\audio\\english.m4a",
+    "source_bytes": 185616,
+    "source_sha256": "07144b1b3e9c7e1e4bf16d4f467ce916af009787f8dcc0ca4013d88336436d3f",
+    "source_format": {
+      "codec": "aac",
+      "sample_rate": 48000,
+      "channels": 2
+    },
+    "pcm_file": "C:\\Users\\user\\Desktop\\MultimediaAI\\tests\\audio\\evaluation\\stt-comparison-2026-11-05\\english-16k-mono.npy",
+    "pcm_sha256": "2ae0cea28ab44a01521f007fdc66b42ff6d9cfba6b0da40521e6194d0bcd72cf",
+    "pcm_sample_rate": 16000,
+    "pcm_samples": 116394,
+    "audio_seconds": 7.274625,
+    "decode_seconds": 0.043034000002080575,
+    "preparation": "Full original recording decoded once with PyAV to mono float32 16kHz; no trimming or VAD.",
+    "reference_transcript": null,
+    "accuracy_score": null
+  },
+  "model": "C:\\Users\\user\\Desktop\\MultimediaAI\\models\\whisper-base",
+  "logical_processors": 16,
+  "settings": {
+    "device": "cpu",
+    "compute_type": "int8",
+    "cpu_threads": 4,
+    "num_workers": 1,
+    "local_files_only": true,
+    "beam_size": 1,
+    "best_of": 1,
+    "temperature": 0.0,
+    "language": null,
+    "vad_filter": false,
+    "condition_on_previous_text": false,
+    "resolved_compute_type": "int8_float32"
+  },
+  "package_versions": {
+    "faster-whisper": "1.2.1",
+    "ctranslate2": "4.8.4",
+    "av": "19.0.2",
+    "numpy": "2.5.4"
+  },
+  "imports_and_waveform_read_seconds": 0.261850000009872,
+  "model_loading": {
+    "wall_seconds": 0.33805279998341575,
+    "cpu_seconds": 0.875,
+    "mean_cpu_total_machine_percent": 16.177206638336635,
+    "mean_cpu_core_equivalents": 2.5883530621338617,
+    "baseline_working_set_bytes": 63549440,
+    "sampled_peak_working_set_bytes": 271794176,
+    "sampled_peak_private_bytes": 1220325376,
+    "os_lifetime_peak_working_set_bytes": 350720000
+  },
+  "trials": [
+    {
+      "trial": 1,
+      "state": "first inference",
+      "text": "What is in front of me? Can you describe the objects around me?",
+      "language": "en",
+      "language_probability": 0.7115371823310852,
+      "segments": [
+        {
+          "start": 0.0,
+          "end": 7.0,
+          "text": " What is in front of me? Can you describe the objects around me?"
+        }
+      ],
+      "wall_seconds": 0.799849400005769,
+      "cpu_seconds": 3.359375,
+      "mean_cpu_total_machine_percent": 26.250058760872438,
+      "mean_cpu_core_equivalents": 4.200009401739591,
+      "baseline_working_set_bytes": 208613376,
+      "sampled_peak_working_set_bytes": 328671232,
+      "sampled_peak_private_bytes": 1434943488,
+      "os_lifetime_peak_working_set_bytes": 350720000
+    },
+    {
+      "trial": 2,
+      "state": "warm",
+      "text": "What is in front of me? Can you describe the objects around me?",
+      "language": "en",
+      "language_probability": 0.7115371823310852,
+      "segments": [
+        {
+          "start": 0.0,
+          "end": 7.0,
+          "text": " What is in front of me? Can you describe the objects around me?"
+        }
+      ],
+      "wall_seconds": 0.7558274999901187,
+      "cpu_seconds": 3.015625,
+      "mean_cpu_total_machine_percent": 24.93645210083836,
+      "mean_cpu_core_equivalents": 3.9898323361341377,
+      "baseline_working_set_bytes": 237088768,
+      "sampled_peak_working_set_bytes": 321675264,
+      "sampled_peak_private_bytes": 1426993152,
+      "os_lifetime_peak_working_set_bytes": 350720000
+    },
+    {
+      "trial": 3,
+      "state": "warm",
+      "text": "What is in front of me? Can you describe the objects around me?",
+      "language": "en",
+      "language_probability": 0.7115371823310852,
+      "segments": [
+        {
+          "start": 0.0,
+          "end": 7.0,
+          "text": " What is in front of me? Can you describe the objects around me?"
+        }
+      ],
+      "wall_seconds": 0.8189714000036474,
+      "cpu_seconds": 3.28125,
+      "mean_cpu_total_machine_percent": 25.040938547925684,
+      "mean_cpu_core_equivalents": 4.0065501676681095,
+      "baseline_working_set_bytes": 237993984,
+      "sampled_peak_working_set_bytes": 329138176,
+      "sampled_peak_private_bytes": 1434132480,
+      "os_lifetime_peak_working_set_bytes": 350720000
+    },
+    {
+      "trial": 4,
+      "state": "warm",
+      "text": "What is in front of me? Can you describe the objects around me?",
+      "language": "en",
+      "language_probability": 0.7115371823310852,
+      "segments": [
+        {
+          "start": 0.0,
+          "end": 7.0,
+          "text": " What is in front of me? Can you describe the objects around me?"
+        }
+      ],
+      "wall_seconds": 0.9965206999913789,
+      "cpu_seconds": 4.0,
+      "mean_cpu_total_machine_percent": 25.087286195074803,
+      "mean_cpu_core_equivalents": 4.013965791211969,
+      "baseline_working_set_bytes": 238010368,
+      "sampled_peak_working_set_bytes": 333746176,
+      "sampled_peak_private_bytes": 1439424512,
+      "os_lifetime_peak_working_set_bytes": 350720000
+    }
+  ],
+  "warm_median_seconds": 0.8189714000036474,
+  "all_transcripts_identical": true,
+  "network_blocked": true,
+  "network_attempts": [],
+  "final_memory": {
+    "working_set": 237862912,
+    "peak_working_set": 350720000,
+    "private_bytes": 1342611456,
+    "peak_pagefile": 1439424512
+  },
+  "timing_scope": "Fresh-process model load measured separately; library imports and shared audio preparation excluded. OS file cache not cleared.",
+  "memory_scope": "Absolute process working set (interpreter, libraries and model), sampled every 20ms; OS peak also retained."
+}

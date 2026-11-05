@@ -1,8 +1,15 @@
 # WorldOutLoud: minimal AI backend
 
-This milestone sends **one image and one text question** to your local
-`qwen3-vl:4b-instruct` model through Ollama. There is no speech recognition,
-database, retrieval, object detector, or streaming yet.
+Milestone 1 sends **one image and one text question** to your local
+`qwen3-vl:4b-instruct` model through Ollama. Milestone 2 adds **audio transcription**
+with the existing local faster-whisper Base model on CPU. There is no database,
+retrieval, object detector, or streaming yet. The two endpoints are independent;
+transcription does not automatically call `/ask`.
+
+For a combined browser workflow, open **http://127.0.0.1:8000/test** after starting
+FastAPI. The [local testing page instructions](../web/local-test/README.md) cover
+camera/image input, microphone recording, transcription editing, and spoken answers.
+The page coordinates the two APIs; the backend endpoints remain independent.
 
 ## Run on Windows (PowerShell)
 
@@ -19,7 +26,10 @@ git branch --show-current
 
 On a fresh clone without `.venv`, create it first with `py -3.13 -m venv .venv`.
 The existing environment already contains the original project dependencies.
-This milestone adds only `python-multipart` (uploads) and `Pillow` (image validation).
+Milestone 1 added only `python-multipart` (uploads) and `Pillow` (image validation).
+Milestone 2 uses the already installed `faster-whisper`, `av`, and `numpy` packages;
+it adds no dependencies or models. No installation command is needed to test
+Milestone 2 in your existing environment.
 
 Check your existing model:
 
@@ -33,6 +43,7 @@ If the connection fails, open the installed Ollama application, or run
 `ollama serve` in a separate PowerShell window and leave it running. If it says
 the port is already in use, Ollama may already be running; check `/api/tags`.
 The backend never downloads models. Do not run `ollama pull` for this milestone.
+Ollama is needed for `/ask` only; `/transcribe` runs entirely without it.
 
 Start FastAPI in another PowerShell window, from the repository root:
 
@@ -180,7 +191,125 @@ Mira's retrieval can later supply image bytes to `VisualAssistant.answer()`;
 Karim can call the same HTTP API from his app. Those integrations are outside
 this milestone.
 
-Reference: [FastAPI forms and files](https://fastapi.tiangolo.com/tutorial/request-forms-and-files/)
+## Speech-to-text (Milestone 2)
+
+**Selected model: faster-whisper Base on CPU.** The Qwen3-ASR experiment was
+removed after evaluation; its separate environment and checkpoint are not part
+of this backend. The [archived comparison](../docs/STT_COMPARISON.md) preserves
+both transcripts, load/inference timings, CPU/RAM measurements and the decision.
+The local image + microphone testing page at `/test` remains available and uses
+the existing Qwen3-VL image model through Ollama.
+
+The existing model folder must contain nonempty `model.bin`, `config.json`,
+`tokenizer.json`, and `vocabulary.txt` files:
+
+```powershell
+Get-ChildItem .\models\whisper-base\
+```
+
+The service resolves this folder relative to the source code, not the shell's
+working directory. It does not use a model name to search the Hugging Face cache.
+Missing files produce a 503 error rather than a download. `/health` and `/ask`
+can still be used when the speech model is missing.
+
+Stop any previous FastAPI server with **Ctrl+C**, then start the updated backend
+from the repository root. Offline mode is optional additional protection:
+
+```powershell
+Set-Location 'C:\Users\user\Desktop\MultimediaAI'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+In another PowerShell window, send the existing recording:
+
+```powershell
+Set-Location 'C:\Users\user\Desktop\MultimediaAI'
+curl.exe --max-time 120 -sS 'http://127.0.0.1:8000/transcribe' `
+  -F 'audio=@tests/audio/english.m4a;type=audio/mp4'
+```
+
+Or open <http://127.0.0.1:8000/docs>, expand **POST /transcribe**, click **Try it
+out**, select an audio recording in the **audio** field, and execute. WAV, MP3,
+M4A, FLAC, OGG, and WebM audio are suitable formats when their codec is supported
+by the installed PyAV decoder. Actual decoded contents are validated rather than
+trusting the filename or supplied media type. A separate FFmpeg executable is
+not required for the installed PyAV package.
+
+Example response from the existing recording:
+
+```json
+{
+  "text": "What is in front of me? Can you describe the objects around me?",
+  "language": "en",
+  "transcription_seconds": 1.129
+}
+```
+
+- `text` contains the recognized speech in its original language; no translation
+  is requested.
+- `language` is Whisper's detected language code, for example `en`, `fr`, or `ar`.
+  It is `null` when no text is recognized. Detection on short or noisy clips can
+  be inaccurate.
+- `transcription_seconds` measures service processing time, including decoding,
+  inference, any wait for the previous transcription, and the initial model load.
+  It excludes HTTP upload time and is **not** the recording's duration.
+
+The service accepts recordings up to **10 MiB and 60 seconds**. It stops decoding
+when the sample limit is exceeded instead of decoding an arbitrarily long file.
+The upload size check applies after multipart parsing, as with `/ask`.
+
+| HTTP status | Speech endpoint meaning |
+| --- | --- |
+| 400 | Empty, unreadable, invalid, or sample-free audio |
+| 413 | Recording exceeds 10 MiB or 60 seconds |
+| 422 | Required `audio` upload is missing or is not a file |
+| 500 | Whisper inference failed; internal details stay in server logs |
+| 503 | Local model files are missing, incomplete, or could not be loaded |
+
+A successfully decoded recording without recognized speech returns 200 with
+empty `text` and `language: null`. Digital silence is handled without loading
+Whisper. Noise or low-volume audio can still cause recognition mistakes.
+
+To check a missing input:
+
+```powershell
+curl.exe -sS -i -X POST 'http://127.0.0.1:8000/transcribe'
+# Expected: 422 with a JSON detail field.
+```
+
+To check invalid contents, upload an ordinary text file through `/docs` as the
+`audio` field; expect 400.
+
+### Speech architecture
+
+```text
+POST /transcribe (audio file)
+    -> main.py: bounded upload read and close
+    -> worker thread: speech/transcriber.py
+        -> decode/resample to 16 kHz mono float32
+        -> lazy-load models/whisper-base/ on CPU with INT8
+        -> consume all Whisper segments and detect language
+    -> schemas.py: return {text, language, transcription_seconds}
+```
+
+`SpeechTranscriber` reuses one model instance per server process. Its lock allows
+one recording at a time and prevents concurrent first requests from loading two
+copies. Decoding, model loading, and inference run off the async event loop, so
+they do not synchronously block `/ask` or `/health`; CPU resource contention can
+still affect latency. Use one Uvicorn worker for this milestone.
+
+The model is explicitly configured with `device="cpu"`, `compute_type="int8"`,
+four CPU threads, one model worker, and `local_files_only=True`. The runtime may
+report `int8_float32` on CPU. Greedy decoding (`beam_size=1`, `best_of=1`,
+`temperature=0`) is a simple starting point for short questions. Voice activity
+detection is disabled, so this service does not load an additional VAD model.
+Uploaded audio and transcripts are not stored by the application; multipart
+uploads may use temporary spooled files, which are closed after reading.
+
+References: [faster-whisper usage and CPU settings](https://github.com/SYSTRAN/faster-whisper),
+[FastAPI forms and files](https://fastapi.tiangolo.com/tutorial/request-forms-and-files/),
 and [Ollama image inputs](https://docs.ollama.com/capabilities/vision).
 
 ## Automated tests
@@ -188,16 +317,46 @@ and [Ollama image inputs](https://docs.ollama.com/capabilities/vision).
 From the repository root:
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p test_backend.py -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
-The tests use the real Ollama SDK with a mocked HTTP transport. They check image
-serialization, validation, response handling, and upstream failures without a
-running model or downloads. A real `/ask` request is still needed to assess the
-installed model's visual answers.
+The original 20 tests use the real Ollama SDK with a mocked HTTP transport.
+They check image serialization, validation, response handling, and upstream
+failures. The 21 speech tests decode generated in-memory WAV recordings with the
+real decoder while mocking Whisper inference. They check CPU/local-only settings,
+model reuse, language/text/timing, upload and duration limits, missing model
+files, silence, and load/inference failures (including lazy segment iteration).
+No test recording or model weights are required by the automated suite, and it
+does not download files. Real endpoint requests are still needed to assess model
+accuracy on actual images and recordings.
 
 Verification on November 4, 2026: all 20 automated tests passed. A real HTTP
 request through Uvicorn and local `qwen3-vl:4b-instruct` returned
 `The large square is red.` for a synthetic 384 x 384 red-square image in about
 14.7 seconds. `/health` and `/docs` also returned 200. This is a smoke test,
 not an accuracy or performance benchmark for real scenes or other languages.
+
+Milestone 2 verification on November 4, 2026: all 41 automated tests passed.
+A real request to `/transcribe` through FastAPI's in-process test client used
+the local model and `tests/audio/english.m4a` (7.275 seconds). It returned 200,
+detected `en`, and recognized `What is in front of me? Can you describe the
+objects around me?` in 1.129 seconds, including initial model loading. Execution
+was confirmed as CPU (`int8_float32`). Offline mode was enabled and model/tokenizer
+download functions were blocked during that test. This is one smoke test, not an
+accuracy benchmark for other languages or noisy recordings.
+
+Final Milestone 2 verification on November 5, 2026, after removing the Qwen-ASR
+experiment: all **41 automated tests passed** (20 image/API tests and 21 speech
+tests). `pip check` found no broken requirements, the testing page's JavaScript
+syntax check passed, and all four archived comparison JSON files parsed
+successfully. The original FastAPI environment and Whisper checkpoint were
+retained; the Qwen-ASR-only files occupied approximately 3.14 GB before removal.
+
+The existing headless Chrome smoke suite also passed against the real local
+Whisper and Qwen3-VL endpoints. It replayed the existing recording through a
+simulated microphone, recognized the English question, and received an image
+answer. It also covered review/edit/resend, audio upload, camera capture and
+cleanup, denied permissions, recording API/format failures, backend errors,
+empty speech, narrow layouts and mocked French/Arabic UI/voice selection.
+Physical devices, audible playback and multilingual accuracy remain manual
+checks; no new recordings or model downloads were required.

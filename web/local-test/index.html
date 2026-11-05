@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WorldOutLoud · Local testing</title>
+  <link rel="stylesheet" href="/test-assets/styles.css">
+  <script src="/test-assets/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="eyebrow">LOCAL TESTING</div>
+      <h1>WorldOutLoud</h1>
+      <p class="intro">Choose a scene. Ask a question. Hear the answer.</p>
+      <p class="muted">Whisper Base on CPU → Qwen3-VL through Ollama → browser speech</p>
+    </header>
+
+    <div id="status" class="status" role="status" aria-live="polite">Choose an image to start.</div>
+    <div id="error" class="error" role="alert" hidden></div>
+
+    <div class="workspace">
+      <section class="card" aria-labelledby="scene-title">
+        <div class="section-heading"><span class="step">1</span><h2 id="scene-title">Your scene</h2></div>
+        <div class="preview">
+          <p id="image-placeholder">Upload an image or take a photo<br>with your laptop camera.</p>
+          <img id="image-preview" alt="Selected scene for the next question" hidden>
+          <video id="camera-preview" autoplay playsinline muted aria-label="Live camera preview" hidden></video>
+        </div>
+        <p id="image-name" class="muted">No image selected.</p>
+        <label for="image-file">Upload an image</label>
+        <input id="image-file" type="file" accept="image/jpeg,image/png,image/webp">
+        <p class="hint">JPEG, PNG, or WebP · up to 10 MiB / 20 MP</p>
+        <div class="actions">
+          <button id="camera-start" type="button">Use camera</button>
+          <button id="camera-capture" class="primary" type="button" disabled>Capture photo</button>
+          <button id="camera-close" type="button" disabled>Close camera</button>
+        </div>
+        <p class="hint">Capture selects one photo and turns the camera off.</p>
+      </section>
+
+      <section class="card" aria-labelledby="question-title">
+        <div class="section-heading"><span class="step">2</span><h2 id="question-title">Your question</h2></div>
+        <div class="actions">
+          <button id="record" class="primary" type="button" disabled>Record question</button>
+          <button id="record-stop" class="danger" type="button" disabled>Stop recording</button>
+          <span id="record-clock" class="muted" aria-live="off">00:00 / 00:55</span>
+        </div>
+        <p class="hint">Speak English, French, or Lebanese Arabic. Whisper detects the language automatically.</p>
+        <label class="checkbox"><input id="auto-ask" type="checkbox" checked> Automatically ask Qwen after transcription</label>
+        <p class="hint">Turn this off to edit first. You can also edit and resend after an answer.</p>
+
+        <details class="audio-upload">
+          <summary>Use an existing audio recording instead</summary>
+          <label for="audio-file">Audio file</label>
+          <input id="audio-file" type="file" accept="audio/*,.m4a,.webm,.ogg,.flac,.wav,.mp3" disabled>
+          <p class="hint">Up to 10 MiB / 60 seconds. Uses the same transcription flow.</p>
+        </details>
+
+        <label for="question">Transcription / editable question</label>
+        <textarea id="question" rows="4" maxlength="2000" dir="auto" placeholder="Your question will appear here. You can also type it."></textarea>
+        <div class="transcript-meta">Detected language: <strong id="detected-language">—</strong></div>
+        <details>
+          <summary>Original Whisper transcript</summary>
+          <p id="raw-transcript" class="preserve" dir="auto">No transcription yet.</p>
+        </details>
+        <button id="ask" class="primary ask-button" type="button" disabled>Ask with this question</button>
+      </section>
+    </div>
+
+    <section class="card answer-card" aria-labelledby="answer-title">
+      <div class="answer-heading">
+        <div class="section-heading"><span class="step">3</span><h2 id="answer-title">The answer</h2></div>
+        <div class="timings">
+          <div><span>Whisper processing</span><strong id="transcription-time">—</strong></div>
+          <div><span>AI request</span><strong id="ai-time">—</strong></div>
+        </div>
+      </div>
+      <p id="answer" class="answer preserve" dir="auto" aria-live="polite">Your answer will appear here.</p>
+      <div class="playback">
+        <div>
+          <label for="voice-language">Playback language</label>
+          <select id="voice-language">
+            <option value="auto">Automatic (from question / Whisper)</option>
+            <option value="en-US">English</option>
+            <option value="fr-FR">French</option>
+            <option value="ar-LB">Lebanese Arabic</option>
+          </select>
+        </div>
+        <div>
+          <label for="voice">Browser voice</label>
+          <select id="voice"><option value="">Automatic installed voice</option></select>
+        </div>
+        <div class="actions speech-actions">
+          <button id="speak" type="button" disabled>Speak answer</button>
+          <button id="speech-stop" type="button" disabled>Stop speaking</button>
+        </div>
+      </div>
+      <label class="checkbox"><input id="auto-speak" type="checkbox" checked> Speak answers automatically</label>
+      <p id="voice-status" class="hint" role="status">Only voices already available locally in your browser are used.</p>
+      <p class="hint">A Lebanese accent is not guaranteed; an available Arabic voice may be used. Whisper time excludes the upload; AI time includes the local HTTP request.</p>
+    </section>
+    <footer>Development tool only · images and audio go to your local backend · <a href="/docs">API documentation</a></footer>
+    <noscript><p class="error">Enable JavaScript to use the microphone, camera, and testing workflow.</p></noscript>
+  </main>
+</body>
+</html>
