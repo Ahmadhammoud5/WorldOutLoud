@@ -1,5 +1,13 @@
 # WorldOutLoud: minimal AI backend
 
+For current team ownership, fresh-clone setup and branching, start with the
+[root README](../README.md) and [AGENTS.md](../AGENTS.md). This file retains the
+backend milestone history; the current shared interface reference is
+[ASSISTANT_API.md](../docs/ASSISTANT_API.md), including Milestone 4 preparation.
+Local recordings/images referenced in historical examples are not in a fresh
+clone. Use your own consented files for manual inference; automated tests generate
+their fixtures and need none of those files.
+
 Milestone 1 sends **one image and one text question** to your local
 `qwen3-vl:4b-instruct` model through Ollama. Milestone 2 adds **audio transcription**
 with the existing local faster-whisper Base model on CPU. Milestone 3 adds
@@ -21,7 +29,7 @@ Run these commands from the repository root. Use the virtual environment's
 Python directly, so PowerShell activation permissions are not an issue.
 
 ```powershell
-Set-Location 'C:\Users\user\Desktop\MultimediaAI'
+# Run from your cloned WorldOutLoud repository root.
 git branch --show-current
 # Expected: feature/ahmad-ai-backend
 
@@ -52,7 +60,7 @@ Ollama is needed for `/ask` only; `/transcribe` runs entirely without it.
 Start FastAPI in another PowerShell window, from the repository root:
 
 ```powershell
-Set-Location 'C:\Users\user\Desktop\MultimediaAI'
+# Run from your cloned WorldOutLoud repository root.
 .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
@@ -85,7 +93,7 @@ The easiest option is <http://127.0.0.1:8000/docs>:
 Or use Windows' `curl.exe` (the `.exe` avoids PowerShell's older curl alias):
 
 ```powershell
-$imagePath = 'C:\Users\user\Pictures\scene.jpg' # Replace with an existing image
+$imagePath = 'C:\path\to\scene.jpg' # Replace with an existing consented image
 curl.exe --max-time 200 -sS -X POST 'http://127.0.0.1:8000/ask' `
   -F "image=@$imagePath;type=image/jpeg" `
   -F 'question=What is visible in this image?'
@@ -220,7 +228,7 @@ Stop any previous FastAPI server with **Ctrl+C**, then start the updated backend
 from the repository root. Offline mode is optional additional protection:
 
 ```powershell
-Set-Location 'C:\Users\user\Desktop\MultimediaAI'
+# Run from your cloned WorldOutLoud repository root.
 $env:HF_HUB_OFFLINE = '1'
 $env:TRANSFORMERS_OFFLINE = '1'
 .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
@@ -229,7 +237,7 @@ $env:TRANSFORMERS_OFFLINE = '1'
 In another PowerShell window, send the existing recording:
 
 ```powershell
-Set-Location 'C:\Users\user\Desktop\MultimediaAI'
+# Run from your cloned WorldOutLoud repository root.
 curl.exe --max-time 120 -sS 'http://127.0.0.1:8000/transcribe' `
   -F 'audio=@tests/audio/english.m4a;type=audio/mp4'
 ```

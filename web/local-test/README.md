@@ -3,6 +3,9 @@
 This is a development tool for Ahmad's backend milestones, separate from Karim's
 final app/dashboard. It is plain HTML, CSS, and JavaScript, served by the existing
 FastAPI app. There are no frontend dependencies, external assets, or build steps.
+For fresh-clone setup, start with the [root README](../../README.md). The local
+recordings/images referenced below are ignored fixtures from Ahmad's machine;
+use your own consented media if they are absent. Automated tests need no media files.
 
 ## Start on Windows
 
@@ -12,7 +15,7 @@ existing `qwen3-vl:4b-instruct` model must be listed by `ollama list`.
 Stop an older FastAPI process with Ctrl+C and start the current code:
 
 ```powershell
-Set-Location 'C:\Users\user\Desktop\MultimediaAI'
+# Run from your cloned WorldOutLoud repository root.
 $env:HF_HUB_OFFLINE = '1'
 $env:TRANSFORMERS_OFFLINE = '1'
 .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload

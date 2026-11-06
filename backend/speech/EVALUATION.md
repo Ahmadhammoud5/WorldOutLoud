@@ -58,7 +58,7 @@ comparison is practical rather than a controlled noise-only experiment.
 Start one backend process without reload or additional workers for measurement:
 
 ```powershell
-Set-Location 'C:\Users\user\Desktop\MultimediaAI'
+# Run from your cloned WorldOutLoud repository root.
 $env:HF_HUB_OFFLINE = '1'
 $env:TRANSFORMERS_OFFLINE = '1'
 .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
@@ -67,7 +67,7 @@ $env:TRANSFORMERS_OFFLINE = '1'
 Then, in another PowerShell window:
 
 ```powershell
-Set-Location 'C:\Users\user\Desktop\MultimediaAI'
+# Run from your cloned WorldOutLoud repository root.
 curl.exe --max-time 120 -sS 'http://127.0.0.1:8000/transcribe' `
   -F 'audio=@tests/audio/evaluation/en01_clean.m4a;type=audio/mp4'
 ```

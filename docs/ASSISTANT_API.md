@@ -381,6 +381,97 @@ established, return `None`. A retrospective question and an appropriate stored
 frame can pass through unchanged, but this backend does not verify their temporal
 relationship. Cross-user database search is not authorized by this contract.
 
+### Testing Mira's adapter without the mobile app
+
+Start from `develop` and create `feature/mira-vision-db` as described in the root
+[README](../README.md). Reuse Ahmad's `SpeechTranscriber`, `VisualAssistant` and
+`AssistantWorkflow`; implement only the frame-processing/retrieval adapter.
+The existing `tests/test_assistant.py` demonstrates dependency overrides and
+checks that the selected frame bytes, question and language reach the VLM.
+
+First run the baseline contracts with no models, database or phone:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+For an adapter integration test, use the following pattern in a test module.
+The sample uses the current real supplied-image provider so it runs before
+Mira's implementation exists. Replace `provider` with her adapter once ready,
+using controlled test storage/fixtures, not private user data. Speech and VLM
+inference remain mocked while the actual adapter, HTTP route, workflow and image
+decoder run. The generated square is explicitly a test fixture, never fallback
+evidence in production.
+
+```python
+import unittest
+from io import BytesIO
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from backend.assistant.frames import SuppliedImageProvider
+from backend.main import app, get_frame_provider
+from backend.schemas import TranscriptionResponse
+
+
+class AdapterContractTests(unittest.TestCase):
+    def test_selected_frame_reaches_vision(self):
+        output = BytesIO()
+        Image.new("RGB", (8, 8), "red").save(output, format="PNG")
+        image = output.getvalue()
+        provider = SuppliedImageProvider()  # Replace with Mira's real adapter.
+        transcript = TranscriptionResponse(
+            text="What is visible?", language="en", transcription_seconds=0.0
+        )
+        with patch("backend.speech.transcriber.SpeechTranscriber.transcribe", return_value=transcript):
+            with patch("backend.ai.ollama_client.VisualAssistant.answer", new_callable=AsyncMock,
+                       return_value="Test answer.") as answer:
+                with TestClient(app) as client:
+                    previous = app.dependency_overrides.copy()
+                    app.dependency_overrides[get_frame_provider] = lambda: provider
+                    try:
+                        reply = client.post("/assistant/ask", files={
+                            "audio": ("question.wav", b"mocked STT input", "audio/wav"),
+                            "image": ("scene.png", image, "image/png"),
+                        })
+                        self.assertEqual(reply.status_code, 200)
+                        answer.assert_awaited_once_with(image, "What is visible?")
+                    finally:
+                        app.dependency_overrides.clear()
+                        app.dependency_overrides.update(previous)
+```
+
+When the adapter chooses a stored frame, assert that `answer` received that
+fixture's bytes instead of the upload. Add real-adapter cases for relevant
+current/stored matches, missing matches, insufficient freshness/scope, driver
+failures and cancellation. `tests/frame_providers.py` contains test-only scripted
+and waiting providers; keep them out of production composition. Tests alone
+do not establish correct real-world retrieval or authorization.
+
+For manual model-backed checks, use `/docs` to upload your own consented image
+and recording, or the existing `/test` tool. Clones do not contain Ahmad's ignored
+recordings/screenshots; none are necessary for automated tests. Wiring the real
+adapter into `app.state.frame_provider` belongs in a coordinated composition
+change, with actual storage configuration and privacy policy supplied by Mira.
+
+### Karim's streaming and OCR handoff
+
+Start from `develop` on `feature/karim-mobile-web-ocr`. The three existing POST
+routes accept complete media files and return one JSON result. `/assistant/ask`
+does not return synthesized audio; native speech playback is Karim's component.
+For review/edit UX, `/transcribe` then `/ask` are already available and bypass
+database retrieval. Use the Swift examples above and the existing `/test` page
+to inspect the current wire behavior without building a second AI backend.
+
+No WebSocket, live video/session ingestion, OCR endpoint, frame-storage endpoint,
+or final dashboard exists yet. Agree those additions with Ahmad and Mira before
+implementing transport. Karim supplies PaddleOCR output; its fields, coordinates,
+language metadata and association with frame IDs/timestamps must be agreed with
+Mira, who stores/retrieves it. These are pending contracts, not accepted fields
+on the current assistant endpoints. Keep the current multipart APIs functional.
+
 ## Answer behavior
 
 The existing shared WorldOutLoud system prompt remains in use. It requests short
@@ -441,7 +532,7 @@ it is not already running (`ollama serve` or open the Ollama application).
 Start FastAPI in a terminal:
 
 ```powershell
-Set-Location 'C:\Users\user\Desktop\MultimediaAI'
+# Run from your cloned WorldOutLoud repository root.
 $env:HF_HUB_OFFLINE = '1'
 $env:TRANSFORMERS_OFFLINE = '1'
 .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
@@ -451,7 +542,7 @@ In another terminal, select the existing sample image, or replace its path with
 your own JPEG/PNG/WebP and matching MIME type:
 
 ```powershell
-Set-Location 'C:\Users\user\Desktop\MultimediaAI'
+# Run from your cloned WorldOutLoud repository root.
 curl.exe --max-time 240 -sS -X POST 'http://127.0.0.1:8000/assistant/ask' `
   -F 'audio=@tests/audio/english.m4a;type=audio/mp4' `
   -F 'image=@tests/audio/browser-test/scene.png;type=image/png'
@@ -498,13 +589,14 @@ Run all automated tests without a running model or new dependencies:
 The `.venv` launcher could not access its Microsoft Store base interpreter in
 this execution environment. Tests used the already installed Python 3.13 with
 the existing `.venv/Lib/site-packages` and offline flags, without changing the
-environment. The equivalent fallback invocation from the repository root is:
+environment. If your launcher has the same problem, use a working local Python
+3.13 executable (replace the placeholder below) from the repository root:
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path '.venv/Lib/site-packages').Path
 $env:HF_HUB_OFFLINE = '1'
 $env:TRANSFORMERS_OFFLINE = '1'
-& 'C:/Users/user/AppData/Local/Programs/Python/Python313/python.exe' -m unittest discover -s tests -p 'test_*.py' -v
+& 'C:/path/to/Python313/python.exe' -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 Still required with teammates: wire Mira's adapter and confirm retrieval
