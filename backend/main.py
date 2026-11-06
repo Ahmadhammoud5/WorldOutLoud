@@ -23,6 +23,7 @@ from backend.speech.transcriber import MAX_AUDIO_BYTES, SpeechTranscriber, Trans
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = Settings.from_env()
+    app.state.settings = settings
     client = AsyncClient(
         host=settings.ollama_host,
         timeout=httpx.Timeout(settings.ollama_timeout_seconds, connect=5.0),
@@ -60,11 +61,15 @@ def get_frame_provider(request: Request) -> FrameProvider:
 
 
 def get_assistant_workflow(
+    request: Request,
     transcriber: Annotated[SpeechTranscriber, Depends(get_transcriber)],
     vision: Annotated[VisualAssistant, Depends(get_assistant)],
     frames: Annotated[FrameProvider, Depends(get_frame_provider)],
 ) -> AssistantWorkflow:
-    return AssistantWorkflow(transcriber, vision, frames)
+    return AssistantWorkflow(
+        transcriber, vision, frames,
+        retrieval_timeout_seconds=request.app.state.settings.frame_retrieval_timeout_seconds,
+    )
 
 
 @app.get("/health", response_model=HealthResponse)

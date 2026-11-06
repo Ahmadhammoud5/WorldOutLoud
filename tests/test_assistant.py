@@ -4,8 +4,10 @@ import base64
 import json
 import unittest
 import wave
+from dataclasses import replace
 from io import BytesIO
 from threading import current_thread
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -19,6 +21,8 @@ from backend.images import MAX_IMAGE_BYTES
 from backend.main import app, get_frame_provider
 from backend.schemas import TranscriptionResponse
 from backend.speech.transcriber import MAX_AUDIO_BYTES, SpeechTranscriber, TranscriptionError
+from frame_providers import MockFrameProvider, WaitingFrameProvider
+from test_transcription import make_audio
 
 
 def image_bytes(color="red", format="PNG"):
@@ -79,13 +83,14 @@ class AssistantTests(unittest.TestCase):
         return provider
 
     def test_complete_response_and_separate_timings(self):
-        with patch("backend.assistant.orchestrator.perf_counter", side_effect=[10, 12, 15]):
+        with patch("backend.assistant.orchestrator.perf_counter", side_effect=[10, 11, 11.5, 12, 15]):
             response = self.ask()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {
             "question": "What is in front of me?", "language": "en", "answer": "A red square.",
             "speech_model": "faster-whisper-base", "vision_model": "qwen3-vl:4b-instruct",
-            "transcription_seconds": 0.25, "answering_seconds": 3.0, "total_seconds": 5.0,
+            "transcription_seconds": 0.25, "retrieval_seconds": 0.5,
+            "answering_seconds": 3.0, "total_seconds": 5.0,
         })
         self.transcriber.transcribe.assert_called_once_with(self.audio)
         payload = json.loads(self.requests[0].content)
@@ -234,10 +239,11 @@ class AssistantTests(unittest.TestCase):
 
     def test_retrieval_error_is_sanitized(self):
         self.provider().retrieve.side_effect = RuntimeError("private database credentials")
-        with self.assertLogs("backend.assistant.orchestrator", level="ERROR"):
+        with self.assertLogs("backend.assistant.orchestrator", level="ERROR") as logs:
             response = self.ask()
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("credentials", response.text)
+        self.assertNotIn("credentials", "\n".join(logs.output))
         self.assertEqual(self.requests, [])
 
     def test_retrieved_frame_is_validated_before_qwen(self):
@@ -291,6 +297,198 @@ class AssistantTests(unittest.TestCase):
             "question", "language", "answer", "speech_model", "vision_model",
             "transcription_seconds", "answering_seconds", "total_seconds",
         })
+        self.assertEqual(response["properties"]["retrieval_seconds"]["minimum"], 0)
+
+    def test_orchestration_with_real_audio_decode_and_mocked_inference(self):
+        model = Mock()
+        model.transcribe.return_value = (
+            iter([SimpleNamespace(text=" Where is the door? ")]),
+            SimpleNamespace(language="en"),
+        )
+        self.transcriber.transcribe.side_effect = SpeechTranscriber().transcribe
+        stored = VisualFrame(image_bytes("blue"), "image/png")
+        provider = MockFrameProvider(stored)
+        app.dependency_overrides[get_frame_provider] = lambda: provider
+        with patch.object(SpeechTranscriber, "_get_model", return_value=model):
+            response = self.ask(audio=make_audio(sample_rate=48000, channels=2))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["question"], "Where is the door?")
+        self.assertEqual(model.transcribe.call_args.args[0].size, 4000)
+        self.assertEqual(provider.requests[0].question, "Where is the door?")
+        self.assertEqual(base64.b64decode(json.loads(self.requests[0].content)["messages"][1]["images"][0]), stored.image)
+
+    def test_stored_frame_keeps_retrospective_question_and_language(self):
+        stored = VisualFrame(image_bytes("blue", format="JPEG"), "image/jpeg")
+        provider = MockFrameProvider(stored)
+        app.dependency_overrides[get_frame_provider] = lambda: provider
+        question = "Qu'est-ce qui était écrit sur la porte ?"
+        self.transcriber.transcribe.return_value = TranscriptionResponse(
+            text=question, language="fr", transcription_seconds=0.1
+        )
+        self.upstream_response = httpx.Response(
+            200, json={"message": {"role": "assistant", "content": "Je ne suis pas sûr."}}
+        )
+        response = self.ask()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["answer"], "Je ne suis pas sûr.")
+        self.assertEqual(response.json()["language"], "fr")
+        self.assertEqual(provider.requests, [FrameRequest(question, "fr", VisualFrame(self.image, "image/png"))])
+        payload = json.loads(self.requests[0].content)["messages"][1]
+        self.assertEqual(payload["content"], question)
+        self.assertEqual(base64.b64decode(payload["images"][0]), stored.image)
+
+    def test_sequential_requests_do_not_reuse_previous_evidence_or_language(self):
+        provider = MockFrameProvider(
+            VisualFrame(image_bytes("blue"), "image/png"), None,
+            RuntimeError("private retrieval details"), VisualFrame(image_bytes("green"), "image/png"),
+        )
+        app.dependency_overrides[get_frame_provider] = lambda: provider
+        for index, (text, language, status) in enumerate((
+            ("What did I just pass?", "en", 200), ("شو في قدامي؟", "ar", 404),
+            ("Que vois-tu ?", "fr", 503), ("What is here now?", None, 200),
+        )):
+            with self.subTest(index=index):
+                self.transcriber.transcribe.return_value = TranscriptionResponse(
+                    text=text, language=language, transcription_seconds=0.1
+                )
+                supplied = image_bytes((index * 50, 0, 0))
+                with patch("backend.assistant.orchestrator.logger.error"):
+                    response = self.ask(image=supplied, audio=f"audio-{index}".encode())
+                self.assertEqual(response.status_code, status)
+                request = provider.requests[-1]
+                self.assertEqual((request.question, request.language), (text, language))
+                self.assertEqual(request.supplied_frame.image, supplied)
+                if status == 200:
+                    self.assertEqual(response.json()["question"], text)
+                    self.assertEqual(response.json()["language"], language)
+        self.assertEqual(self.transcriber.transcribe.call_count, 4)
+        self.assertEqual(len(provider.requests), 4)
+        self.assertEqual(len(self.requests), 2)
+        sent = [base64.b64decode(json.loads(r.content)["messages"][1]["images"][0]) for r in self.requests]
+        self.assertEqual(sent, [image_bytes("blue"), image_bytes("green")])
+
+    def test_retrieval_timeout_cancels_provider_and_skips_vision(self):
+        provider = WaitingFrameProvider()
+        app.dependency_overrides[get_frame_provider] = lambda: provider
+        settings = replace(self.client.app.state.settings, frame_retrieval_timeout_seconds=0.01)
+        with patch.object(self.client.app.state, "settings", settings):
+            with self.assertLogs("backend.assistant.orchestrator", level="ERROR"):
+                response = self.ask()
+        self.assertEqual(response.status_code, 504)
+        self.assertEqual(response.json(), {
+            "detail": "Visual evidence retrieval timed out. Retry or check the retrieval service."
+        })
+        self.assertTrue(provider.cancelled)
+        self.assertEqual(self.requests, [])
+
+    def test_malformed_provider_results_are_sanitized(self):
+        for result in ("private frame URL", b"image bytes without MIME", {},
+                       VisualFrame("private base64", "image/png"), VisualFrame(self.image, None)):
+            with self.subTest(result_type=type(result).__name__):
+                provider = MockFrameProvider(result)
+                app.dependency_overrides[get_frame_provider] = lambda: provider
+                with self.assertLogs("backend.assistant.orchestrator", level="ERROR") as logs:
+                    response = self.ask()
+                self.assertEqual(response.status_code, 502)
+                self.assertIn("invalid frame", response.json()["detail"])
+                self.assertNotIn("private", response.text + "\n".join(logs.output))
+        self.assertEqual(self.requests, [])
+
+    def test_unusable_stored_frames_never_fall_back_to_uploaded_evidence(self):
+        for frame, status in ((VisualFrame(b"", "image/png"), 400),
+                              (VisualFrame(b"x" * (MAX_IMAGE_BYTES + 1), "image/png"), 413),
+                              (VisualFrame(image_bytes(format="GIF"), "image/png"), 400)):
+            with self.subTest(status=status):
+                provider = MockFrameProvider(frame)
+                app.dependency_overrides[get_frame_provider] = lambda: provider
+                self.assertEqual(self.ask().status_code, status)
+        self.assertEqual(self.requests, [])
+
+    def test_speech_failure_skips_retrieval_and_next_request_can_succeed(self):
+        provider = MockFrameProvider(VisualFrame(self.image, "image/png"))
+        app.dependency_overrides[get_frame_provider] = lambda: provider
+        self.transcriber.transcribe.side_effect = TranscriptionError(500, "Transcription failed. Check server logs and retry.")
+        self.assertEqual(self.ask().status_code, 500)
+        self.assertEqual(provider.requests, [])
+        self.transcriber.transcribe.side_effect = None
+        self.assertEqual(self.ask().status_code, 200)
+        self.assertEqual(len(provider.requests), 1)
+
+    def test_ollama_failure_does_not_reuse_previous_answer(self):
+        self.assertEqual(self.ask().status_code, 200)
+        self.upstream_error = httpx.ConnectError("private host")
+        response = self.ask()
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("answer", response.json())
+        self.upstream_error = None
+        self.assertEqual(self.ask().status_code, 200)
+        self.assertEqual(len(self.requests), 3)
+
+    def test_standalone_routes_bypass_retrieval_and_preserve_response_shapes(self):
+        provider = MockFrameProvider()
+        app.dependency_overrides[get_frame_provider] = lambda: provider
+        response = self.client.post("/ask", data={"question": "What is here?"}, files={
+            "image": ("scene.png", self.image, "image/png")
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"answer": "A red square.", "model": "qwen3-vl:4b-instruct"})
+        self.transcriber.transcribe.return_value = TranscriptionResponse(
+            text="", language=None, transcription_seconds=0.1
+        )
+        response = self.client.post("/transcribe", files={"audio": ("a.m4a", self.audio, "audio/mp4")})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"text": "", "language": None, "transcription_seconds": 0.1})
+        self.assertEqual(provider.requests, [])
+
+    def test_shared_service_errors_match_on_standalone_and_unified_routes(self):
+        self.transcriber.transcribe.side_effect = TranscriptionError(503, "Local speech unavailable.")
+        standalone = self.client.post("/transcribe", files={"audio": ("a.m4a", self.audio)})
+        unified = self.ask()
+        self.assertEqual((standalone.status_code, standalone.json()), (unified.status_code, unified.json()))
+        self.transcriber.transcribe.side_effect = None
+        self.upstream_error = httpx.ConnectError("private host")
+        standalone = self.client.post("/ask", data={"question": "What is here?"}, files={
+            "image": ("scene.png", self.image, "image/png")
+        })
+        unified = self.ask()
+        self.assertEqual((standalone.status_code, standalone.json()), (unified.status_code, unified.json()))
+
+    def test_all_post_routes_document_multipart_and_legacy_success_fields(self):
+        schema = self.client.get("/openapi.json").json()
+        for path, required in (("/assistant/ask", {"audio", "image"}),
+                               ("/ask", {"image", "question"}), ("/transcribe", {"audio"})):
+            with self.subTest(path=path):
+                operation = schema["paths"][path]["post"]
+                ref = operation["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"]
+                self.assertEqual(set(schema["components"]["schemas"][ref.split("/")[-1]]["required"]), required)
+        self.assertEqual(set(schema["components"]["schemas"]["AnswerResponse"]["required"]), {"answer", "model"})
+        self.assertEqual(set(schema["components"]["schemas"]["TranscriptionResponse"]["required"]),
+                         {"text", "language", "transcription_seconds"})
+
+    def test_mobile_style_multipart_bytes_and_utf8_text(self):
+        boundary = "WorldOutLoud-test-boundary"
+
+        def part(name, contents, mime, filename=None):
+            disposition = f'Content-Disposition: form-data; name="{name}"'
+            if filename:
+                disposition += f'; filename="{filename}"'
+            return (f"--{boundary}\r\n{disposition}\r\nContent-Type: {mime}\r\n\r\n".encode()
+                    + contents + b"\r\n")
+
+        headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        body = (part("audio", self.audio, "audio/mp4", "question.m4a")
+                + part("image", self.image, "image/png", "scene.png")
+                + f"--{boundary}--\r\n".encode())
+        self.assertEqual(self.client.post("/assistant/ask", content=body, headers=headers).status_code, 200)
+        self.transcriber.transcribe.assert_called_once_with(self.audio)
+        question = "شو في قدامي؟"
+        body = (part("question", question.encode("utf-8"), "text/plain; charset=utf-8")
+                + part("image", self.image, "image/png", "scene.png")
+                + f"--{boundary}--\r\n".encode())
+        self.assertEqual(self.client.post("/ask", content=body, headers=headers).status_code, 200)
+        self.assertEqual(json.loads(self.requests[-1].content)["messages"][1]["content"], question)
+        body = part("audio", self.audio, "audio/mp4", "question.m4a") + f"--{boundary}--\r\n".encode()
+        self.assertEqual(self.client.post("/transcribe", content=body, headers=headers).status_code, 200)
 
 
 if __name__ == "__main__":

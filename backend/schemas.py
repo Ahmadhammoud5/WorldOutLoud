@@ -25,5 +25,8 @@ class AssistantResponse(BaseModel):
     speech_model: str
     vision_model: str
     transcription_seconds: float = Field(ge=0)
+    retrieval_seconds: float = Field(
+        default=0.0, ge=0, description="Frame-provider elapsed time, excluding image validation"
+    )
     answering_seconds: float = Field(ge=0)
     total_seconds: float = Field(ge=0)

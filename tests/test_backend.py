@@ -12,6 +12,7 @@ from ollama import AsyncClient
 from PIL import Image
 
 from backend.images import MAX_IMAGE_BYTES
+from backend.config import Settings
 from backend.main import app
 
 
@@ -169,6 +170,16 @@ class BackendTests(unittest.TestCase):
     def test_non_json_ollama_response(self):
         self.upstream_response = httpx.Response(200, text="not JSON")
         self.assertEqual(self.ask().status_code, 502)
+
+    def test_retrieval_timeout_settings(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(Settings.from_env().frame_retrieval_timeout_seconds, 10.0)
+        with patch.dict("os.environ", {"FRAME_RETRIEVAL_TIMEOUT_SECONDS": "2.5"}):
+            self.assertEqual(Settings.from_env().frame_retrieval_timeout_seconds, 2.5)
+        for value in ("0", "-1", "nan", "inf", "not a number"):
+            with self.subTest(value=value), patch.dict("os.environ", {"FRAME_RETRIEVAL_TIMEOUT_SECONDS": value}):
+                with self.assertRaises(ValueError):
+                    Settings.from_env()
 
 
 if __name__ == "__main__":

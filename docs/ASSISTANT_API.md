@@ -1,4 +1,11 @@
-# Milestone 3: AI assistant orchestration
+# WorldOutLoud assistant API: integration preparation (Milestone 4)
+
+The backend is ready for adapter/client integration with mocked dependencies.
+Mira's retrieval system and Karim's phone app are not connected yet. Production
+still uses only the uploaded image; all simulated retrieval lives under `tests/`.
+Milestones 1–3 endpoints and multipart field names are preserved. Milestone 4 adds
+`retrieval_seconds` to successful `/assistant/ask` responses and bounds retrieval
+waits. Clients should ignore unknown JSON fields.
 
 ## Current request flow
 
@@ -15,7 +22,8 @@ making HTTP requests to `/transcribe` or `/ask`:
    serialized STT requests and inference stay off the async event loop.
 4. Trim the transcript without translating it. Stop if it is empty or exceeds
    the existing 2,000-character question limit. Preserve Whisper's language code.
-5. Ask the injected frame provider for visual evidence. The default provider
+5. Ask the injected frame provider for visual evidence with a configurable
+   timeout (10 seconds by default). The default provider
    returns the supplied image itself; it performs no search or database call.
 6. Validate any replacement frame, then await the existing
    `VisualAssistant.answer(image_bytes, question)` through local Ollama.
@@ -32,6 +40,21 @@ milestone does not replace that page or add a dashboard.
 
 This is a framework-independent HTTP API, not an iOS-specific integration.
 
+All three POST routes accept complete multipart requests, not JSON/base64:
+
+| Endpoint | Required parts | HTTP 200 JSON fields | Dependencies used |
+| --- | --- | --- | --- |
+| `/assistant/ask` | `audio` file + `image` file | `question`, `language`, `answer`, `speech_model`, `vision_model`, `transcription_seconds`, `retrieval_seconds`, `answering_seconds`, `total_seconds` | Whisper → frame provider → Ollama |
+| `/ask` | `image` file + `question` UTF-8 text | `answer`, `model` | Ollama directly; no retrieval or STT |
+| `/transcribe` | `audio` file | `text`, `language`, `transcription_seconds` | Whisper only; no retrieval or Ollama |
+
+`/ask` trims question text and requires 1–2,000 characters after trimming (the
+incoming field also has a 2,000-character limit). `/transcribe` returns original
+recognized text, without translation. All models run server-side. A successful
+`/health` only means the HTTP application is alive, not that models or retrieval
+are available. `/docs` and `/openapi.json` describe success and field validation
+schemas; the runtime error behavior is listed below.
+
 | Property | Contract |
 | --- | --- |
 | Method/path | `POST /assistant/ask` |
@@ -45,6 +68,8 @@ This is a framework-independent HTTP API, not an iOS-specific integration.
 Send the actual image MIME type. Audio is decoded by contents rather than
 trusting its extension/MIME. Multipart clients should generate the boundary;
 do not manually set a bare `Content-Type: multipart/form-data` without it.
+Convert iPhone HEIC images to JPEG before upload; HEIC is not supported. Send
+original encoded recording/image bytes, not filesystem paths, URLs or data URIs.
 
 Example response shape (illustrative text and timings):
 
@@ -56,6 +81,7 @@ Example response shape (illustrative text and timings):
   "speech_model": "faster-whisper-base",
   "vision_model": "qwen3-vl:4b-instruct",
   "transcription_seconds": 1.2,
+  "retrieval_seconds": 0.01,
   "answering_seconds": 7.5,
   "total_seconds": 8.72
 }
@@ -69,13 +95,14 @@ Example response shape (illustrative text and timings):
 | `speech_model` | Speech service identifier, currently `faster-whisper-base` |
 | `vision_model` | Actual configured Ollama model, currently `qwen3-vl:4b-instruct` |
 | `transcription_seconds` | Existing STT service elapsed time, including decode/resampling, lock wait and any first model load |
+| `retrieval_seconds` | Wall time awaiting the frame provider (including its I/O, selection and queueing); excludes validation of the returned image |
 | `answering_seconds` | Elapsed time around the awaited Ollama call, including local transport, any model loading/queueing and generation |
 | `total_seconds` | Workflow elapsed time after bounded upload reads, including image validation, STT, frame selection and answering |
 
 Times are nonnegative seconds rounded to three decimal places. Total time can
-exceed the two model-stage times because validation and frame selection also
-take time. Independent rounding can differ by a millisecond. These measurements
-exclude HTTP upload/multipart parsing and response delivery and are not GPU-only
+exceed the sum of the three stage times because image validation and workflow
+overhead also take time. Independent rounding can differ by a millisecond.
+These measurements exclude HTTP upload/multipart parsing and response delivery and are not GPU-only
 timings. The first request may include model loading.
 
 Karim's application owns camera capture/streaming, recording, upload UX and
@@ -103,7 +130,7 @@ stage fails; clients should show the error and allow retry/recapture.
 | 500 | Existing STT inference failed; internal details stay in backend logs |
 | 502 | Ollama failure, empty answer or invalid response |
 | 503 | Local Whisper unavailable, Ollama/model unavailable, or frame provider failed |
-| 504 | Ollama answering timed out |
+| 504 | Ollama answering or frame retrieval timed out; `detail` identifies the stage |
 
 Unlike standalone `/transcribe`, the unified endpoint returns 422 for silence or
 empty recognized text, because there is no question to send to vision. Existing
@@ -111,6 +138,162 @@ standalone behavior (200 with empty text and null language) is unchanged.
 File limits bound application reads after multipart parsing; they are not a
 global HTTP request-size limit. Uploaded files may be temporarily spooled by
 the framework and are closed after use.
+
+The 502 category also includes a frame-provider contract violation, such as a
+URL/string/dictionary instead of `VisualFrame`, or non-byte image data. A properly
+typed returned frame with invalid encoded contents still uses the existing
+400/413/415 validation errors. Provider failures return the same sanitized 503
+regardless of internal cause. Retrieval logs contain only a fixed failure message,
+without adapter exception text, credentials, media or transcript content.
+
+Representative errors (messages are English diagnostics; the answer follows the
+question's language through the existing model prompt):
+
+```json
+{"detail": "No visual evidence is available for this question."}
+```
+
+```json
+{"detail": "Visual evidence is unavailable. Retry or check the backend logs."}
+```
+
+```json
+{"detail": "Visual evidence retrieval timed out. Retry or check the retrieval service."}
+```
+
+For field-validation errors, `detail` is an array containing entries such as
+`{"loc": ["body", "audio"], "msg": "Field required", "type": "missing"}`; additional
+keys may be present. Clients must accept both string and array forms and use the
+HTTP status for control flow, rather than matching English strings. Do not speak
+an old answer after a failed request. On 400/413/415/422, correct or recapture the
+input. On 404, obtain suitable evidence. On 5xx, show the message and allow a
+deliberate retry; avoid repeated automatic retries that queue more model work.
+
+### Swift multipart examples for Karim
+
+These Foundation snippets are integration examples, not an app, recording client,
+or camera implementation. They use async `URLSession` and `Codable`; the example
+builder sets its own multipart boundary and preserves raw file bytes and UTF-8.
+Names, filenames and MIME types below are fixed application values, not user text.
+
+```swift
+import Foundation
+
+struct AssistantReply: Decodable {
+    let question: String
+    let language: String?
+    let answer: String
+    let speech_model: String
+    let vision_model: String
+    let transcription_seconds: Double
+    let retrieval_seconds: Double? // Also decodes older Milestone 3 servers.
+    let answering_seconds: Double
+    let total_seconds: Double
+}
+struct AnswerReply: Decodable {
+    let answer: String
+    let model: String
+}
+struct TranscriptionReply: Decodable {
+    let text: String
+    let language: String?
+    let transcription_seconds: Double
+}
+struct APIError: Decodable {
+    struct Issue: Decodable { let msg: String }
+    let message: String
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        if let text = try? values.decode(String.self, forKey: .detail) {
+            message = text
+        } else {
+            message = try values.decode([Issue].self, forKey: .detail)
+                .map { $0.msg }.joined(separator: "; ")
+        }
+    }
+    private enum CodingKeys: String, CodingKey { case detail }
+}
+struct BackendFailure: LocalizedError {
+    let status: Int
+    let message: String
+    var errorDescription: String? { "HTTP \(status): \(message)" }
+}
+struct Part {
+    let name: String
+    let filename: String?
+    let mime: String
+    let bytes: Data
+}
+
+func postMultipart<T: Decodable>(
+    baseURL: URL, path: String, parts: [Part], response: T.Type
+) async throws -> T {
+    let boundary = "WorldOutLoud-\(UUID().uuidString)"
+    var body = Data()
+    for part in parts {
+        var header = "--\(boundary)\r\n"
+        header += "Content-Disposition: form-data; name=\"\(part.name)\""
+        if let filename = part.filename { header += "; filename=\"\(filename)\"" }
+        header += "\r\nContent-Type: \(part.mime)\r\n\r\n"
+        body.append(Data(header.utf8))
+        body.append(part.bytes)
+        body.append(Data("\r\n".utf8))
+    }
+    body.append(Data("--\(boundary)--\r\n".utf8))
+    var request = URLRequest(url: baseURL.appendingPathComponent(path))
+    request.httpMethod = "POST"
+    request.timeoutInterval = 300 // Upload, STT, retrieval and Ollama.
+    request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    let (data, reply) = try await URLSession.shared.upload(for: request, from: body)
+    guard let http = reply as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+    guard http.statusCode == 200 else {
+        let message = (try? JSONDecoder().decode(APIError.self, from: data).message)
+            ?? "Backend request failed."
+        throw BackendFailure(status: http.statusCode, message: message)
+    }
+    return try JSONDecoder().decode(response, from: data)
+}
+```
+
+Use the same helper for the combined flow, transcription review, or a text question.
+The caller supplies `audioM4A: Data`, `imageJPEG: Data`, and the agreed `baseURL`:
+
+```swift
+func askRecordedQuestion(baseURL: URL, audioM4A: Data, imageJPEG: Data) async throws -> AssistantReply {
+    try await postMultipart(baseURL: baseURL, path: "assistant/ask", parts: [
+        Part(name: "audio", filename: "question.m4a", mime: "audio/mp4", bytes: audioM4A),
+        Part(name: "image", filename: "scene.jpg", mime: "image/jpeg", bytes: imageJPEG)
+    ], response: AssistantReply.self)
+}
+func transcribeForReview(baseURL: URL, audioM4A: Data) async throws -> TranscriptionReply {
+    try await postMultipart(baseURL: baseURL, path: "transcribe", parts: [
+        Part(name: "audio", filename: "question.m4a", mime: "audio/mp4", bytes: audioM4A)
+    ], response: TranscriptionReply.self)
+}
+func askTextQuestion(baseURL: URL, question: String, imageJPEG: Data) async throws -> AnswerReply {
+    try await postMultipart(baseURL: baseURL, path: "ask", parts: [
+        Part(name: "question", filename: nil, mime: "text/plain; charset=utf-8", bytes: Data(question.utf8)),
+        Part(name: "image", filename: "scene.jpg", mime: "image/jpeg", bytes: imageJPEG)
+    ], response: AnswerReply.self)
+}
+```
+
+Handle network/cancellation errors separately from `BackendFailure`. Display an
+empty `/transcribe` result as no speech and allow rerecording or editing. Native
+speech playback should use the returned answer and the appropriate language;
+`language` may be null and does not guarantee dialect accuracy. The small example
+builds multipart data in memory; account for those copies on the phone and enforce
+the upload limits before sending. A client timeout/cancellation does not guarantee
+that queued server/model work has stopped.
+
+Karim must provide a decodable recording (start with AAC in M4A or PCM WAV), an
+encoded JPEG/PNG/WebP capture, and a client that sends these exact field names,
+handles both error shapes, and ignores unknown response fields. Supply a real-device
+request/response sample for verification. Agree a reachable server URL and HTTPS,
+authentication and platform networking permissions before testing private user
+data. Native URLSession does not require browser CORS. No permissive CORS policy,
+public listener, ATS exception or authentication system has been added here.
 
 ## Frame provider contract for Mira
 
@@ -135,6 +318,11 @@ class FrameProvider(Protocol):
 The default `SuppliedImageProvider` returns `request.supplied_frame` unchanged.
 This is an adapter for the uploaded evidence, not a mocked retrieval system.
 
+The existing protocol supports both current camera uploads and previously stored
+frames without changing the HTTP fields or implementing a database in this
+backend. The uploaded frame remains required and is validated first; an
+audio-only historical query is not an endpoint supported by this milestone.
+
 Mira can provide an adapter implementing this protocol. It receives the actual
 question, language and supplied frame, then returns one actual relevant frame
 from her system, or `None` if appropriate evidence is unavailable. Returning a
@@ -145,8 +333,8 @@ explicit API/service change. Return encoded bytes, not database credentials,
 URLs, paths, object labels or a synthetic placeholder image.
 
 The workflow validates a replacement frame under the same byte, MIME and pixel
-limits. Adapter exceptions become a sanitized 503 and stay in server logs;
-`None` becomes 404 and skips Qwen. There is no automatic fallback after a provider
+limits. Adapter exceptions become a sanitized 503, with only a fixed failure
+message logged. `None` becomes 404 and skips Qwen. There is no automatic fallback after a provider
 reports no evidence or fails. A fallback to the supplied image, if desired,
 must be an explicit evidence-selection policy agreed with Mira.
 
@@ -155,14 +343,43 @@ in the lifespan, or override the `get_frame_provider` dependency. No changes to
 the speech service, vision service or workflow sequence are required. The
 provider is shared across requests, so its implementation must support
 concurrent calls. Use asynchronous I/O or offload blocking retrieval work within
-the adapter; do not block FastAPI's event loop.
+the adapter; do not block FastAPI's event loop. The workflow uses
+`asyncio.wait_for` and requests cancellation when its timeout expires, returning
+504. The default `FRAME_RETRIEVAL_TIMEOUT_SECONDS=10` can be changed before
+startup; it must be positive and finite, like `OLLAMA_TIMEOUT_SECONDS` (default
+180). The adapter must honor cancellation and configure its own I/O timeouts.
+Async cancellation cannot stop a blocking driver running in a worker thread;
+cleanup must not wait indefinitely or suppress cancellation.
+
+| Provider outcome | Workflow behavior |
+| --- | --- |
+| `request.supplied_frame` | Use the already validated camera/upload image |
+| A different `VisualFrame` with real stored image bytes | Validate it and use only that selected frame |
+| `None` (not found, insufficient evidence, or no frame with appropriate scope/freshness) | HTTP 404; skip Ollama, no fallback |
+| Exception (retrieval service/driver failure) | HTTP 503; skip Ollama, no fallback, sanitize diagnostic text |
+| Exceeded retrieval timeout | HTTP 504; request adapter cancellation and skip Ollama |
+| Wrong Python return type or field types | HTTP 502; skip Ollama |
+| Empty/damaged/oversize image or unsupported MIME in a `VisualFrame` | Existing 400/413/415 validation error; skip Ollama |
+
+Mira must supply an async adapter plus representative real frames and expected
+no-result/failure cases. It must materialize the encoded image bytes while
+enforcing the size limit during its own reads, map no suitable match to `None`,
+and raise on operational failures. Object detection, OCR, indexing and retrieval
+remain her responsibilities. Keep request media and transcripts out of adapter
+logs, caches and retained state unless a separate agreed privacy policy requires
+storage. The backend does not send audio to the provider.
 
 No database implementation, object detection, frame indexing, OCR, retrieval
 algorithm, invented frame metadata or database access is part of this milestone.
 Session IDs, capture timestamps, ownership and retrieval scope are not currently
 accepted. Agree those inputs with Mira and Karim before connecting real user
-data; the current interface makes no claims about current/historical frames or
-user-specific search scope.
+data; image bytes carry no verified capture time or owner. Mira must define
+which questions may use historical evidence and how to ensure current-view
+questions use fresh evidence. Do not return an old frame as proof of the user's
+current surroundings. If relevance, freshness or authorization cannot be
+established, return `None`. A retrospective question and an appropriate stored
+frame can pass through unchanged, but this backend does not verify their temporal
+relationship. Cross-user database search is not authorized by this contract.
 
 ## Answer behavior
 
@@ -178,6 +395,42 @@ These are model instructions, not guaranteed correctness or a verified safety
 filter. A language code is not an accuracy score. Multilingual/noisy speech and
 ambiguous scenes need independently checked examples; this implementation does
 not invent confidence values, word-error scores or visual information.
+
+## Performance preparation
+
+The three response stage timings use monotonic `perf_counter` measurements;
+there are no profiling dependencies or process-global request timers. Retrieval
+timing is measured around the provider await, not around returned-image decoding.
+Total timing begins inside the workflow after upload reads. Failed requests
+return their error contract without partial timing/answer fields. Standalone
+response shapes are unchanged; `/transcribe` already exposes its service timing,
+and client-side `/ask` elapsed time includes upload/validation plus Ollama.
+
+Likely bottlenecks, to verify using real workloads:
+
+| Resource/stage | Existing behavior and measurement guidance |
+| --- | --- |
+| CPU / STT | Four Whisper CPU threads; one locked transcription at a time per process. `transcription_seconds` includes lock queueing, decode and cold loading. Long audio and simultaneous callers increase wait time. Use one server worker initially; extra processes duplicate models/RAM. |
+| CPU / images | Full image validation decodes pixels off the event loop. An uploaded image and a replacement frame may both need validation. The 20 MP limit still permits about 60 MB for one RGB decode, before copies/runtime overhead. |
+| RAM / uploads | Up to 10 MiB of each uploaded file is read (plus one byte to detect oversize), plus decoded image buffers; multipart parsing can spool files. A 60-second mono float32 16 kHz waveform is about 3.84 MB, with additional chunk/concatenation buffers. Concurrent calls multiply memory use. |
+| Retrieval | Driver I/O, database selection and fetching encoded images contribute to `retrieval_seconds`. Mira should bound query/fetch time and avoid shared mutable request state. No database cost has been measured yet. |
+| GPU / VLM | Ollama manages GPU placement, CPU fallback, model loading and queueing. Model weights, image processing, context/KV memory and other GPU workloads can cause memory pressure or CPU offload. `answering_seconds` includes transport/loading/queueing/generation; it is not a GPU kernel timer. Five-minute `keep_alive` may retain model memory. |
+
+The archived [STT comparison](STT_COMPARISON.md) measured a 0.819-second warm
+Whisper median and about 334.5 MiB peak Python RAM for one English clip on the
+original laptop. The historical Milestone 3 smoke request below measured
+1.433-second STT and 0.561-second answering after warm-up, versus an earlier
+8.764-second total with cold models. These are prior observations with different
+cache states, not new Milestone 4 benchmarks or latency guarantees.
+
+For real integration, run one cold request, then at least three sequential warm
+requests with the same consented input. Record every stage time, client HTTP time,
+status and input sizes; use the warm median. Keep failures in the record. Use
+Windows Task Manager for Python CPU/working set and the Ollama process/GPU memory,
+or `ollama ps` to inspect model residency. Then try a small controlled concurrent
+load and compare queueing/memory before choosing deployment limits. Do not store
+raw recordings, frames or transcripts in performance logs by default. The mocked
+test suite verifies timer boundaries and isolation, not hardware throughput.
 
 ## Local test, using installed models
 
@@ -215,7 +468,53 @@ Run all automated tests without a running model or new dependencies:
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
-## Verification on November 5, 2026
+## Milestone 4 verification on November 6, 2026
+
+- **81 automated Python tests passed**: all 68 existing tests plus 13 integration
+  and reliability cases. The existing timing test now checks retrieval separately.
+  Coverage includes real audio/image decoding with mocked inference, current and
+  stored frame bytes, missing/unusable evidence, adapter errors and malformed
+  outputs, timeout/cancellation, multiple sequential requests and recovery,
+  language/error propagation, and legacy endpoint/OpenAPI response contracts.
+- Raw multipart bodies with CRLF boundaries, binary uploads and UTF-8 question
+  text passed against all three POST endpoints. They exercise the wire format
+  used by the Swift examples. No Swift toolchain is installed here, so those
+  snippets have not been compiled or run on an iPhone.
+- `pip check`, the unchanged testing page's JavaScript syntax check and
+  `git diff --check` passed. No dependencies or models were downloaded.
+- The existing local headless Chrome suite
+  (`tests/audio/browser-test/milestone3-check-ui.mjs`, an ignored local QA artifact)
+  passed against real installed Whisper/Ollama: simulated microphone, upload,
+  review/edit/resend, camera capture/cleanup, permission/API/format errors, empty
+  speech/backend failures, narrow layout and mocked French/Arabic voice routing.
+  Initial real microphone flow showed 2.211 s STT and 8.30 s client `/ask` time.
+- A separate real `/assistant/ask` request through Uvicorn used the unchanged
+  ignored English recording and synthetic scene fixture. HTTP 200 returned
+  `transcription_seconds: 1.403`, `retrieval_seconds: 0.0`,
+  `answering_seconds: 0.690`, `total_seconds: 2.094`; client elapsed was 2.307 s.
+  The supplied-image adapter's sub-millisecond retrieval rounded to zero; this
+  does not measure a database. These are smoke observations, not benchmarks.
+
+The `.venv` launcher could not access its Microsoft Store base interpreter in
+this execution environment. Tests used the already installed Python 3.13 with
+the existing `.venv/Lib/site-packages` and offline flags, without changing the
+environment. The equivalent fallback invocation from the repository root is:
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path '.venv/Lib/site-packages').Path
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+& 'C:/Users/user/AppData/Local/Programs/Python/Python313/python.exe' -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+Still required with teammates: wire Mira's adapter and confirm retrieval
+relevance/freshness/authorized scope on real frames; test Karim's actual encoded
+recordings and images over the agreed secure phone-to-server connection; verify
+physical camera/microphone and speech playback, multilingual/noisy input accuracy,
+ambiguous-scene behavior, and real CPU/RAM/GPU latency under representative load.
+No database, detection/OCR algorithm, iPhone app, stream or new frontend was built.
+
+## Historical Milestone 3 verification on November 5, 2026
 
 - All **68 automated tests passed**: the original 41 plus 27 orchestration tests.
   Automated inference/HTTP transport is mocked; audio and image validation use

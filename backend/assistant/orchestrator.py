@@ -1,5 +1,6 @@
 """Compose the existing speech and vision services without calling HTTP endpoints."""
 
+import asyncio
 import logging
 from time import perf_counter
 
@@ -33,10 +34,13 @@ class AssistantWorkflow:
         transcriber: SpeechTranscriber,
         vision: VisualAssistant,
         frames: FrameProvider,
+        *,
+        retrieval_timeout_seconds: float = 10.0,
     ) -> None:
         self.transcriber = transcriber
         self.vision = vision
         self.frames = frames
+        self.retrieval_timeout_seconds = retrieval_timeout_seconds
 
     async def ask(self, audio: bytes, supplied_frame: VisualFrame) -> AssistantResponse:
         started = perf_counter()
@@ -49,13 +53,30 @@ class AssistantWorkflow:
         if len(question) > MAX_QUESTION_CHARACTERS:
             raise WorkflowError(422, "Recognized question must be at most 2000 characters.")
 
+        retrieval_started = perf_counter()
         try:
-            frame = await self.frames.retrieve(FrameRequest(question, transcription.language, supplied_frame))
+            frame = await asyncio.wait_for(
+                self.frames.retrieve(FrameRequest(question, transcription.language, supplied_frame)),
+                timeout=self.retrieval_timeout_seconds,
+            )
+        except TimeoutError as exc:
+            logger.error("Visual evidence selection timed out")
+            raise WorkflowError(504, "Visual evidence retrieval timed out. Retry or check the retrieval service.") from exc
         except Exception as exc:
-            logger.exception("Visual evidence selection failed")
+            # External adapters may include credentials, media or question text
+            # in exception messages. Do not copy those into responses or logs.
+            logger.error("Visual evidence selection failed")
             raise WorkflowError(503, "Visual evidence is unavailable. Retry or check the backend logs.") from exc
+        retrieval_finished = perf_counter()
         if frame is None:
             raise WorkflowError(404, "No visual evidence is available for this question.")
+        if (
+            not isinstance(frame, VisualFrame)
+            or not isinstance(frame.image, bytes)
+            or not isinstance(frame.content_type, str)
+        ):
+            logger.error("Frame provider returned an invalid frame contract")
+            raise WorkflowError(502, "Frame provider returned an invalid frame. Check the retrieval adapter.")
         if frame is not supplied_frame:
             await validate_frame(frame)
 
@@ -69,6 +90,7 @@ class AssistantWorkflow:
             speech_model=self.transcriber.model_name,
             vision_model=self.vision.model,
             transcription_seconds=transcription.transcription_seconds,
+            retrieval_seconds=round(retrieval_finished - retrieval_started, 3),
             answering_seconds=round(answering_finished - answering_started, 3),
             total_seconds=round(answering_finished - started, 3),
         )
