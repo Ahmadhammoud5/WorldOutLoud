@@ -1,0 +1,287 @@
+# WorldOutLoud
+
+WorldOutLoud is a university project for an AI assistant for blind and visually
+impaired people. The intended system receives an iPhone camera stream and a spoken
+question, selects relevant visual evidence, and returns an answer for native
+device speech playback. Useful earlier frames will support questions about
+previously encountered objects and text.
+
+**The working foundation is a local, single-image FastAPI backend.** Live video,
+visual memory, object detection, PaddleOCR, the SwiftUI app and the final web
+dashboard are planned components, not completed features.
+
+The requirements below summarize the professor's supplied assignment text,
+**Multimedia Database and Image Processing — Fall 2026/2027: An AI That Describes
+the World Out Loud**, Faculty of Engineering and Technology, Department of
+Computer and Communication. The responsibility split follows the team's brief.
+The original PDF file is not checked into this repository.
+
+## University requirements
+
+- Stream live phone video to the server; WebRTC, RTSP or HLS are listed options,
+  with the team's transport selection still pending.
+- Keep useful sharp/new/informative frames, read text with OCR, detect objects,
+  and search a multimedia database using text, objects, time and meaning.
+- Combine speech, relevant stored visual evidence and a VLM into short, honest,
+  spoken answers. Admit uncertainty and support at least two of English, French
+  and Arabic. The backend preserves these languages, but accuracy still needs
+  independently checked multilingual examples.
+- Provide an accessible mobile app and a web dashboard showing device live
+  stream/status, stored-frame timeline and past questions/answers. These views
+  and their storage/retention policies are not yet implemented.
+- Treat the assistant as a helper, never a replacement for a white cane or guide
+  dog. Never say a situation is safe; no face recognition. Obtain participants'
+  consent, retain only necessary evidence and delete old frames.
+- Deliver Git code with a README, a short design/technology/results presentation,
+  speed/search-quality/answer-accuracy/feedback results, a live demo with member
+  questions, and a record of each member's contribution.
+
+Optional bonuses in the assignment are unsolicited warnings and preprocessing
+to improve blurry/dark images. Neither is implemented; warnings must still obey
+the evidence and safety limits. The following status sections distinguish the
+working backend from these remaining project requirements.
+
+## Architecture and data flow
+
+Working combined request:
+
+```text
+audio recording + one encoded image (multipart/form-data)
+    -> POST /assistant/ask
+    -> validate image
+    -> local Whisper Base: original-language question
+    -> FrameProvider.retrieve(question, language, supplied frame)
+       default: return the uploaded image
+    -> validate any replacement evidence
+    -> local Ollama / Qwen3-VL: image + question -> answer
+    -> JSON: question, language, answer, model names, stage timings
+```
+
+`/transcribe` and `/ask` also work independently. The existing `/test` browser
+page composes those two standalone APIs for local camera/microphone testing.
+It is a development aid, not Karim's final dashboard.
+
+Planned integration:
+
+```text
+Karim: iPhone capture/streaming + microphone + OCR + native speech / dashboard
+    -> Mira: frame quality/selection + detection + stored multimedia evidence
+    -> Ahmad: existing speech -> retrieval adapter -> VLM orchestration
+    -> Karim: display and speak the returned answer
+```
+
+The stream protocol, frame ingestion, identities, timestamps and authorized
+retrieval scope still need agreement. There is no streaming or database HTTP API
+to call yet. Historical evidence must not be presented as proof of current
+surroundings.
+
+## Technology stack and decisions
+
+| Component | Choice | Status |
+| --- | --- | --- |
+| Backend | Python 3.13, FastAPI, Pydantic, Uvicorn | Working |
+| Visual answers | `qwen3-vl:4b-instruct` through local Ollama | Working, one selected image per question |
+| Speech recognition | faster-whisper Base, local files, CPU INT8, four threads | Working; automatic language detection, no translation |
+| Media validation | Pillow images; PyAV / NumPy audio decoding | Working |
+| Computer vision | OpenCV | Dependency available; Mira's processing is not implemented |
+| Object detection | YOLO26n versus RF-DETR Nano | Pending Mira's evaluation/selection; neither implemented |
+| Text recognition | PaddleOCR | Planned, Karim; not installed or implemented here |
+| Visual memory/retrieval | Multimedia database, technology pending | Protocol prepared; no database implemented |
+| Mobile UI | SwiftUI iPhone app and native device text-to-speech | Planned, Karim |
+| Web UI | Web dashboard | Planned, Karim; separate from `/test` |
+
+`requirements.txt` preserves the existing pinned Python environment. Do not add
+another speech/VLM stack to duplicate working services. Qwen3-ASR was an evaluated
+experiment and is not a runtime dependency; the retained
+[comparison](docs/STT_COMPARISON.md) explains the Whisper decision.
+
+## Team responsibilities
+
+| Owner | Responsibilities | Existing code / integration boundary |
+| --- | --- | --- |
+| Ahmad — AI assistant and backend | FastAPI architecture/APIs, Qwen3-VL, Whisper, orchestration, multilingual evidence-grounded answers, retrieval integration, backend performance/GPU optimization | `backend/main.py`, `ai/`, `speech/`, `assistant/`, schemas/config/validation and their tests |
+| Mira — computer vision and multimedia database | OpenCV processing, blur/quality checks, duplicate detection, informative frame selection, enhancement, object detection evaluation, database, frames with timestamps/object labels/OCR text, retrieval by time/objects/text, semantic retrieval investigation if needed | Add her modules under `backend/` with a clear package name; connect through `FrameProvider`. Coordinate changes to shared APIs with Ahmad. |
+| Karim — mobile, streaming, OCR and dashboard | SwiftUI app, camera/microphone handling, streaming, native speech playback, PaddleOCR implementation/evaluation, web dashboard, mobile/backend communication | Mobile code in `mobile/`; final web code under `web/`; coordinate a backend package for OCR/ingestion. Use existing HTTP contracts. |
+
+Everyone participates in integration and testing. Mira stores/retrieves OCR text;
+Karim implements and evaluates OCR. Neither should recreate Ahmad's transcription,
+VLM client or assistant workflow. New package names above are placement guidance,
+not existing implementations or a requirement to adopt a new architecture.
+
+## Current implementation status
+
+| Milestone | Completed and tested work |
+| --- | --- |
+| 1 | Image + text `/ask`, local Ollama integration, image/question validation, actionable upstream errors and safety prompt |
+| 2 | `/transcribe`, local CPU Whisper Base, decoding/resampling, input limits, lazy model reuse and recording evaluation plan |
+| 3 | Unified `/assistant/ask`, language preservation, stateless orchestration and injectable frame-provider boundary |
+| 4 preparation | Test-only retrieval mocks, stored-frame contract checks, timeout/cancellation, sanitized provider failures, independent retrieval timing, sequential-request/recovery and backward-compatibility tests, Swift multipart examples |
+
+The suite has **81 automated tests** and needs no models, private media or running
+Ollama. Real local model/browser smoke results and their limits are recorded in
+[ASSISTANT_API.md](docs/ASSISTANT_API.md). Retrieval is tested with mocks until
+Mira supplies her adapter. Model instructions do not establish accuracy or safety.
+
+## Repository structure
+
+```text
+backend/
+  main.py                 FastAPI routes, lifecycle and dependency injection
+  config.py               Ollama host and stage timeouts
+  schemas.py, images.py    JSON contracts and image validation
+  ai/ollama_client.py      Qwen3-VL request, shared prompt and error mapping
+  speech/                 Local Whisper service and evaluation plan
+  assistant/              Frame-provider protocol and orchestration
+docs/ASSISTANT_API.md      Shared integration reference, including Swift examples
+docs/STT_COMPARISON.md     Archived experiment and model decision
+tests/                    Generated fixtures, mocked services and contract tests
+mobile/                   Placeholder for Karim's iPhone app
+web/local-test/           Existing local development UI
+models/whisper-base/      Local model files; ignored and absent from clones
+```
+
+## Windows setup from a fresh clone
+
+Prerequisites: Git, a working Python 3.13 installation, and Ollama if you will run
+real visual inference. A Mac with Xcode is needed for Karim's native iPhone work;
+the backend and mocked tests can be developed independently on Windows.
+
+This repository is private: Mira and Karim need collaborator access or an
+authorized GitHub account/key. Clone the existing `develop` branch:
+
+```powershell
+git clone --branch develop https://github.com/Ahmadhammoud5/WorldOutLoud.git
+Set-Location WorldOutLoud
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+If `py` is unavailable, use the installed Python 3.13 executable to create the
+environment. Run commands at the repository root. No activation script, `.env`,
+separate FFmpeg executable or frontend build is required. Do not copy another
+machine's `.venv`: recreate it. The recorded environment is Windows/Python 3.13;
+other OS/Python combinations require their own dependency validation.
+
+### Models: provision separately, once
+
+Models and recordings are deliberately absent from Git. Tests and `/health` do
+not need them. Check your installed resources before downloading anything.
+
+- **Vision:** start the installed Ollama application or `ollama serve`. Check
+  `ollama list` for the exact `qwen3-vl:4b-instruct` tag. Only if missing and you
+  intend to run real inference, provision it separately with
+  `ollama pull qwen3-vl:4b-instruct`. Never commit its blobs/checkpoints.
+- **Speech:** place an approved local faster-whisper Base checkpoint in
+  `models/whisper-base/`. It must contain nonempty `model.bin`, `config.json`,
+  `tokenizer.json` and `vocabulary.txt`. On a machine without those files, an
+  explicit one-time provisioning command is:
+
+  ```powershell
+  .\.venv\Scripts\hf.exe download Systran/faster-whisper-base model.bin config.json tokenizer.json vocabulary.txt --local-dir models/whisper-base
+  ```
+
+The backend never downloads models automatically. Missing speech files produce
+503 when speech is requested; missing Ollama/model produces 503 on visual calls.
+Do not download PaddleOCR, detection or alternative ASR models for backend tests.
+
+### Start the backend
+
+With the required local models provisioned and Ollama running:
+
+```powershell
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+Open `http://127.0.0.1:8000/docs` for multipart uploads, `/test` for the existing
+local testing page, or `/health` for liveness. Model initialization is lazy;
+first inference can take longer. Use one Uvicorn worker initially to avoid
+duplicating Whisper memory. Stop with Ctrl+C.
+
+| Optional environment setting | Default | Meaning |
+| --- | --- | --- |
+| `OLLAMA_HOST` | `http://127.0.0.1:11434` | Local Ollama address |
+| `OLLAMA_TIMEOUT_SECONDS` | `180` | Positive finite Ollama HTTP timeout |
+| `FRAME_RETRIEVAL_TIMEOUT_SECONDS` | `10` | Positive finite provider timeout |
+
+Set these before startup and restart after changes. There is no configurable
+speech-model name or automatic GPU optimization in this version; Ollama manages
+vision model placement. Whisper is explicitly CPU-only.
+
+## API and integration entry points
+
+| Method / path | Required multipart parts | Successful response |
+| --- | --- | --- |
+| `GET /health` | None | `{"status":"ok"}`; liveness only |
+| `POST /ask` | `image` file, `question` UTF-8 text | `answer`, `model` |
+| `POST /transcribe` | `audio` file | `text`, nullable `language`, `transcription_seconds` |
+| `POST /assistant/ask` | `audio` file, `image` file | recognized question/language, answer, model names and transcription/retrieval/answering/total seconds |
+
+Images: JPEG/PNG/WebP with matching supported MIME, at most 10 MiB and 20 MP.
+Audio: decodable WAV/M4A/MP3/FLAC/OGG/WebM, at most 10 MiB and 60 seconds.
+Questions: at most 2,000 characters. Convert HEIC to JPEG. Runtime errors use
+`{"detail":"message"}`; request-validation errors use `{"detail":[...]}`.
+Standalone transcription returns 200 with empty text for no speech; unified
+orchestration returns 422 and does not call vision. See the
+[exact request/response/error and Swift contracts](docs/ASSISTANT_API.md).
+
+**Mira:** implement `async retrieve(FrameRequest) -> VisualFrame | None` from
+`backend/assistant/frames.py`. It receives the recognized question, optional
+language code and validated uploaded image. Return real encoded image bytes and
+MIME, or `None` for no suitable evidence; raise on retrieval failures. Ahmad's
+workflow handles validation, timing, errors and VLM execution. The
+[adapter handoff and test recipe](docs/ASSISTANT_API.md#testing-miras-adapter-without-the-mobile-app)
+lets you test without a phone or model download. There is no owner/timestamp/
+session field yet: agree authorized search scope and freshness before real data.
+
+**Karim:** call the existing multipart endpoints; `/assistant/ask` returns the
+answer as JSON text for your app to display/speak. `/transcribe` plus `/ask`
+supports review/edit-before-answer. Reuse the
+[Swift request and error examples](docs/ASSISTANT_API.md#swift-multipart-examples-for-karim).
+Your streaming/ingestion and OCR integration still need a shared contract. A
+physical phone cannot reach the backend using the phone's own `127.0.0.1`.
+Agree a reachable HTTPS endpoint, authentication and platform permissions before
+private testing; the current loopback server is not a deployed mobile service.
+
+## Branching and contributions
+
+`develop` is the shared integration baseline. `main` is unchanged by this handoff.
+Keep personal branches; make changes through pull requests targeting `develop`.
+
+After cloning, Mira runs:
+
+```powershell
+git switch develop
+git pull --ff-only origin develop
+git switch -c feature/mira-vision-db
+git push -u origin feature/mira-vision-db
+```
+
+Karim follows the same steps with `feature/karim-mobile-web-ocr`. If your branch
+already exists, switch to it instead of recreating or overwriting it, then
+integrate updated `develop` with coordination. Ahmad continues on
+`feature/ahmad-ai-backend`. Read [AGENTS.md](AGENTS.md), coordinate shared interface
+changes, run the tests, and review PRs before future merges. Do not push directly
+to `develop` or merge into `main` as part of teammate feature work.
+
+## Remaining work and safety limits
+
+- Mira's quality/dedup/enhancement, detection evaluation, database and retrieval;
+  Karim's OCR, iPhone app/streaming, native speech and final dashboard.
+- Shared frame-ingestion/session/time/identity contracts, consent, authorization,
+  frame retention/deletion and secure mobile deployment.
+- Real-device integration, independently transcribed multilingual/noisy speech,
+  ambiguous-scene testing, and representative CPU/RAM/GPU/load measurements.
+- No face recognition or identity inference; no unsupported claims that an action
+  or scene is safe. Describe visible evidence and uncertainty. Obtain consent
+  for testing and agree retention/deletion before storing frames or recordings.
+- No application media/history persistence exists in this backend. Framework
+  uploads may spool temporarily; Ollama may retain model/context memory. Prompt
+  rules are not a verified safety filter. Never commit private recordings,
+  frames, credentials, local environments, model weights or database contents.
+
+For detailed backend history see [backend/README.md](backend/README.md); use this
+root README and [ASSISTANT_API.md](docs/ASSISTANT_API.md) as the teammate entry points.

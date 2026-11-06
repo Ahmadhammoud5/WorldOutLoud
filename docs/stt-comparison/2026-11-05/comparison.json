@@ -1,0 +1,51 @@
+{
+  "date": "2026-11-05",
+  "same_audio_and_waveform_verified": true,
+  "unchanged_backend_and_model_files": 25,
+  "fastapi_package_set_unchanged": true,
+  "reference_transcript": null,
+  "accuracy_score": null,
+  "models": {
+    "whisper": {
+      "text": "What is in front of me? Can you describe the objects around me?",
+      "language": "en",
+      "library_import_and_waveform_read_s": 0.261850000009872,
+      "model_load_s": 0.33805279998341575,
+      "first_transcription_s": 0.799849400005769,
+      "warm_median_s": 0.8189714000036474,
+      "warm_median_cpu_s": 3.28125,
+      "warm_mean_cpu_machine_percent": 25.028187375218465,
+      "peak_process_ram_mib": 334.47265625,
+      "sampled_peak_transcription_ram_mib": 318.28515625,
+      "all_four_transcripts_identical": true,
+      "network_attempts": []
+    },
+    "qwen": {
+      "text": "What is in front of me? Then describe the objects around me.",
+      "language": "English",
+      "library_import_and_waveform_read_s": 7.433072100015124,
+      "model_load_s": 3.1527244999888353,
+      "first_transcription_s": 2.6202291999943554,
+      "warm_median_s": 2.5177897000103258,
+      "warm_median_cpu_s": 9.84375,
+      "warm_mean_cpu_machine_percent": 24.631894962485184,
+      "peak_process_ram_mib": 5907.5,
+      "sampled_peak_transcription_ram_mib": 4265.72265625,
+      "all_four_transcripts_identical": true,
+      "network_attempts": []
+    }
+  },
+  "text_differences": [
+    {
+      "operation": "replace",
+      "whisper": "Can you",
+      "qwen": "Then"
+    },
+    {
+      "operation": "replace",
+      "whisper": "me?",
+      "qwen": "me."
+    }
+  ],
+  "warm_time_ratio_qwen_over_whisper": 3.074331655536582
+}

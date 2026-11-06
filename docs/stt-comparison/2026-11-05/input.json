@@ -1,0 +1,19 @@
+{
+  "source": "C:\\Users\\user\\Desktop\\MultimediaAI\\tests\\audio\\english.m4a",
+  "source_bytes": 185616,
+  "source_sha256": "07144b1b3e9c7e1e4bf16d4f467ce916af009787f8dcc0ca4013d88336436d3f",
+  "source_format": {
+    "codec": "aac",
+    "sample_rate": 48000,
+    "channels": 2
+  },
+  "pcm_file": "C:\\Users\\user\\Desktop\\MultimediaAI\\tests\\audio\\evaluation\\stt-comparison-2026-11-05\\english-16k-mono.npy",
+  "pcm_sha256": "2ae0cea28ab44a01521f007fdc66b42ff6d9cfba6b0da40521e6194d0bcd72cf",
+  "pcm_sample_rate": 16000,
+  "pcm_samples": 116394,
+  "audio_seconds": 7.274625,
+  "decode_seconds": 0.043034000002080575,
+  "preparation": "Full original recording decoded once with PyAV to mono float32 16kHz; no trimming or VAD.",
+  "reference_transcript": null,
+  "accuracy_score": null
+}
