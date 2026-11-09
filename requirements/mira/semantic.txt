@@ -1,0 +1,3 @@
+-r core.txt
+open-clip-torch>=2.30,<4
+Pillow>=10,<13
