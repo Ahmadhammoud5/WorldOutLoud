@@ -1,0 +1,6 @@
+# Local Xcode state and generated build/test artifacts
+**/xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+*.xcresult/

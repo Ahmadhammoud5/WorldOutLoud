@@ -1,0 +1,195 @@
+import XCTest
+
+final class OpeningScreenUITests: XCTestCase {
+    @MainActor
+    func testSnapshotQuestionMockSuccessRequiresExplicitAsk() throws {
+        let app = launchQuestion(scenario: "success")
+        XCTAssertFalse(app.staticTexts["question.answer"].exists)
+        app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.tap()
+        app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.typeText("What is visible?")
+        XCTAssertFalse(app.staticTexts["question.answer"].exists)
+        app.buttons["question.ask"].tap()
+        XCTAssertTrue(app.staticTexts["question.answer"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["question.answer"].label, "Mock answer: a red test square.")
+        XCTAssertEqual(app.staticTexts["question.model"].label, "Model: mock-vision")
+        try app.performAccessibilityAudit()
+        app.buttons["question.close"].tap()
+        XCTAssertTrue(app.buttons["camera.close"].waitForExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testSnapshotQuestionMockErrorAndCancel() throws {
+        for scenario in ["error", "loading"] {
+            let app = launchQuestion(scenario: scenario)
+            app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.tap()
+            app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.typeText("What is visible?")
+            app.buttons["question.ask"].tap()
+            if scenario == "error" {
+                XCTAssertTrue(app.staticTexts["question.error"].waitForExistence(timeout: 8))
+                XCTAssertTrue(app.staticTexts["question.error"].label.contains("503"))
+                XCTAssertFalse(app.staticTexts["question.answer"].exists)
+                try app.performAccessibilityAudit()
+            } else {
+                XCTAssertTrue(app.buttons["question.cancel"].waitForExistence(timeout: 5))
+                XCTAssertFalse(app.buttons["question.ask"].isEnabled)
+                try app.performAccessibilityAudit()
+                app.buttons["question.cancel"].tap()
+                XCTAssertTrue(app.buttons["question.ask"].isEnabled)
+                XCTAssertFalse(app.staticTexts["question.answer"].exists)
+            }
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testSnapshotWithoutCameraShowsMissingFrame() throws {
+        let app = launchQuestion(scenario: nil)
+        app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.tap()
+        app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.typeText("What is visible?")
+        app.buttons["question.ask"].tap()
+        XCTAssertTrue(app.staticTexts["question.error"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["question.error"].label.contains("No camera frame"))
+        XCTAssertFalse(app.staticTexts["question.answer"].exists)
+    }
+
+    @MainActor
+    func testSnapshotLargestTextAccessibility() throws {
+        let app = launchQuestion(scenario: "success", large: true)
+        try app.performAccessibilityAudit()
+        XCTAssertTrue(app.buttons["question.close"].isHittable)
+        app.buttons["question.close"].tap()
+    }
+
+    @MainActor
+    private func launchQuestion(scenario: String?, large: Bool = false) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        if let scenario { app.launchArguments += ["--snapshot-test", scenario] }
+        if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        app.launch()
+        let start = app.buttons["opening.startCamera"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        for _ in 0..<5 where !start.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        start.tap()
+        XCTAssertTrue(app.buttons["camera.question"].waitForExistence(timeout: 5))
+        app.buttons["camera.question"].tap()
+        XCTAssertTrue(app.buttons["question.close"].waitForExistence(timeout: 5))
+        return app
+    }
+
+    @MainActor
+    func testOpeningScreenAndSimulatorCameraNavigation() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["opening.title"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["opening.title"].label, "WorldOutLoud")
+        XCTAssertEqual(app.staticTexts["opening.subtitle"].label, "AI Visual Assistant")
+        XCTAssertTrue(app.staticTexts["opening.cameraStatus"].exists)
+        let camera = app.buttons["opening.startCamera"]
+        XCTAssertTrue(camera.isHittable)
+        XCTAssertGreaterThanOrEqual(camera.frame.height, 44)
+        try app.performAccessibilityAudit()
+        attachScreenshot(app, name: "Opening screen")
+        camera.tap()
+        assertStatus(app, "Camera unavailable in Simulator")
+        XCTAssertTrue(app.staticTexts["camera.privacy"].exists)
+        XCTAssertFalse(app.buttons["camera.settings"].exists)
+        XCTAssertFalse(app.buttons["camera.retry"].exists)
+        XCTAssertEqual(app.alerts.count, 0)
+        try app.performAccessibilityAudit()
+        attachScreenshot(app, name: "Simulator camera limitation")
+        app.buttons["camera.close"].tap()
+        XCTAssertTrue(camera.waitForExistence(timeout: 3))
+        camera.tap()
+        assertStatus(app, "Camera unavailable in Simulator")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        assertStatus(app, "Camera unavailable in Simulator")
+        app.buttons["camera.close"].tap()
+    }
+
+    @MainActor
+    func testLargestAccessibilityTextKeepsCameraReachable() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += [
+            "-UIPreferredContentSizeCategoryName",
+            "UICTContentSizeCategoryAccessibilityXXXL"
+        ]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["opening.title"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["opening.title"].label, "WorldOutLoud")
+        attachScreenshot(app, name: "Largest accessibility text top")
+        let camera = app.buttons["opening.startCamera"]
+        for _ in 0..<5 where !camera.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(camera.isHittable)
+        XCTAssertGreaterThanOrEqual(camera.frame.height, 44)
+        try app.performAccessibilityAudit()
+        camera.tap()
+        assertStatus(app, "Camera unavailable in Simulator")
+        XCTAssertTrue(app.buttons["camera.close"].isHittable)
+        try app.performAccessibilityAudit()
+        attachScreenshot(app, name: "Largest accessibility camera text")
+        app.buttons["camera.close"].tap()
+    }
+
+    @MainActor
+    func testSimulatedDeniedAndRestrictedCameraScreens() throws {
+        for (state, title) in [("denied", "Camera access denied"), ("restricted", "Camera access restricted")] {
+            let app = launchCamera(state: state)
+            assertStatus(app, title)
+            XCTAssertEqual(app.buttons["camera.settings"].exists, state == "denied")
+            XCTAssertFalse(app.buttons["camera.retry"].exists)
+            try app.performAccessibilityAudit()
+            attachScreenshot(app, name: "Simulated \(state)")
+            app.buttons["camera.close"].tap()
+            XCTAssertTrue(app.buttons["opening.startCamera"].waitForExistence(timeout: 3))
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testSimulatedUnavailableFailureAndInterruptionCanRetry() throws {
+        for (state, title) in [("unavailable", "Camera unavailable"),
+                               ("failed", "Camera could not start"),
+                               ("interrupted", "Camera interrupted")] {
+            let app = launchCamera(state: state)
+            assertStatus(app, title)
+            XCTAssertTrue(app.buttons["camera.retry"].isHittable)
+            XCTAssertFalse(app.buttons["camera.settings"].exists)
+            app.buttons["camera.retry"].tap()
+            assertStatus(app, title)
+            try app.performAccessibilityAudit()
+            app.buttons["camera.close"].tap()
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    private func launchCamera(state: String) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        // Debug Simulator-only presentation seam; no real permission or device
+        // availability is changed, and no fake preview is offered.
+        app.launchArguments += ["--camera-test-state", state]
+        app.launch()
+        XCTAssertTrue(app.buttons["opening.startCamera"].waitForExistence(timeout: 10))
+        app.buttons["opening.startCamera"].tap()
+        return app
+    }
+
+    @MainActor
+    private func assertStatus(_ app: XCUIApplication, _ title: String) {
+        XCTAssertTrue(app.staticTexts["camera.status"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["camera.status"].label, title)
+    }
+
+    @MainActor
+    private func attachScreenshot(_ app: XCUIApplication, name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
