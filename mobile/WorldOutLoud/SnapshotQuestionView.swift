@@ -1,17 +1,20 @@
 import SwiftUI
 
 struct SnapshotQuestionView: View {
+    @EnvironmentObject private var configuration: BackendConfiguration
     @StateObject private var model: SnapshotQuestionModel
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var editing: Bool
     let frame: @MainActor () -> CameraFrame?
     let isDemo: Bool
+    let usesConfiguration: Bool
 
-    init(client: any AskServing = AskAPIClient(), isDemo: Bool = false,
+    init(client: (any AskServing)? = nil, isDemo: Bool = false,
          frame: @escaping @MainActor () -> CameraFrame?) {
-        _model = StateObject(wrappedValue: SnapshotQuestionModel(client: client))
+        _model = StateObject(wrappedValue: SnapshotQuestionModel(client: client ?? AskAPIClient()))
         self.frame = frame
         self.isDemo = isDemo
+        usesConfiguration = client == nil
     }
 
     var body: some View {
@@ -59,9 +62,11 @@ struct SnapshotQuestionView: View {
                     Text(error).accessibilityIdentifier("question.error")
                 }
             }
+            NavigationLink("Server Settings") { ServerSettingsView() }
+                .frame(minHeight: 44).accessibilityIdentifier("question.settings")
             VStack(alignment: .leading, spacing: 16) {
                 Text(isDemo ? "Simulator test fixture and mock response. No network connection."
-                     : "Live server connection is not configured in this build. No automatic uploads.")
+                     : (configuration.baseURL == nil ? "Configure a server in Server Settings before asking. No automatic uploads." : "Ask sends one snapshot to your configured server. No automatic uploads."))
                     .accessibilityIdentifier("question.connection")
             }
           }
@@ -72,6 +77,8 @@ struct SnapshotQuestionView: View {
         .foregroundStyle(.primary)
         .navigationTitle("Snapshot question")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { if usesConfiguration { model.use(client: ConfiguredAskService(configuration: configuration)) } }
+        .onChange(of: configuration.revision) { _, _ in model.cancel() }
         .onDisappear { model.cancel() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { model.cancel() } }
     }

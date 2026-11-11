@@ -7,12 +7,14 @@ final class SnapshotQuestionModel: ObservableObject {
     @Published private(set) var reply: AskReply?
     @Published private(set) var errorMessage: String?
     @Published private(set) var isLoading = false
-    private let client: any AskServing
+    private var client: any AskServing
     private var task: Task<Void, Never>?
     private var generation = 0
 
     init(client: any AskServing = AskAPIClient()) { self.client = client }
     deinit { task?.cancel() }
+
+    func use(client: any AskServing) { cancel(); self.client = client }
 
     func submit(frame: CameraFrame?) {
         guard !isLoading else { return }

@@ -1,6 +1,91 @@
 import XCTest
 
 final class OpeningScreenUITests: XCTestCase {
+
+    @MainActor
+    func testServerSettingsSaveHealthInvalidAndClear() throws {
+        let app = openServerSettings(mode: "success")
+        XCTAssertFalse(app.buttons["server.test"].isEnabled)
+        let field = app.descendants(matching: .any).matching(identifier: "server.url").firstMatch
+        XCTAssertEqual(field.label, "Backend URL")
+        field.tap(); field.typeText("https://backend.example/")
+        app.buttons["server.save"].tap()
+        XCTAssertTrue(app.staticTexts["server.configuration"].label.contains("https://backend.example"))
+        app.buttons["server.test"].tap()
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "Server Reachable"), evaluatedWith: app.staticTexts["server.result"])
+        waitForExpectations(timeout: 8)
+        try app.performAccessibilityAudit()
+        app.buttons["server.clear"].tap()
+        XCTAssertEqual(app.staticTexts["server.configuration"].label, "Unconfigured")
+        XCTAssertFalse(app.buttons["server.test"].isEnabled)
+        field.tap(); field.typeText("http://bad.example")
+        app.buttons["server.save"].tap()
+        XCTAssertTrue(app.staticTexts["server.error"].exists)
+        try app.performAccessibilityAudit()
+        app.buttons["server.back"].tap()
+        XCTAssertTrue(app.buttons["opening.startCamera"].waitForExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testServerSettingsFailureAndCancellation() throws {
+        for mode in ["error", "loading"] {
+            let app = openServerSettings(mode: mode)
+            app.descendants(matching: .any).matching(identifier: "server.url").firstMatch.tap()
+            app.descendants(matching: .any).matching(identifier: "server.url").firstMatch.typeText("https://backend.example")
+            app.buttons["server.save"].tap()
+            app.buttons["server.test"].tap()
+            if mode == "loading" {
+                XCTAssertTrue(app.buttons["server.cancel"].waitForExistence(timeout: 5))
+                XCTAssertFalse(app.buttons["server.test"].isEnabled)
+                try app.performAccessibilityAudit()
+                app.buttons["server.cancel"].tap()
+                XCTAssertEqual(app.staticTexts["server.result"].label, "Connection test cancelled.")
+                XCTAssertTrue(app.buttons["server.test"].isEnabled)
+            } else {
+                expectation(for: NSPredicate(format: "label CONTAINS %@", "HTTP error"), evaluatedWith: app.staticTexts["server.result"])
+                waitForExpectations(timeout: 8)
+                try app.performAccessibilityAudit()
+            }
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testServerSettingsLargestTextAndQuestionNavigation() throws {
+        let app = openServerSettings(mode: "success", large: true)
+        try app.performAccessibilityAudit()
+        XCTAssertTrue(app.buttons["server.back"].isHittable)
+        app.buttons["server.back"].tap()
+        let start = app.buttons["opening.startCamera"]
+        for _ in 0..<5 where !start.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        start.tap()
+        app.buttons["camera.question"].tap()
+        let settings = app.buttons["question.settings"]
+        for _ in 0..<8 where !settings.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(settings.isHittable)
+        XCTAssertTrue(app.staticTexts["question.connection"].label.contains("Configure a server"))
+        settings.tap()
+        XCTAssertTrue(app.buttons["server.back"].waitForExistence(timeout: 5))
+        app.buttons["server.back"].tap()
+        app.buttons["question.close"].tap()
+        XCTAssertTrue(app.buttons["camera.close"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func openServerSettings(mode: String, large: Bool = false) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["--server-test", mode]
+        if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        app.launch()
+        let settings = app.buttons["opening.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        for _ in 0..<8 where !settings.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        settings.tap()
+        XCTAssertTrue(app.buttons["server.save"].waitForExistence(timeout: 5))
+        return app
+    }
+
     @MainActor
     func testSnapshotQuestionMockSuccessRequiresExplicitAsk() throws {
         let app = launchQuestion(scenario: "success")

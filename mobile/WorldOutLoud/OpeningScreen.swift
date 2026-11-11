@@ -44,7 +44,11 @@ struct OpeningScreen: View {
                     .accessibilityHint("Opens a local camera preview. Camera permission is required on an iPhone.")
                     .accessibilityIdentifier("opening.startCamera")
 
-                    Text("Local preview only. Nothing is saved or uploaded.")
+                    NavigationLink("Server Settings") { ServerSettingsView() }
+                        .foregroundStyle(.primary).buttonStyle(.plain)
+                        .frame(minHeight: 44).accessibilityIdentifier("opening.settings")
+
+                    Text("Frames stay on this phone until you press Ask. Nothing is saved.")
                         .font(.body)
                         .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(.primary)
@@ -67,5 +71,5 @@ struct OpeningScreen: View {
 }
 
 #Preview {
-    NavigationStack { OpeningScreen() }
+    NavigationStack { OpeningScreen().environmentObject(BackendConfiguration(store: MemoryBackendURLStore())) }
 }

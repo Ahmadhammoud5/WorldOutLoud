@@ -87,7 +87,7 @@ struct CameraView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            Text("Local preview only. Nothing is saved or uploaded.")
+            Text("Frames stay on this phone until you press Ask. Nothing is saved.")
                 .font(.footnote)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)

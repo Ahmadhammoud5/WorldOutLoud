@@ -17,9 +17,9 @@ messages, and recoverable states offer **Try Again**. Back closes the preview.
 The app shares one camera session between `AVCaptureVideoPreviewLayer` and an
 `AVCaptureVideoDataOutput`. Selected frames become in-memory JPEGs at approximately
 one frame per second, with only the latest JPEG retained. There is no recording,
-image saving, microphone access or OCR processing. Snapshot transport is implemented
-but unconfigured; no live backend requests occur in this build. The preview does not describe the scene
-or provide navigation or safety advice. Planned live transport and visual memory
+image saving, microphone access or OCR processing. A fresh install is unconfigured. Saving a server enables explicit health tests
+and snapshot uploads only after Ask; there are no automatic uploads. The preview does not describe the scene
+or provide navigation or safety advice. Planned live video transport and visual memory
 are not implemented.
 
 Simulator deliberately shows **Camera unavailable in Simulator**, with instructions
@@ -316,3 +316,194 @@ No live backend requests occurred. No tests or teammate code were changed, and
 nothing was staged, committed or pushed. Physical iPhone behavior and live-server
 integration remain unverified. Informational AppIntents/debugger/Simulator runtime
 warnings remain in logs; they did not prevent the passing run or builds.
+
+## Backend Connection Configuration (current milestone)
+
+This section supersedes earlier milestone statements that the app cannot be
+configured. A fresh install is unconfigured. Saving a URL persists only that
+validated URL in UserDefaults (`backendBaseURL`); no credentials or tokens are
+stored. Restarting reloads it without making any network request. Connection
+results are intentionally in-memory and reset to untested after restart or any
+save/clear. Older milestone results above are historical.
+
+### Architecture and operation
+
+- `BackendConfiguration.swift`: shared main-actor observable configuration, URL
+  validation, injectable persistence store, health state/cancellation, `HealthClient`,
+  and `ConfiguredAskService` adapter around the existing `AskAPIClient`.
+- `ServerSettingsView.swift`: scrollable settings with URL input, Save, Test,
+  Clear, Cancel, status/error text and a fixed accessible Back control.
+- `WorldOutLoudApp.swift`: one shared configuration object injected into opening,
+  camera and question screens. Debug Simulator tests can inject memory storage
+  and a mock transport with `--server-test success|error|loading`.
+- `OpeningScreen.swift`: Server Settings navigation. Snapshot questions also offer
+  a settings link when no backend is configured.
+- Existing `AskAPIClient.swift`, serialization and error contracts are reused.
+  The adapter resolves the current validated URL at Ask time and cancels its
+  child request if configuration changes. Revision guards suppress late results
+  for old servers, including change-away-and-back. The question screen clears
+  old answers on configuration changes. There is no retry or polling loop.
+
+Open **Server Settings**, enter the team's HTTPS origin, then **Save Configuration**.
+Saving and editing never make requests. **Test Connection** explicitly sends
+`GET /health`, with Accept `application/json`, no body, no media or authentication,
+and a 10-second request timeout. HTTP 200 JSON `{"status":"ok"}` displays
+**Server Reachable**, which checks HTTP liveness only, not Whisper, Ollama, GPU,
+retrieval or inference readiness. Missing/non-string status, malformed JSON,
+unexpected status, HTTP errors, timeout, DNS/offline/TLS failures and cancellation
+produce fixed, actionable messages. Only one health check can run at a time.
+Changing/clearing configuration, leaving settings or making the app inactive
+cancels the check and prevents stale results from replacing current state.
+
+Test Connection is disabled until a valid configuration is saved, while checking,
+and when the editor differs from the saved URL. Save replaces the origin and
+invalidates old results. Clear removes it from storage. Keyboard dismissal,
+VoiceOver labels, semantic fonts, primary text colors, scrolling, and minimum
+44-point controls support accessible operation without bypassing audits.
+
+### URL formats and HTTPS
+
+Enter an HTTPS **origin only**: hostname and optional port, with at most a single
+trailing slash. Scheme/host case and default port 443 are normalized. Supported
+hosts are ASCII DNS names (international names may use punycode), localhost,
+IPv4 addresses and bracketed IPv6 literals. Subpaths such as `/api`, queries,
+fragments, embedded credentials, percent-encoded components, empty/invalid ports,
+unsupported schemes and malformed hosts are rejected. No actual server address,
+private IP, token or production endpoint is hardcoded.
+
+ATS remains enabled; no arbitrary HTTP exception is added. See [Apple’s ATS guidance](https://developer.apple.com/documentation/BundleResources/Information-Property-List/NSAppTransportSecurity). For Ahmad's FastAPI,
+arrange a reachable **HTTPS origin with a trusted certificate** that forwards the
+existing root `/health` and `/ask` routes unchanged. The backend code still uses
+HTTP locally; configuring a trusted HTTPS reverse proxy/tunnel is separate team
+work, not performed by this app. Confirm authorization and consent before real
+media testing. Saving configuration alone does not test credentials or identity;
+the current backend has no agreed application-authentication contract.
+
+`localhost` and `127.0.0.1` refer to the environment running the client: Simulator
+can generally reach services on the Mac loopback, while a physical iPhone's
+loopback is the phone itself. A physical device needs a reachable server hostname,
+network route and trusted TLS certificate. iOS may request Local Network access
+on an explicit connection attempt; the app declares its purpose without Bonjour
+services, discovery or scanning. If denied, review this app’s Local Network
+permission in iPhone Settings before retrying. A Mac-only listener is not automatically
+reachable from a phone. No firewall/listener/security settings were changed here.
+
+If a future team-approved HTTP-only development test is unavoidable, use a
+separate Debug-only configuration with a narrowly scoped domain ATS exception
+and matching explicit URL-policy allowance; exclude both from Release. Do not
+add `NSAllowsArbitraryLoads`, bypass certificate validation or silently downgrade
+HTTPS. No HTTP development exception is implemented in this milestone.
+
+### Privacy and troubleshooting
+
+No network request happens at startup, on navigation, while typing, or on Save.
+Health checks contain no question, JPEG, audio or personal media. Camera frames
+remain in memory; only **Ask** selects one frame for upload to the saved origin.
+Image/question limits, Unicode handling, freshness validation, multipart bytes,
+response decoding and error handling remain in the existing client. There is no
+microphone, TTS, live video transport, background polling, automatic upload,
+media persistence or image/audio logging. The default ephemeral URLSession
+transport rejects redirects, disables cookies/cache and preserves TLS validation.
+
+For invalid input, enter only the HTTPS origin and save it. For connection errors,
+check hostname, network reachability, certificate trust and the backend listener.
+For timeout/HTTP errors, check server readiness and retry deliberately. For a
+malformed/unexpected response, verify that `/health` reaches FastAPI rather than
+a proxy login page. A healthy result cannot guarantee `/ask` will succeed. Client
+cancellation does not prove remote AI work has stopped.
+
+Automated verification uses injected transports and URLProtocol interception only;
+no live backend or real media is contacted. Physical-device network, camera,
+VoiceOver and TLS/deployment behavior cannot be established by Simulator tests.
+Final verification counts and build results are recorded below after completion.
+
+### Verification commands
+
+Final full test run (all networking mocked):
+
+```bash
+xcodebuild -project mobile/WorldOutLoud.xcodeproj -scheme WorldOutLoud \
+  -configuration Debug \
+  -destination 'platform=iOS Simulator,id=B165AC91-BE3B-4F81-87AB-426825EEE186' \
+  -derivedDataPath /tmp/worldoutloud-server.GR3QeH/DerivedData \
+  -resultBundlePath /tmp/worldoutloud-server.GR3QeH/FinalTests.xcresult \
+  -parallel-testing-enabled NO -disableAutomaticPackageResolution \
+  CODE_SIGNING_ALLOWED=NO test
+```
+
+The complete suite retains all 35 original unit tests and 8 original UI tests.
+The new configuration test class adds 13 unit tests; settings adds 3 UI tests.
+URL validation includes normalization, credentials/paths/queries/fragments,
+invalid host/port cases and a documentation-only IPv6 literal. Persistence uses
+isolated UserDefaults suites. Health covers HTTP/JSON/status errors, timeout,
+offline/DNS/TLS failures, cancellation, duplicate checks and no startup requests.
+Configuration-to-Ask tests use a real synthetic in-memory JPEG and verify the
+request URL, UTF-8/raw JPEG multipart compatibility, no unconfigured upload and
+cancellation on server replacement. Existing URLProtocol tests and a new health
+URLProtocol case intercept all URLSession traffic. UI test stores are in-memory.
+
+The first UI passes exposed environment propagation at the navigation boundary,
+a single-line URL editor that could clip at large text sizes, and near-threshold
+loading visuals. Configuration is now injected at the NavigationStack root; the
+editor wraps/scrolls within a three-line viewport without capping font size; action
+buttons have opaque high-contrast styling; and a custom indeterminate ProgressView
+style uses an opaque icon/label instead of fading spinner spokes. Audit types,
+thresholds and existing assertions were not disabled or filtered. The new URL
+editor tests query its identifier independently of its native editable-view type.
+Earlier failed/interrupted result bundles remain in `/tmp` for traceability.
+
+### Final configuration milestone results
+
+- **48 unit tests and 11 UI/accessibility tests passed, zero failures**, together
+  in `FinalTests.xcresult` / `final-tests.log`. Units took 1.42 seconds; UI took
+  218.92 seconds. The final run included every original test and all new settings
+  cases, including full loading/cancel assertions and largest Dynamic Type.
+- Debug/Release builds passed for iPhone 17 Simulator (iOS 27.2) and unsigned
+  generic iPhone. All logs/artifacts are under `/tmp/worldoutloud-server.GR3QeH/`.
+  Simulator logs: `sim-debug.log`, `sim-release.log`; device logs:
+  `device-debug.log`, `device-release.log`. Builds used this exact command shape,
+  with the four combinations shown below:
+
+```bash
+xcodebuild -project mobile/WorldOutLoud.xcodeproj -scheme WorldOutLoud \
+  -configuration CONFIGURATION -destination DESTINATION \
+  -derivedDataPath /tmp/worldoutloud-server.GR3QeH/BUILD_NAME \
+  -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO build
+```
+
+| BUILD_NAME | CONFIGURATION | DESTINATION |
+| --- | --- | --- |
+| sim-debug | Debug | platform=iOS Simulator,id=B165AC91-BE3B-4F81-87AB-426825EEE186 |
+| sim-release | Release | platform=iOS Simulator,id=B165AC91-BE3B-4F81-87AB-426825EEE186 |
+| device-debug | Debug | generic/platform=iOS |
+| device-release | Release | generic/platform=iOS |
+
+- Built Info.plists contain updated camera/local-network purpose messages and no
+  ATS exceptions. Device and Release executables exclude the Simulator-only test
+  launch flags. The existing `AskAPIClient.swift` is unchanged from the committed
+  milestone. No dependencies, backend/shared contracts or OCR files changed.
+- Project plist and shared-scheme XML validation passed, with both test targets
+  enabled. `git diff --check` and additional whitespace checks covering all 22
+  mobile files, including new untracked sources, passed.
+- Errors contain fixed health diagnostics rather than internal TLS/DNS exception
+  text. Health requests have no body/media/authentication; tests assert this.
+  No live backend was contacted or real media uploaded. Test stores/transports
+  are isolated, while the production configuration store persists only a validated
+  HTTPS origin. No startup requests, silent retries, streaming or polling were added.
+- Informational AppIntents metadata warnings and Simulator/debugger diagnostics
+  remain in logs; final compilation and tests passed. Earlier failed UI bundles
+  document fixes and an automation event timeout; the final full run is passing.
+- No implementation blockers remain for this mock-verified milestone. Physical
+  iPhone permission prompts, VoiceOver operation, local-network routing/TLS and
+  live backend integration remain unverified. Inactivity cancels requests, so
+  after any system permission prompt, retry explicitly on returning to the app.
+  Agree the actual trusted HTTPS deployment and authentication policy with Ahmad
+  before testing real user media; these server-side arrangements were not changed.
+
+Changed files: new `WorldOutLoud/BackendConfiguration.swift`,
+`WorldOutLoud/ServerSettingsView.swift`, `WorldOutLoudTests/BackendConfigurationTests.swift`;
+updated `WorldOutLoudApp.swift`, `OpeningScreen.swift`, `CameraView.swift`,
+`SnapshotQuestionModel.swift`, `SnapshotQuestionView.swift`,
+`WorldOutLoudUITests/OpeningScreenUITests.swift`, `project.pbxproj`, and this README.
+Work remains unstaged/uncommitted on `feature/karim-ios-ocr-dashboard`; no push or
+merge was performed for this milestone.
