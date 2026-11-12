@@ -92,11 +92,32 @@ final class BackendConfigurationTests: XCTestCase {
         }
     }
     func testHealthNetworkTimeoutDNSAndTLSFailures() async {
-        for code in [URLError.Code.timedOut, .notConnectedToInternet, .cannotFindHost, .secureConnectionFailed, .serverCertificateUntrusted] {
+        for (code, expected) in [(URLError.Code.timedOut, HealthError.timeout),
+                                 (.notConnectedToInternet, .network), (.networkConnectionLost, .network),
+                                 (.cannotFindHost, .dns), (.dnsLookupFailed, .dns),
+                                 (.secureConnectionFailed, .tls), (.serverCertificateUntrusted, .tls)] {
             do { try await HealthClient(transport: ServerTransport(failure: code)).check(baseURL: URL(string: "https://backend.example")!); XCTFail() }
-            catch { XCTAssertEqual(error.localizedDescription, (code == .timedOut ? HealthError.timeout : .network).localizedDescription) }
+            catch { XCTAssertEqual(error.localizedDescription, expected.localizedDescription) }
         }
     }
+    func testEveryRequestedHealthHTTPFailureAndCancellation() async {
+        for status in [400, 404, 413, 415, 422, 500, 502, 503, 504] {
+            do { try await HealthClient(transport: ServerTransport(status: status)).check(baseURL: URL(string: "https://backend.example")!); XCTFail() }
+            catch { XCTAssertEqual(error.localizedDescription, HealthError.server.localizedDescription) }
+        }
+        do { try await HealthClient(transport: ServerTransport(failure: .cancelled)).check(baseURL: URL(string: "https://backend.example")!); XCTFail() }
+        catch { XCTAssertTrue(error is CancellationError) }
+        let transport = ServerTransport()
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await HealthClient(transport: transport).check(baseURL: URL(string: "https://backend.example")!)
+        }
+        do { try await cancelled.value; XCTFail() }
+        catch { XCTAssertTrue(error is CancellationError) }
+        let requests = await transport.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
     func testHealthURLSessionInterception() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [HealthURLProtocol.self]
@@ -172,9 +193,50 @@ final class BackendConfigurationTests: XCTestCase {
         let requests = await transport.requests
         XCTAssertTrue(requests.isEmpty)
     }
+    @MainActor
+    func testChangingAwayAndBackRejectsUncooperativeAskAndHealth() async throws {
+        for isHealth in [false, true] {
+            let transport = LateTransport(isHealth: isHealth)
+            let config = BackendConfiguration(store: MemoryBackendURLStore(), transport: transport)
+            try config.save("https://one.example")
+            let frame = try makeSnapshot()
+            let ask = isHealth ? nil : Task { try await ConfiguredAskService(configuration: config).ask(frame: frame, question: "What?") }
+            if isHealth { config.testConnection() }
+            for _ in 0..<100 {
+                if await transport.started { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let started = await transport.started
+            XCTAssertTrue(started)
+            try config.save("https://two.example")
+            try config.save("https://one.example")
+            await transport.finish()
+            if let ask {
+                do { _ = try await ask.value; XCTFail("Old answer accepted") }
+                catch { XCTAssertTrue(error is CancellationError) }
+            }
+            try await Task.sleep(for: .milliseconds(30))
+            XCTAssertEqual(config.health, .configured)
+        }
+    }
+
     private func makeSnapshot() throws -> CameraFrame {
         let image = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
         let data = try XCTUnwrap(CIContext().jpegRepresentation(of: image, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, options: [:]))
         return CameraFrame(jpegData: data, receivedAt: Date(), presentationTimeSeconds: 0, width: 16, height: 16)
     }
+}
+
+// Deliberately ignores cancellation to exercise revision guards, not just URLSession cancellation.
+private actor LateTransport: HTTPTransport {
+    let isHealth: Bool
+    var started = false
+    var continuation: CheckedContinuation<Void, Never>?
+    init(isHealth: Bool) { self.isHealth = isHealth }
+    func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        await withCheckedContinuation { continuation = $0; started = true }
+        let json = isHealth ? #"{"status":"ok"}"# : #"{"answer":"Old server answer","model":"mock"}"#
+        return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+    func finish() { continuation?.resume(); continuation = nil }
 }

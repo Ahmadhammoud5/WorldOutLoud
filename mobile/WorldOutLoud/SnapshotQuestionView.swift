@@ -60,6 +60,7 @@ struct SnapshotQuestionView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("Request failed").font(.headline)
                     Text(error).accessibilityIdentifier("question.error")
+                    Text("To retry, check the connection or camera, then press Ask again for a fresh snapshot.")
                 }
             }
             NavigationLink("Server Settings") { ServerSettingsView() }

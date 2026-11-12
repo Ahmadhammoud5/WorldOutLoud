@@ -8,7 +8,7 @@ struct AskReply: Decodable, Equatable, Sendable {
 
 enum AskError: Error, LocalizedError, Equatable {
     case question, missingFrame, staleFrame, imageSize, pixels, invalidImage, notConfigured
-    case backend(Int, String), invalidResponse, network, timeout
+    case backend(Int, String), invalidResponse, network, timeout, dns, tls
     var errorDescription: String? {
         switch self {
         case .question: "Enter a question between 1 and 2,000 characters."
@@ -20,6 +20,8 @@ enum AskError: Error, LocalizedError, Equatable {
         case .notConfigured: "Server not configured. No image was sent."
         case let .backend(status, message): "HTTP \(status): \(message)"
         case .invalidResponse: "The server returned an invalid response."
+        case .dns: "The server name could not be found. Check the hostname in Server Settings."
+        case .tls: "A secure connection could not be established. Ask the server administrator to check the HTTPS certificate."
         case .network: "Could not reach the server. Check the connection and try again."
         case .timeout: "The request timed out. Try again when the server is ready."
         }
@@ -85,7 +87,7 @@ struct URLSessionTransport: HTTPTransport {
 }
 
 struct AskAPIClient: AskServing {
-    let baseURL: URL? // nil by default: no live server is configured in this milestone.
+    let baseURL: URL? // Resolved from the saved configuration for each explicit Ask.
     let transport: any HTTPTransport
     let now: @Sendable () -> Date
 
@@ -118,12 +120,20 @@ struct AskAPIClient: AskServing {
         catch is CancellationError { throw CancellationError() }
         catch let error as URLError {
             if error.code == .cancelled { throw CancellationError() }
-            throw error.code == .timedOut ? AskError.timeout : AskError.network
+            switch error.code {
+            case .timedOut: throw AskError.timeout
+            case .cannotFindHost, .dnsLookupFailed: throw AskError.dns
+            case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+                 .clientCertificateRejected, .clientCertificateRequired, .appTransportSecurityRequiresSecureConnection:
+                throw AskError.tls
+            default: throw AskError.network
+            }
         } catch { throw AskError.network }
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw AskError.invalidResponse }
         guard http.statusCode == 200 else {
-            throw AskError.backend(http.statusCode, Self.errorMessage(data))
+            throw AskError.backend(http.statusCode, Self.errorMessage(status: http.statusCode))
         }
         guard let reply = try? JSONDecoder().decode(AskReply.self, from: data),
               !reply.answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -138,18 +148,20 @@ struct AskAPIClient: AskServing {
         return body
     }
 
-    private static func errorMessage(_ data: Data) -> String {
-        struct Detail: Decodable {
-            struct Issue: Decodable { let msg: String }
-            let message: String
-            enum CodingKeys: String, CodingKey { case detail }
-            init(from decoder: Decoder) throws {
-                let values = try decoder.container(keyedBy: CodingKeys.self)
-                if let text = try? values.decode(String.self, forKey: .detail) { message = text }
-                else { message = try values.decode([Issue].self, forKey: .detail).map(\.msg).joined(separator: "; ") }
-            }
+    // Fixed messages avoid exposing proxy HTML, echoed questions or private server details.
+    static func errorMessage(status: Int) -> String {
+        switch status {
+        case 400: "The image could not be read. Return to the camera and try a new snapshot."
+        case 404: "The Ask endpoint was not found. Check the server address in Server Settings."
+        case 413: "The image is too large. Try a new snapshot; the limit is 10 MiB and 20 megapixels."
+        case 415: "The server did not accept the JPEG. Capture a new snapshot."
+        case 422: "The server rejected the image or question. Check your question and capture a new snapshot."
+        case 500: "The server could not answer. Try again; if this continues, contact the server administrator."
+        case 502: "The AI service returned an invalid response. Ask the server administrator to check it."
+        case 503: "The AI service is unavailable. Ask the server administrator to check that Ollama and the model are ready."
+        case 504: "The AI service timed out. Try again when the server is ready."
+        case 401, 403: "The server denied access. Ask the server administrator about access configuration."
+        default: "The request failed. Check Server Settings and try again."
         }
-        return (try? JSONDecoder().decode(Detail.self, from: data).message).flatMap { $0.isEmpty ? nil : $0 }
-            ?? "Backend request failed."
     }
 }

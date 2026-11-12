@@ -41,7 +41,7 @@ struct ServerSettingsView: View {
                 if let error { Text(error).accessibilityIdentifier("server.error") }
                 Button("Clear Configuration") { configuration.clear(); input = ""; error = nil }
                     .frame(minHeight: 44).accessibilityIdentifier("server.clear")
-                Text("Connection tests send no image or audio. Server Reachable means HTTP liveness only, not AI readiness. Snapshots leave this phone only when you press Ask.")
+                Text("On a physical iPhone, localhost, 127.0.0.1 and ::1 refer to the phone. Use the server’s reachable HTTPS hostname. Connection tests send no image or audio. Server Reachable means HTTP liveness only, not AI readiness. Snapshots leave this phone only when you press Ask.")
             }.font(.body).foregroundStyle(.primary).buttonStyle(ServerActionStyle()).padding(24)
         }
         .background(Color(uiColor: .systemBackground))

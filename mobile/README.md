@@ -235,9 +235,8 @@ the physical-device checklist above is completed.
 UTF-8 text part `question`. `AskReply` decodes `answer` and `model`, ignoring unknown
 fields. The injectable `HTTPTransport` has an ephemeral URLSession implementation;
 its default configuration disables cookies/cache and redirects. Only HTTPS URLs
-without embedded credentials are accepted. No server URL is configured in this
-build, so normal use cannot send live backend requests. Existing opening-screen
-privacy text describes this offline build; revise it before enabling deployment.
+without embedded credentials are accepted. The shared configuration now resolves
+the saved server origin at Ask time; a fresh install requires Server Settings.
 
 The Camera toolbar opens `SnapshotQuestionView`. Only tapping Ask selects the
 latest frame and submits a request; opening the screen or editing never uploads.
@@ -252,7 +251,7 @@ Unicode scalars before trimming, at most 10 MiB JPEG and 20 million pixels,
 positive dimensions matching JPEG properties, and receipt age between 0 and 5
 seconds. Five seconds is a local policy, not a backend guarantee of capture time.
 Freshness is rechecked immediately before transport. No timestamp/ID fields are
-invented for the backend. String/list `detail` errors, malformed responses,
+invented for the backend. String/list `detail` error responses, malformed responses,
 timeouts, offline failures and cancellation are handled without logging media.
 
 `SnapshotQuestionTests.swift` tests serialization, validation, errors, explicit
@@ -317,7 +316,7 @@ nothing was staged, committed or pushed. Physical iPhone behavior and live-serve
 integration remain unverified. Informational AppIntents/debugger/Simulator runtime
 warnings remain in logs; they did not prevent the passing run or builds.
 
-## Backend Connection Configuration (current milestone)
+## Backend Connection Configuration (previous milestone)
 
 This section supersedes earlier milestone statements that the app cannot be
 configured. A fresh install is unconfigured. Saving a URL persists only that
@@ -507,3 +506,185 @@ updated `WorldOutLoudApp.swift`, `OpeningScreen.swift`, `CameraView.swift`,
 `WorldOutLoudUITests/OpeningScreenUITests.swift`, `project.pbxproj`, and this README.
 Work remains unstaged/uncommitted on `feature/karim-ios-ocr-dashboard`; no push or
 merge was performed for this milestone.
+
+## Real FastAPI backend integration — November 12, 2026
+
+The mobile workflow is implemented and locally verified against mocked transport.
+**Live HTTPS `/health` and `/ask` remain unverified:** no approved reachable HTTPS
+origin was supplied or identified. No real camera image was uploaded. This is
+client readiness, not evidence of successful deployed integration or AI accuracy.
+Backend and OCR code remain unchanged.
+
+### Setup Ahmad must provide
+
+1. Prepare the existing FastAPI environment using the root README. For `/ask`,
+   Ollama must be running with the separately provisioned `qwen3-vl:4b-instruct`.
+   Whisper is not used by this typed-question route. Do not download models for
+   mobile unit tests or health checks.
+2. Start the existing app, for example from the backend repository on Windows:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+   ```
+
+3. Provide a team-approved HTTPS reverse proxy or tunnel reachable from the test
+   phone. If the proxy runs on that laptop, forward to its loopback port 8000.
+   The public origin must expose root `/health` and `/ask` unchanged, support POST
+   multipart uploads over 10 MiB including form overhead, and allow sufficient
+   inference time (backend Ollama timeout defaults to 180 seconds; app timeout is
+   300 seconds). An `/api` prefix or redirect to login is incompatible.
+4. Supply the exact HTTPS origin and port, trusted certificate chain matching its
+   hostname, network/VPN/firewall requirements and confirmation that phone testing
+   is authorized. Certificates must be trusted on the iPhone, not only the laptop.
+   Agree access controls, permitted testers, proxy upload/log retention and privacy
+   before any media test. The app has no authentication-header contract; if one is
+   required, coordinate it before testing. Never put credentials in the URL.
+5. Confirm Ollama/model readiness separately. A 200 health response does not test
+   inference, GPU readiness, model quality, or a phone's camera.
+
+The app does not install certificates, change firewalls, create a tunnel or
+change the backend listener. It does not bypass TLS validation or add ATS
+exceptions. Do not expose the unauthenticated backend without team-approved
+access arrangements.
+
+### Connect and verify without sending an image
+
+Open **Server Settings**, enter the provided HTTPS origin (no path or credentials),
+then **Save Configuration** and **Test Connection**. Saving alone makes no request.
+The explicit check sends `GET /health`, `Accept: application/json`, no body, and
+expects HTTP 200 with `{"status":"ok"}`. Its request timeout is 10 seconds.
+**Server Reachable** records that explicit liveness result only; there is no polling
+or ongoing connectivity monitor. Save/clear/restart resets the result. Editing an
+unsaved origin disables Test until it matches a saved valid origin.
+
+For a separate media-free check from a machine on the intended network:
+
+```bash
+# Replace this placeholder with the approved origin; never use -k.
+curl --fail --show-error --max-time 10 --header 'Accept: application/json' \
+  'https://your-server.example/health'
+```
+
+This command was documented, not run against a real deployment. A laptop result
+does not establish phone reachability. Simulator can generally use the Mac's
+loopback; on a physical iPhone `localhost`, `127.0.0.1` and `::1` mean that iPhone.
+Use a reachable HTTPS hostname on hardware. Check Local Network permission for
+LAN connections, VPN routing, and Wi-Fi isolation. Neither Simulator nor iPhone
+can use the backend's plain HTTP URL with this app's HTTPS policy.
+
+### Explicit snapshot → question → answer
+
+On a consenting physical-device test, open Camera, then Ask a question. Type a
+question and press **Ask** only when you explicitly approve sending that current
+view to the saved server. Navigation, typing, Save and health tests never upload
+media. Ask selects the latest in-memory JPEG from the existing pipeline and checks
+receipt age 0–5 seconds, positive matching JPEG dimensions, at most 20 million
+pixels and 10 MiB. Questions must be nonblank and at most 2,000 Unicode scalars
+before trimming. The local receipt time is not a verified exposure timestamp.
+
+The request is `POST /ask`, `Accept: application/json`, and
+`Content-Type: multipart/form-data; boundary=WorldOutLoud-<UUID>`. It contains exactly:
+
+- `image`: `filename="snapshot.jpg"`, `Content-Type: image/jpeg`, raw JPEG bytes.
+- `question`: `Content-Type: text/plain; charset=utf-8`, trimmed UTF-8 text.
+
+Parts use CRLF delimiters and a final closing boundary. No JSON/base64, audio,
+location, timestamps or session fields are sent. HTTP 200 must contain nonblank
+`answer` and `model` strings; unknown fields are ignored. The existing question
+screen displays both and identifies the result as describing the submitted snapshot.
+
+Only one Ask can run at a time. Cancel, editing, dismissal and app inactivity
+invalidate its result. Save/clear cancels the configured child request; revision
+and cancellation checks reject late results even if a transport ignores cancellation
+or the URL changes away and back. No automatic retries occur. On failure, check the
+message and press Ask again to submit a fresh frame. Client cancellation cannot
+undo an upload or prove that remote inference stopped. Request bodies remain in
+memory; the app logs no image, question, raw transport error or backend error body.
+The existing ephemeral transport disables cache/cookies and rejects redirects.
+
+### Troubleshooting
+
+| Symptom | Action |
+| --- | --- |
+| Server not configured | Save the approved HTTPS origin in Server Settings. |
+| Name could not be found | Check the hostname, DNS and any required VPN. |
+| HTTPS verification failed | Ahmad must check chain trust, hostname and certificate dates; keep ATS enabled. |
+| Could not connect / disconnect | Check phone network, Local Network permission, proxy/listener and firewall routing. |
+| Health timeout | Check the reachable origin/proxy; retry the explicit test. |
+| Health HTTP error or malformed response | Confirm `/health` reaches FastAPI rather than a login page, prefix or redirect. |
+| HTTP 400 / 415 | Return to Camera and take a fresh JPEG snapshot. |
+| HTTP 404 | Verify root `/ask` is exposed at the configured origin. |
+| HTTP 413 | The JPEG exceeds server limits or the proxy rejects the multipart body; check both. |
+| HTTP 422 | Check the typed question and recapture a valid frame. |
+| HTTP 500 / 502 / 503 | Ask Ahmad to check backend/Ollama/model readiness; retry deliberately. |
+| HTTP 504 / request timeout | Check server load and proxy/inference timeouts, then retry explicitly. |
+| Frame unavailable or stale | Return to the active camera; Simulator cannot supply live frames. |
+
+HTTP errors use fixed actionable status-specific text for string/list `detail`
+responses and non-JSON proxy errors alike. Raw server text may contain private
+paths or echoed input and is never displayed. DNS and TLS failures have separate
+fixed diagnostics. Health checks also check cancellation before transport.
+
+### Verification and remaining acceptance work
+
+Final results and artifact paths are recorded below. Automated tests intercept or
+inject all networking, generate synthetic JPEGs in memory and use no real media.
+They do not establish physical camera operation, certificate trust/routing on a
+phone, answer accuracy, latency or a successful live backend integration.
+
+Remaining manual acceptance requires Ahmad's approved origin and deployment/access
+information, a physical iPhone, then a successful health check and a user-approved
+Ask with non-private camera content. Verify VoiceOver, large text, camera lifecycle,
+network interruption, cancel/retry and changing the origin during inference on that
+device. No microphone, TTS, streaming, dashboard or backend changes are included.
+
+### Final integration-readiness verification
+
+- **51 unit tests + 11 UI/accessibility tests passed, zero failures**, together in
+  `/tmp/worldoutloud-integration/Final.xcresult` and `final.log`. Units took 1.461
+  seconds; UI tests took 222.786 seconds. All 48 prior unit tests and 11 prior UI
+  tests remain enabled. Three new unit methods extend network/status and stale
+  response coverage; existing methods also gained additional cases.
+- All requested HTTP statuses (400, 404, 413, 415, 422, 500, 502, 503, 504) are
+  exercised for health and Ask. Ask checks string/list `detail` and non-JSON
+  bodies without exposing private text. Tests also cover exact independent
+  multipart bytes, raw JPEG, UTF-8 text, success decoding, disconnect/DNS/TLS/
+  timeout/cancellation, pre-cancelled health with zero requests, explicit Ask,
+  duplicate suppression, retry and late old-server replies after change-away/back.
+- Debug and Release **Simulator builds passed**, as did Debug and Release
+  **unsigned generic iPhone builds**. Final logs are `sim-debug-final.log`,
+  `sim-release-final.log`, `device-debug-final.log`, `device-release-final.log`
+  under `/tmp/worldoutloud-integration/`. No signing/install settings changed.
+- Built Info.plists enforce default ATS, declare camera/local-network purposes
+  and have no microphone permission. Release/device binaries exclude the Debug
+  Simulator launch seams. Shared-scheme XML, both enabled test targets, project
+  plist and `git diff --check` passed. Only seven mobile files changed.
+- The initial full run passed 51 units and 10/11 UI tests; the newly added network
+  explanation was partly clipped at the bottom of the largest-text screen and
+  flagged by the contrast audit. Moving it into the existing networking/privacy
+  guidance passed the focused audit and the final full run. No audit types,
+  thresholds or assertions were disabled. Initial results remain in `Full.xcresult`;
+  the focused fix is in `AXFix.xcresult`. AppIntents/debugger informational
+  diagnostics remain in logs; final builds and tests succeeded.
+- **Live GET /health: not tested. Live POST /ask: not tested.** No approved
+  reachable HTTPS origin was available and no real image was uploaded. Physical
+  iPhone networking/TLS/camera/VoiceOver and model accuracy remain manual checks.
+- Changes remain unstaged on `feature/karim-ios-ocr-dashboard`; no commit, push
+  or merge was performed. Backend, OCR and teammates' files were read-only.
+
+Reproduce the full run from the repository root (choose a new result bundle path
+if one already exists):
+
+```bash
+xcodebuild -project mobile/WorldOutLoud.xcodeproj -scheme WorldOutLoud \
+  -configuration Debug \
+  -destination 'platform=iOS Simulator,id=B165AC91-BE3B-4F81-87AB-426825EEE186' \
+  -derivedDataPath /tmp/worldoutloud-integration/DerivedData \
+  -resultBundlePath /tmp/worldoutloud-integration/Final.xcresult \
+  -parallel-testing-enabled NO -disableAutomaticPackageResolution \
+  CODE_SIGNING_ALLOWED=NO test
+```
+
+Build with the same project/scheme, `-configuration Debug|Release`, destination
+`generic/platform=iOS Simulator` or `generic/platform=iOS`, a separate derived-data
+path per variant, `-disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO build`.

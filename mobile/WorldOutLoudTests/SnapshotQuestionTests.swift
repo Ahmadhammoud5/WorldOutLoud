@@ -101,6 +101,11 @@ final class SnapshotQuestionTests: XCTestCase {
         let boundary = try XCTUnwrap(contentType.components(separatedBy: "boundary=").last)
         let expected = AskAPIClient.multipart(jpeg: frame.jpegData, question: "Où est l’entrée؟ مرحبا", boundary: boundary)
         XCTAssertEqual(request.httpBody, expected)
+        var independentlyExpected = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"image\"; filename=\"snapshot.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8)
+        independentlyExpected.append(frame.jpegData)
+        independentlyExpected.append(Data("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"question\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nOù est l’entrée؟ مرحبا\r\n--\(boundary)--\r\n".utf8))
+        XCTAssertEqual(request.httpBody, independentlyExpected)
+        XCTAssertEqual(request.timeoutInterval, 300)
         let body = try XCTUnwrap(request.httpBody)
         XCTAssertNotNil(body.range(of: frame.jpegData))
         XCTAssertNotNil(body.range(of: Data("name=\"image\"; filename=\"snapshot.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8)))
@@ -160,15 +165,19 @@ final class SnapshotQuestionTests: XCTestCase {
     }
 
     func testBackendStringArrayAndNonJSONErrors() async throws {
-        for (status, body, expected) in [
-            (503, #"{"detail":"Unavailable"}"#, "Unavailable"),
-            (422, #"{"detail":[{"msg":"Required","loc":["body","image"]},{"msg":"Invalid"}]}"#, "Required; Invalid"),
-            (502, "Bad gateway", "Backend request failed.")
-        ] {
-            let client = AskAPIClient(baseURL: URL(string: "https://snapshot.invalid"),
-                transport: RecordingTransport(status: status, body: body), now: { fixedDate })
-            do { _ = try await client.ask(frame: snapshot(), question: "What?"); XCTFail() }
-            catch { XCTAssertEqual(error as? AskError, .backend(status, expected)) }
+        for status in [400, 404, 413, 415, 422, 500, 502, 503, 504] {
+            for body in [#"{"detail":"private server path / question / token"}"#,
+                         #"{"detail":[{"msg":"private validation input","loc":["body","image"]}]}"#,
+                         "<html>private proxy details</html>"] {
+                let client = AskAPIClient(baseURL: URL(string: "https://snapshot.invalid"),
+                    transport: RecordingTransport(status: status, body: body), now: { fixedDate })
+                do { _ = try await client.ask(frame: snapshot(), question: "What?"); XCTFail() }
+                catch {
+                    XCTAssertEqual(error as? AskError, .backend(status, AskAPIClient.errorMessage(status: status)))
+                    XCTAssertFalse(error.localizedDescription.contains("private"))
+                    XCTAssertTrue(error.localizedDescription.contains("HTTP \(status)"))
+                }
+            }
         }
     }
 
@@ -197,6 +206,22 @@ final class SnapshotQuestionTests: XCTestCase {
                 XCTAssertEqual(error as? AskError, path == "timeout" ? .timeout : .network)
             }
         }
+    }
+
+    func testAskDisconnectDNSTLSAndCancellation() async throws {
+        for (code, expected) in [(URLError.Code.networkConnectionLost, AskError.network),
+                                 (.cannotFindHost, .dns), (.dnsLookupFailed, .dns),
+                                 (.secureConnectionFailed, .tls), (.serverCertificateUntrusted, .tls),
+                                 (.serverCertificateHasBadDate, .tls), (.timedOut, .timeout)] {
+            let client = AskAPIClient(baseURL: URL(string: "https://snapshot.invalid"),
+                transport: FailingTransport(code: code), now: { fixedDate })
+            do { _ = try await client.ask(frame: snapshot(), question: "What?"); XCTFail() }
+            catch { XCTAssertEqual(error as? AskError, expected) }
+        }
+        let client = AskAPIClient(baseURL: URL(string: "https://snapshot.invalid"),
+            transport: FailingTransport(code: .cancelled), now: { fixedDate })
+        do { _ = try await client.ask(frame: snapshot(), question: "What?"); XCTFail() }
+        catch { XCTAssertTrue(error is CancellationError) }
     }
 
     @MainActor
@@ -268,10 +293,15 @@ final class SnapshotQuestionTests: XCTestCase {
             model.submit(frame: try snapshot())
             for _ in 0..<50 where model.isLoading { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertFalse(model.isLoading)
-            XCTAssertEqual(model.errorMessage, "HTTP 503: Unavailable")
+            XCTAssertEqual(model.errorMessage, AskError.backend(503, AskAPIClient.errorMessage(status: 503)).localizedDescription)
             XCTAssertNil(model.reply)
         }
         let count = await transport.requests.count
         XCTAssertEqual(count, 2)
     }
+}
+
+private struct FailingTransport: HTTPTransport {
+    let code: URLError.Code
+    func send(_ request: URLRequest) async throws -> (Data, URLResponse) { throw URLError(code) }
 }

@@ -31,7 +31,7 @@ enum HealthState: Equatable {
 }
 
 enum HealthError: Error, LocalizedError {
-    case invalidURL, server, response, unexpected, timeout, network
+    case invalidURL, server, response, unexpected, timeout, network, dns, tls
     var errorDescription: String? {
         switch self {
         case .invalidURL: "Enter an HTTPS server URL with a host and optional port only. No credentials, path, query or fragment."
@@ -39,6 +39,8 @@ enum HealthError: Error, LocalizedError {
         case .response: "The server returned a malformed health response."
         case .unexpected: "The server did not report status ok."
         case .timeout: "Connection test timed out."
+        case .dns: "The server name could not be found. Check the hostname and DNS connection."
+        case .tls: "HTTPS verification failed. Ask the server administrator to check certificate trust, hostname and expiry."
         case .network: "Could not connect. Check the address, network and HTTPS certificate."
         }
     }
@@ -51,12 +53,21 @@ struct HealthClient: Sendable {
         request.httpMethod = "GET"
         request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        try Task.checkCancellation()
         let result: (Data, URLResponse)
         do { result = try await transport.send(request) }
         catch is CancellationError { throw CancellationError() }
         catch let error as URLError {
             if error.code == .cancelled { throw CancellationError() }
-            throw error.code == .timedOut ? HealthError.timeout : HealthError.network
+            switch error.code {
+            case .timedOut: throw HealthError.timeout
+            case .cannotFindHost, .dnsLookupFailed: throw HealthError.dns
+            case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+                 .clientCertificateRejected, .clientCertificateRequired, .appTransportSecurityRequiresSecureConnection:
+                throw HealthError.tls
+            default: throw HealthError.network
+            }
         } catch { throw HealthError.network }
         try Task.checkCancellation()
         guard let response = result.1 as? HTTPURLResponse else { throw HealthError.response }
