@@ -3,6 +3,127 @@ import XCTest
 final class OpeningScreenUITests: XCTestCase {
 
     @MainActor
+    func testVoicePermissionIsExplicitAndDoesNotStartAfterGrant() throws {
+        let app = openVoice(mode: "permission")
+        XCTAssertEqual(app.staticTexts["voice.status"].label, "Microphone permission needed")
+        XCTAssertFalse(app.staticTexts["voice.indicator"].exists)
+        XCTAssertFalse(app.buttons["voice.record"].isEnabled)
+        app.buttons["voice.permission"].tap()
+        expectVoice(app, "Ready to record")
+        XCTAssertTrue(app.buttons["voice.record"].isEnabled)
+        XCTAssertFalse(app.staticTexts["voice.indicator"].exists)
+        XCTAssertEqual(app.alerts.count, 0)
+        try app.performAccessibilityAudit()
+    }
+
+    @MainActor
+    func testVoiceDeniedAndRestrictedGuidance() throws {
+        for mode in ["denied", "restricted"] {
+            let app = openVoice(mode: mode)
+            expectVoice(app, mode == "denied" ? "Microphone access denied" : "Microphone access restricted")
+            XCTAssertEqual(app.buttons["voice.settings"].exists, mode == "denied")
+            XCTAssertFalse(app.buttons["voice.record"].isEnabled)
+            XCTAssertFalse(app.staticTexts["voice.indicator"].exists)
+            try app.performAccessibilityAudit()
+            app.buttons["voice.back"].tap()
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testVoiceRecordStopAgainCancelAndNavigationCleanup() throws {
+        let app = openVoice(mode: "ready")
+        expectVoice(app, "Ready to record")
+        XCTAssertFalse(app.staticTexts["voice.indicator"].exists)
+        XCTAssertFalse(app.buttons["voice.stop"].isEnabled)
+        XCTAssertFalse(app.buttons["voice.cancel"].isEnabled)
+        XCTAssertEqual(app.buttons["voice.record"].label, "Record")
+        XCTAssertGreaterThanOrEqual(app.buttons["voice.record"].frame.height, 44)
+        app.buttons["voice.record"].tap()
+        expectVoice(app, "Recording")
+        XCTAssertTrue(app.staticTexts["voice.indicator"].exists)
+        XCTAssertTrue(app.staticTexts["voice.duration"].label.contains("Remaining:"))
+        XCTAssertFalse(app.buttons["voice.record"].isEnabled)
+        try app.performAccessibilityAudit()
+        app.buttons["voice.stop"].tap()
+        expectVoice(app, "Recording stopped")
+        XCTAssertEqual(app.buttons["voice.record"].label, "Record Again")
+        XCTAssertTrue(app.staticTexts["voice.message"].label.contains("No audio has been uploaded"))
+        app.buttons["voice.record"].tap()
+        expectVoice(app, "Recording")
+        app.buttons["voice.cancel"].tap()
+        expectVoice(app, "Ready to record")
+        app.buttons["voice.record"].tap()
+        expectVoice(app, "Recording")
+        app.buttons["voice.back"].tap()
+        app.buttons["opening.voice"].tap()
+        expectVoice(app, "Ready to record")
+        XCTAssertFalse(app.staticTexts["voice.indicator"].exists)
+    }
+
+    @MainActor
+    func testVoiceInterruptionAndSessionFailure() throws {
+        for mode in ["interrupted", "failure"] {
+            let app = openVoice(mode: mode)
+            app.buttons["voice.record"].tap()
+            expectVoice(app, mode == "interrupted" ? "Recording interrupted" : "Recording unavailable")
+            XCTAssertFalse(app.staticTexts["voice.indicator"].exists)
+            XCTAssertTrue(app.staticTexts["voice.message"].exists)
+            try app.performAccessibilityAudit()
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testVoiceBackgroundDiscardsRecording() throws {
+        let app = openVoice(mode: "ready")
+        app.buttons["voice.record"].tap()
+        expectVoice(app, "Recording")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        expectVoice(app, "Recording interrupted")
+        XCTAssertFalse(app.staticTexts["voice.indicator"].exists)
+    }
+
+    @MainActor
+    func testVoiceLargestTextAccessibility() throws {
+        let app = openVoice(mode: "ready", large: true)
+        try app.performAccessibilityAudit()
+        XCTAssertTrue(app.buttons["voice.back"].isHittable)
+        let record = app.buttons["voice.record"]
+        for _ in 0..<10 where !record.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(record.isHittable)
+        XCTAssertGreaterThanOrEqual(record.frame.height, 44)
+        record.tap()
+        let stop = app.buttons["voice.stop"]
+        for _ in 0..<10 where !stop.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(stop.isHittable)
+        stop.tap()
+        app.buttons["voice.back"].tap()
+    }
+
+    @MainActor
+    private func expectVoice(_ app: XCUIApplication, _ title: String) {
+        expectation(for: NSPredicate(format: "label == %@", title), evaluatedWith: app.staticTexts["voice.status"])
+        waitForExpectations(timeout: 8)
+    }
+
+    @MainActor
+    private func openVoice(mode: String, large: Bool = false) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["--voice-test", mode, "--server-test", "success"]
+        if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        app.launch()
+        let voice = app.buttons["opening.voice"]
+        XCTAssertTrue(voice.waitForExistence(timeout: 10))
+        for _ in 0..<10 where !voice.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        voice.tap()
+        XCTAssertTrue(app.buttons["voice.back"].waitForExistence(timeout: 5))
+        return app
+    }
+
+    @MainActor
     func testServerSettingsSaveHealthInvalidAndClear() throws {
         let app = openServerSettings(mode: "success")
         XCTAssertFalse(app.buttons["server.test"].isEnabled)

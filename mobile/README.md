@@ -16,8 +16,9 @@ messages, and recoverable states offer **Try Again**. Back closes the preview.
 
 The app shares one camera session between `AVCaptureVideoPreviewLayer` and an
 `AVCaptureVideoDataOutput`. Selected frames become in-memory JPEGs at approximately
-one frame per second, with only the latest JPEG retained. There is no recording,
-image saving, microphone access or OCR processing. A fresh install is unconfigured. Saving a server enables explicit health tests
+one frame per second, with only the latest JPEG retained. The camera pipeline
+does not save images or process OCR. The separate Voice Question screen now offers
+temporary local microphone recording, described below. A fresh install is unconfigured. Saving a server enables explicit health tests
 and snapshot uploads only after Ask; there are no automatic uploads. The preview does not describe the scene
 or provide navigation or safety advice. Planned live video transport and visual memory
 are not implemented.
@@ -688,3 +689,194 @@ xcodebuild -project mobile/WorldOutLoud.xcodeproj -scheme WorldOutLoud \
 Build with the same project/scheme, `-configuration Debug|Release`, destination
 `generic/platform=iOS Simulator` or `generic/platform=iOS`, a separate derived-data
 path per variant, `-disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO build`.
+
+## Native microphone recording — November 12, 2026
+
+**Voice Question** on the opening screen opens a reusable local recorder. It does
+not contact a backend, upload audio, transcribe, play audio, run TTS or stream.
+Camera/snapshot Ask and backend configuration are preserved. Previous milestone
+statements about microphone permission being absent describe those older builds.
+
+### Architecture and permissions
+
+- `AudioRecordingService.swift`: `AudioRecording` async protocol, native actor
+  implementation, typed `VoiceRecording`, limits, temporary storage, AAC validation,
+  a process-wide recording lease, audio-session restoration and delegate/events.
+- `VoiceRecordingModel.swift`: main-actor observable state, injectable
+  `MicrophoneAccess` and recorder, generation guards, permission and recording
+  operations, progress monitoring and lifecycle cleanup.
+- `VoiceRecordingView.swift`: accessible, scrollable recording controls and status,
+  duration/countdown, recording indicator, fixed Back control and privacy guidance.
+- `VoiceRecordingTestScenario.swift`: Debug Simulator-only mock permission and
+  recording controls. No hardware, audio sessions, files or network are used.
+- `VoiceRecordingTests.swift` and existing UI-test target: permission/action,
+  lifecycle, limits, failures, cleanup, synthetic-file validation and accessibility.
+
+The target declares `NSMicrophoneUsageDescription` in both build configurations.
+Permission uses [AVAudioApplication](https://developer.apple.com/documentation/avfaudio/avaudioapplication)
+and its [async requestRecordPermission](https://developer.apple.com/documentation/avfaudio/avaudioapplication/requestrecordpermission(completionhandler:))
+API supported by the iOS 18 deployment target. The capture authorization status
+additionally identifies OS-managed restrictions. Opening the screen reads status
+without requesting permission or recording. **Enable Microphone** is the only
+permission-request action. A grant transitions to Ready; it never records. Press
+**Record** separately to start. Denied access offers Open Settings; restricted
+access explains device policy. Returning from Settings refreshes authorization.
+Repeated permission requests are ignored while a request is outstanding, including
+permission-sheet inactivity. Leaving during that request cannot start recording.
+
+### Controls and lifecycle
+
+States include permission needed/requesting, denied/restricted, ready, preparing,
+recording, checking/stopped, interrupted, error and cleanup. **Record** starts one
+capture. **Stop** closes and validates the file, retaining one local result while
+this screen stays active. **Record Again** replaces that result with a new explicit
+capture. **Cancel and Delete** stops/discards it. There is no automatic resume or
+retry after an error, interruption, Settings change or return to foreground.
+Controls are disabled when invalid, and duplicate starts/stops are ignored.
+
+The main actor owns UI state. Native capture, session changes and bounded file
+validation run on the service actor. An immutable delegate forwards completion or
+encoding failures; interruption, input-route changes (apart from the app's own
+category change), media-service loss/reset and scene inactivity discard capture.
+A roughly 200 ms progress monitor uses native time plus system uptime, so the
+limit does not rely on wall-clock changes or delegate delivery. A process-wide
+lease prevents simultaneous native recordings across service instances.
+
+The audio session uses `.record` / `.measurement` while capturing. Stop, failure
+and cancel attempt to deactivate with notification to other audio clients and
+restore the previous category, mode and category options. The app does not add
+background-audio capability or assume it can determine/reinstate another client's
+previous activation state. Audio session/cleanup failures use fixed actionable
+messages, with no vendor error text or paths displayed/logged.
+
+### Format, limits and typed result
+
+Capture uses AVAudioRecorder with an M4A container, MPEG-4 AAC, mono 16 kHz and
+32 kbit/s. M4A is an accepted input in the existing backend contract; its decoder
+resamples audio to mono 16 kHz. This verifies format alignment by inspection and
+local synthetic AAC decoding, not an end-to-end backend or speech-accuracy test.
+No audio endpoint or multipart upload was added.
+
+The maximum accepted duration is **60 decoded seconds**, and file size is at most
+**10 MiB**. [Native timed recording](https://developer.apple.com/documentation/avfaudio/avaudiorecorder/record(forduration:))
+uses **59.5 seconds**, leaving room for AAC packet padding. The monotonic monitor
+also stops at that deadline. The low fixed bitrate bounds normal capture far below
+10 MiB; monitored size at the cap discards capture, and final validation rejects
+oversize output. The displayed remaining time uses the 60-second ceiling.
+
+Stop checks existence, regular-file type, extension, nonempty bytes, size, AAC
+encoding, mono channels, positive finite duration and the duration ceiling. It
+reads the entire bounded audio stream in small PCM buffers to reject unreadable
+output rather than trusting its header alone. Corrupt, empty, overlong or oversize
+results are discarded. Silence can be a valid recording; speech detection and
+transcription are outside this milestone.
+
+`VoiceRecording` contains `fileURL`, `duration`, `sizeBytes` and `mimeType`
+(`audio/mp4`). **The service owns the file; the result URL is borrowed.** It is
+valid only until replacement, cancel, cleanup, backgrounding or leaving the view.
+A future consumer must finish using it within that lifetime or explicitly agree
+an ownership change. No consumer currently reads or uploads this result.
+
+### Temporary storage and privacy
+
+Native files live only in a unique subdirectory of the app's temporary directory,
+with complete file protection and backup exclusion. They never go to Documents,
+Photos, shared containers or cloud storage. Recording contents and sensitive file
+paths are never logged, displayed or persisted in preferences. No new networking,
+ATS exceptions, dependencies, entitlements or unrelated permissions were added.
+Existing camera Ask gating and HTTPS configuration are unchanged.
+
+Stop keeps just the current file for future consumption; Cancel, Record Again,
+Back/navigation, scene inactivity and model disposal remove it. Cleanup is awaited
+before enabling the next recording. Deletion failure is reported and can be
+retried with Cancel and Delete. Deinitialization provides best-effort cleanup.
+An OS kill/crash can bypass lifecycle callbacks; the next entry to the voice
+feature removes files left by an older process before allowing capture. If that
+cleanup fails, recording is refused. iOS may also purge temporary storage; a
+borrowed URL is not durable storage. No claim is made that process termination
+can execute cleanup immediately.
+
+### Physical iPhone acceptance checklist
+
+No physical iPhone microphone has been tested in this milestone. Automated UI
+uses `--voice-test ready|permission|denied|restricted|interrupted|failure`, compiled
+only for Debug Simulator, and explicitly labels the mock. Real permission prompts,
+microphone input quality, routing and session interactions require hardware.
+
+1. Run the signed app on a consenting tester's iPhone. Open Voice Question;
+   confirm no microphone indicator or system permission prompt before action.
+2. Press Enable Microphone and allow access. Confirm Ready without recording;
+   press Record and verify the system microphone indicator and increasing time.
+3. Speak non-private test words, Stop, and inspect only result metadata if needed.
+   Check M4A/AAC, mono, positive duration and size. No playback/transcription exists
+   yet; do not upload, export or retain the recording to validate this milestone.
+4. Record Again, Cancel, Back/re-entry, lock/background/foreground and verify the
+   indicator stops, the prior result disappears and new entry is idle. At the
+   automatic limit check the final decoded duration stays within 60 seconds.
+5. Test a call/audio interruption and headset/Bluetooth route changes. Confirm
+   discard with no automatic resume, deliberate retry and audio-session recovery.
+6. Deny microphone access, review the Settings guidance and enable it there;
+   confirm return does not record. Check restrictions on a managed test device
+   where available. No device policy or permission is bypassed by the app.
+7. Check VoiceOver labels/focus, high contrast, large text and 44-point controls.
+   Confirm existing camera/snapshot questions still work independently. Inspect
+   the app's temporary folder locally for deletion without copying private audio.
+
+Future work is the separately authorized `/transcribe` or `/assistant/ask` client
+integration, including explicit upload consent, request cancellation and file
+ownership while uploading. Live backend integration remains unverified. No live
+backend was contacted and no microphone audio was captured/uploaded by automation.
+
+### Recording milestone verification
+
+- **71 unit tests + 17 UI/accessibility tests passed, zero failures**, together
+  in `/tmp/worldoutloud-voice/Full.xcresult` and `full.log`. Units took 2.146 s;
+  UI took 332.088 s. This retains all 51 existing units and 11 existing UI tests,
+  adding 20 recording units and six voice UI tests. No audits or assertions were
+  disabled. Focused recording units and all six new UI tests also passed before
+  the full run (`Focused2.xcresult`, `VoiceUI.xcresult`).
+- Unit coverage includes permission states, explicit/deduplicated requests, late
+  permission completion, start/stop/cancel, duplicates, duration/byte limits,
+  native completion events, interruptions, background/navigation cleanup, retrying
+  a deletion failure, sanitized session errors, invalid results and Record Again.
+  Synthetic AAC files are encoded/decoded locally and deleted; missing/empty/
+  corrupt/oversize/overlong files and wrong encoding are rejected. No physical
+  microphone or native audio session was opened by tests.
+- UI coverage includes Voice Question navigation, no recording at launch or after
+  permission grant, denied/managed-restriction guidance, Record/Stop/Cancel, the
+  recording indicator/duration, Record Again, navigation re-entry, backgrounding,
+  interruption/session errors and the largest Dynamic Type. Existing camera,
+  snapshot and server-settings accessibility audits still pass.
+- **Debug and Release builds passed for iPhone Simulator and unsigned generic
+  iPhone** (`sim-debug.log`, `sim-release.log`, `device-debug.log`,
+  `device-release.log`). Built Info.plists declare microphone, camera and local
+  network purposes only, with default ATS and no background-audio mode. Device
+  and Release binaries exclude `--voice-test`. Signing/entitlements were unchanged.
+- Project plist, shared-scheme XML with both test targets enabled, tracked/untracked
+  whitespace and mobile-only scope checks passed. New voice sources have no
+  networking clients/endpoints or logging. Existing camera, Ask, transport and
+  backend configuration source files were unchanged. Informational AppIntents and
+  Simulator/debugger diagnostics remain in logs; no final compiler/test failures.
+- Hardware input quality, real permission sheets, Bluetooth/headset/call routes,
+  physical VoiceOver and audio-session restoration with other apps remain device
+  acceptance checks. No live backend was contacted and no audio was uploaded.
+  No implementation blocker remains for the locally verified recording feature.
+- Nine files changed (five new and four updated), all under `mobile/`. Nothing
+  was staged, committed, pushed or merged on `feature/karim-ios-ocr-dashboard`.
+
+Reproduce the full run from the repository root with a new result bundle path:
+
+```bash
+xcodebuild -project mobile/WorldOutLoud.xcodeproj -scheme WorldOutLoud \
+  -configuration Debug \
+  -destination 'platform=iOS Simulator,id=B165AC91-BE3B-4F81-87AB-426825EEE186' \
+  -derivedDataPath /tmp/worldoutloud-voice/DerivedData \
+  -resultBundlePath /tmp/worldoutloud-voice/Full.xcresult \
+  -parallel-testing-enabled NO -disableAutomaticPackageResolution \
+  CODE_SIGNING_ALLOWED=NO test
+```
+
+The four build commands use the same project/scheme, `-configuration Debug` or
+`Release`, `-destination 'generic/platform=iOS Simulator'` or
+`'generic/platform=iOS'`, a distinct derived-data directory for each variant,
+and `-disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO build`.

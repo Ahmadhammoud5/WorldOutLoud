@@ -48,6 +48,10 @@ struct OpeningScreen: View {
                         .foregroundStyle(.primary).buttonStyle(.plain)
                         .frame(minHeight: 44).accessibilityIdentifier("opening.settings")
 
+                    NavigationLink("Voice Question") { voiceScreen }
+                        .foregroundStyle(.primary).buttonStyle(.plain)
+                        .frame(minHeight: 44).accessibilityIdentifier("opening.voice")
+
                     Text("Frames stay on this phone until you press Ask. Nothing is saved.")
                         .font(.body)
                         .fixedSize(horizontal: false, vertical: true)
@@ -67,6 +71,16 @@ struct OpeningScreen: View {
         .navigationDestination(isPresented: $showsCamera) {
             CameraView()
         }
+    }
+    @ViewBuilder
+    private var voiceScreen: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if let model = VoiceRecordingTestScenario.model() {
+            VoiceRecordingView(model: model, isDemo: true)
+        } else { VoiceRecordingView() }
+        #else
+        VoiceRecordingView()
+        #endif
     }
 }
 
