@@ -1,0 +1,4 @@
+[
+ {"name":"Chair in first minute","query":{"start":0,"end":60,"objects":["chair"]},"relevant_ids":[1]},
+ {"name":"Door sign","query":{"text":"Meeting Room"},"relevant_ids":[2]}
+]

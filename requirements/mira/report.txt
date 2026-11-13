@@ -1,0 +1,2 @@
+# Optional Word report generator only.
+python-docx>=1.1,<2
