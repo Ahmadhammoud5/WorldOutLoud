@@ -21,6 +21,7 @@ tests/video/
 # Environment variables and secrets
 .env
 .env.*
+!.env.example
 
 # IDE and operating system
 .vscode/
@@ -46,3 +47,17 @@ tests/video/
 *.log
 .pytest_cache/
 .ruff_cache/
+
+# Local photographs, rendered detections and recordings.
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.avif
+*.mp4
+*.mov
+*.wav
+*.m4a
+# Optional report outputs; Markdown guides remain source documentation.
+/docs/mira/*.docx
+/docs/mira/*RESULTS*.json

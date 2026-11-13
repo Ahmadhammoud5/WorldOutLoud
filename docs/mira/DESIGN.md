@@ -1,32 +1,40 @@
-# Design and responsibilities
+# Mira module design and integration limits
 
-## Scope and flow
-Mira owns OpenCV selection, detector comparison, database design, search and evaluation. Other members own camera transport, OCR engine, Qwen/VLM, speech, mobile app and dashboard.
+Decoded BGR frame + epoch capture time -> OpenCV resize/quality/duplicate gates
+-> optional CLAHE -> detector/OCR callback -> PostgreSQL transaction -> retrieval.
+No live streaming endpoint, question parser, caption generator or async FastAPI
+frame-provider adapter is supplied. Ahmad owns backend composition; Karim owns OCR
+and transport. Coordinate the shared contracts in docs/ASSISTANT_API.md first.
 
-Phone decoder -> BGR image plus capture time -> resize -> blur/interval/duplicate gates -> optional CLAHE -> detector plus OCR callback -> SQLite transaction -> retrieval -> assistant evidence.
+## Storage and retrieval
 
-Sharpness is measured before contrast enhancement. Duplicate rejection uses the last accepted frame; a 15-second heartbeat preserves some temporal coverage of unchanged scenes. There is no semantic importance classifier. Small or local text changes require testing and threshold tuning.
+frames stores JPEG BYTEA and metadata; objects stores labels/confidence/boxes;
+embeddings remains reserved, but semantic retrieval is explicitly disabled.
+Foreign keys cascade dependent rows when authorized retention deletes a frame.
+Time, stream/time and label/frame indexes support exact structured filtering.
+OCR/caption search is a literal lowercase substring scan, not Unicode casefold
+or semantic search. Multiple labels mean AND; time boundaries are inclusive.
 
-## Data model
-frames (1) -> objects (many); frames (1) -> embeddings (zero or one).
+Autocommit prevents reads from leaving implicit transactions. Explicit write
+transactions keep pixels, labels and caption updates atomic; caller-owned outer
+transactions intentionally control durability. Use a worker-owned connection and
+one selector per camera stream. Offload blocking calls; agree cancellation, source
+identity, authorized retrieval scope, freshness and retention before integration.
+Connection/query timeouts are configured; operational failures must propagate.
 
-Frames store JPEG bytes, UTC time, stream ID, recording offset, dimensions, quality scores, enhancement status, detector name, OCR text and caption. Objects store labels, confidence and xyxy boxes in processed-image coordinates. Embeddings record model identity, float32 vector bytes and dimensions. Foreign keys cascade deletion. Pixel data and metadata use one transaction.
+## Frame selection limits
 
-SQLite avoids a separate database service. JPEG BLOBs prevent orphaned image files; measure storage and write performance before scaling. Each worker owns a connection; the server integration must manage serialized writes and retries. Source authentication and transport security belong to server integration.
+Blur is measured before enhancement. Duplicate detection compares only the last
+accepted image using dHash and thumbnail difference, with a sharp-frame heartbeat.
+Small text changes may be missed. Thresholds require camera-specific evaluation;
+CLAHE cannot reconstruct missing detail. Rejecting frames can harm later retrieval,
+so evaluate useful-frame retention independently from search correctness.
 
-## Retrieval decisions
-Time/object filters are indexed. Object names use exact casefolded labels; multiple labels must appear in the same frame. Text uses literal Unicode casefolded substring matching over OCR and captions. Results are newest first. The assistant translates questions to explicit filters and uses retrieved images as evidence. Correct SQL does not establish semantic relevance.
+## Status and remaining work
 
-CLIP is optional and uses cosine similarity between normalized image/text vectors, with time and stream filters. It does not automatically fall back from SQL; the assistant chooses the retrieval method. Benchmark matched query sets before deciding to deploy it. Multilingual relevance requires specific testing.
-
-## Presentation outline
-1. Explain why storing every camera frame is wasteful.
-2. Demonstrate blurred, repeated and dark frame handling.
-3. Show tables and one frame with objects, text and time.
-4. Retrieve a sign by text/time and a chair by object.
-5. Present measured detector accuracy/latency/resource tradeoffs.
-6. Compare basic and semantic retrieval failures/successes.
-7. Explain integration boundaries and limitations.
-
-## Experimental work remaining
-Collect consented footage, split by recording to avoid leakage, calibrate thresholds, annotate test images, run both detectors, test alongside Qwen, connect OCR, judge retrieval questions and report failures. The brief requires no face recognition, uncertainty in answers and deletion of old frames. The prune command must be scheduled by the server team.
+The fixed-threshold detection evaluator and isolated PostgreSQL retrieval evaluator
+are available. Local pilot reports are preliminary and ignored. Semantic commands
+raise a helpful error until a PostgreSQL implementation is tested. No navigation
+safety or identity inference is provided. Historical evidence cannot establish
+current surroundings. Standalone demo, full integration handoff and publishing
+remain separate user-approved phases.

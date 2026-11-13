@@ -1,5 +1,6 @@
 
 import unittest
+import os
 
 import numpy as np
 import psycopg
@@ -9,19 +10,17 @@ from backend.mira.database import Database
 from backend.mira.detectors import Detection
 from backend.mira.pipeline import Pipeline, timestamp
 from backend.mira.evaluation import retrieval_metrics
+from backend.mira.testing import test_databases
 
 
+@unittest.skipUnless(os.environ.get('MIRA_TEST_DSN'), 'Dedicated MIRA_TEST_DSN is required')
 class CoreTests(unittest.TestCase):
 
     def setUp(self):
-        self.db = Database(dbname="worldoutloud_test")
-
-        # Remove records from previous tests.
-        # NEVER run this against the production database.
-        with self.db.connection.transaction():
-            self.db.connection.execute(
-                "TRUNCATE TABLE frames RESTART IDENTITY CASCADE"
-            )
+        self.storage = test_databases()
+        self.factory = self.storage.__enter__()
+        self.addCleanup(self.storage.__exit__, None, None, None)
+        self.db = self.factory()
 
         self.image = np.random.default_rng(42).integers(
             0, 256, (160, 240, 3), dtype=np.uint8

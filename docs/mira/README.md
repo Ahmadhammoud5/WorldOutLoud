@@ -1,115 +1,125 @@
-# Mira - Computer Vision & Multimedia Database
+# Mira: Computer Vision and PostgreSQL multimedia storage
 
-Implementation for Mira's part of the team assignment: frame selection, detector comparison, multimedia storage, search and evaluation. The PDF is the assignment brief; NotesMulti.docx contains team choices and proposed experiments, not measured project results.
+Mira owns frame selection/enhancement, detector evaluation, multimedia storage and
+structured retrieval. This package is not wired into Ahmad's FastAPI backend.
+The shared integration contract remains [ASSISTANT_API.md](../ASSISTANT_API.md).
 
+## Environment and dependencies
 
-## Integration status
+Use the team's existing Python 3.13 environment and root requirements.txt.
+Do not install packages or download model weights merely to run synthetic tests.
+Additive dependency groups are:
 
-This package is transferred under `backend/mira/`; it is not connected to Ahmad's FastAPI routes. No async frame-provider adapter is implemented or wired. Ahmad's speech, VLM, routes and Karim's files remain unchanged. The shared contract remains [ASSISTANT_API.md](../ASSISTANT_API.md); this document describes only Mira's module.
+| File | Purpose |
+|---|---|
+| requirements/mira/core.txt | NumPy, OpenCV, PostgreSQL psycopg binary runtime |
+| requirements/mira/models.txt | Core plus Ultralytics YOLO26n and RF-DETR Nano |
+| requirements/mira/coco.txt | Optional model group plus pycocotools/psutil for COCO mAP benchmark |
+| requirements/mira/report.txt | Optional python-docx report generation |
+| requirements/mira/semantic.txt | Core only; semantic feature disabled, no OpenCLIP provisioning |
 
-Run commands from the WorldOutLoud repository root, using `python -m backend.mira`. The three Mira dependency files are additive module requirements, not replacements for the team's root requirements.txt. Core NumPy/OpenCV ranges accept the team's pinned versions. The optional semantic file still requires Pillow<13, while the backend pins Pillow==13.0.0: do not install them together until compatibility is evaluated. No detector/CLIP installation or weight download is part of this transfer. Python-docx is used by the report tool.
+YOLO/RF-DETR bring PyTorch dependencies; choose compatible CPU/GPU builds separately.
+The fixed-IoU detector evaluator needs no pycocotools. No new package installation
+was performed during cleanup. At audit time pycocotools and python-docx were absent;
+those optional commands require separately approved provisioning. Semantic search
+is disabled regardless of whether OpenCLIP is installed. Do not install older
+Pillow constraints over the root environment's Pillow pin.
 
-Future integration needs the existing async `FrameProvider` contract, worker-owned SQLite connections, a query interpretation policy, and agreed capture time/session/authorized scope and OCR fields. Keep historical evidence distinct from current-view evidence.
+## PostgreSQL setup and CLI
 
-## Start here (Windows PowerShell, repository-root commands)
+compose.yaml already defines PostgreSQL 17 on loopback port 5433 with a persistent
+Docker volume. This cleanup does not change Docker or existing database contents.
+Copy the placeholder .env.example locally only when setting up a new environment;
+never overwrite an existing .env or commit credentials. Database reads POSTGRES_HOST,
+POSTGRES_PORT, POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD from environment, then
+local .env. Do not print resolved credentials. Host/port default to 127.0.0.1:5433.
 
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements/mira/core.txt
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_mira_core.py' -v
-.\.venv\Scripts\python.exe tools/mira/demo.py
-```
-
-For a new team environment, follow the root README and use Python 3.13. The original standalone module was tested on Python 3.11; the combined Python 3.13 environment still needs validation. Do not copy the original virtual environment. The demo writes generated artifacts under ignored `data/mira/` and creates a SQLite database with synthetic images and fixture objects/text, not real detector or OCR predictions. If its database exists, choose another path: `python tools/mira/demo.py data/mira/new_demo.sqlite`.
-
-## Process and search
-
-Run all commands from the project root. Global `--db` goes before the subcommand.
-
-```powershell
-# No neural models needed:
-.\.venv\Scripts\python.exe -m backend.mira ingest recording.mp4 --started-at "2026-11-09T10:00:00+02:00" --stream phone
-# Install detectors and COCO evaluation when ready; weights download on first use:
-.\.venv\Scripts\python.exe -m pip install -r requirements/mira/models.txt
-.\.venv\Scripts\python.exe -m backend.mira ingest recording.mp4 --started-at "2026-11-09T10:00:00+02:00" --detector yolo26n
-.\.venv\Scripts\python.exe -m backend.mira ingest 0 --detector rfdetr-nano --max-frames 300
-.\.venv\Scripts\python.exe -m backend.mira search --object chair --start "2026-11-09T10:00:00+02:00" --end "2026-11-09T10:05:00+02:00"
-.\.venv\Scripts\python.exe -m backend.mira enrich 1 --text "Meeting Room 204" --caption "Door beside corridor"
-.\.venv\Scripts\python.exe -m backend.mira search --text "Meeting Room"
-.\.venv\Scripts\python.exe -m backend.mira export 1 retrieved.jpg
-.\.venv\Scripts\python.exe -m backend.mira prune --before "2026-11-09T09:30:00+02:00"
-```
-
-`0` is the webcam; compatible RTSP/HTTP sources can replace it. WebRTC transport belongs to the streaming teammate, who can call Pipeline.ingest with decoded frames. Recorded videos need the actual timezone-aware recording start; without it timestamps are processing arrival times. Database timestamps are UTC epoch seconds. Video offsets use frame index/FPS, suitable for constant-frame-rate recordings; variable-rate recordings need decoder-provided presentation timestamps through ingest.
-
-Default detector is `none`, so objects remain empty until a detector runs. CPU is default; `--device cuda:0` requires compatible PyTorch/CUDA. Choose your PyTorch build before installing model requirements for GPU execution. Model and CLIP dependencies/weights are optional and are not installed by the core setup. Dependency ranges are not a GPU lockfile; record `pip freeze` after validation.
-
-## Implemented behavior
-
-- OpenCV Laplacian-variance blur rejection, minimum spacing, dHash plus intensity-difference duplicate suppression, resizing, CLAHE on dark accepted frames and a periodic sharp-frame heartbeat. Compare against the last stored frame, not all historic images. Config thresholds need camera-specific calibration. Small sign changes can be missed; measure these cases. Brightening cannot repair missing detail.
-- YOLO26n and RF-DETR Nano adapters produce label/confidence/xyxy boxes in stored-image coordinates. RF-DETR gets RGB input and sparse COCO labels are mapped correctly.
-- SQLite stores JPEG BLOBs and normalized frame/object/embedding metadata atomically. Time, stream/time and object-label indexes support basic retrieval. BLOBs are practical for a small project; a large deployment may need managed object storage.
-- Search combines inclusive time bounds, stream, exact normalized object labels (AND across labels), and case-insensitive Unicode text substrings. Results are newest first. Text scans candidate rows; add full-text indexing only if measured scale requires it. This is structured retrieval, not a natural-language question parser.
-- Pruning cascades to objects and embeddings and compacts SQLite. Schedule the command in server deployment; no background scheduler is included. Manage backup/export retention separately.
-- Optional CLIP text-to-image retrieval with time/stream constraints. It scans vectors for a small recent-memory database. Cosine scores are not probabilities; multilingual quality needs evaluation.
-
-## OCR and integration with teammates
-
-OCR inference is not implemented here. Your notes name PP-OCRv6 Medium and PP-OCRv5 Arabic; confirm the multilingual checkpoint with the OCR owner. A callback receives a BGR image and returns text. Alternatively enrich stored frames after OCR or VLM processing. Manual enrich commands are for integration/demo, not OCR accuracy claims.
-
-```python
-from backend.mira.database import Database
-from backend.mira.pipeline import Pipeline
-from backend.mira.detectors import Detector
-
-db = Database('data/mira.sqlite')
-pipeline = Pipeline(db, Detector('yolo26n'), ocr=my_ocr_callback)
-result = pipeline.ingest(decoded_bgr, captured_epoch_seconds, stream='phone-1')
-frames = db.search(start=window_start, end=window_end, objects=['chair'])
-# Supply db.image(frame_id), text, labels and timestamps to the assistant.
-# Close db on shutdown; use a separate connection per worker.
-```
-
-Use one Pipeline/FrameSelector per stream. This delivery is a Python/CLI module; the team integrates mobile transport, OCR, voice, VLM, dashboard and hosted API. It performs no face recognition and no navigation-safety decisions. Assistant answers must follow the brief's uncertainty and evidence requirements.
-
-## Optional semantic search
-
-Evaluate basic retrieval first. If queries like "somewhere to sit" miss frames labeled chair, compare CLIP on the same manually judged questions.
+`Database()` uses PostgreSQL configuration; `Database(dbname='name')` overrides the
+name. The retained `path` parameter rejects SQLite paths. CLI --db/--dbname now
+means a PostgreSQL database name; omitting it uses current configuration.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements/mira/semantic.txt
-.\.venv\Scripts\python.exe -m backend.mira semantic-index
-.\.venv\Scripts\python.exe -m backend.mira semantic-search --text "somewhere to sit"
+.\.venv\Scripts\python.exe -m backend.mira --help
+# These operate on the configured database: use only authorized observations.
+.\.venv\Scripts\python.exe -m backend.mira --db YOUR_DATABASE search --object chair
+.\.venv\Scripts\python.exe -m backend.mira search --text "Room 204"
+.\.venv\Scripts\python.exe -m backend.mira enrich 1 --caption "Door beside corridor"
+.\.venv\Scripts\python.exe -m backend.mira export 1 data/retrieved.jpg
 ```
 
-Re-index after new frames. This implementation embeds images, not OCR/captions. Only retain semantic search if its measured benefit justifies latency and memory alongside Qwen.
+Ingest, export, enrich, prune, COCO benchmark and structured evaluate-retrieval
+subcommands remain available. Ingest uses a real detector only when requested;
+its default is none. Prune is an explicit destructive retention operation, never
+part of routine verification. Agree retention before using it. Semantic commands
+and --semantic fail clearly before database access. No fallback is performed.
 
-## Files
+## Transactions, captions and integration boundaries
 
-- `backend/mira/`: processing, detector adapters, SQL schema, database, pipeline, optional semantic search, evaluation and CLI.
-- `tests/test_mira_core.py`: seven functional tests including rollback, retention and Unicode search.
-- `docs/mira/Mira_Technical_Explanation.docx`: editable Word explanation; rebuild using `tools/mira/build_report.py`.
-- `docs/mira/DESIGN.md`: architecture, scope and presentation outline.
-- `docs/mira/EVALUATION.md`: evaluation commands, methodology and unfilled result tables.
+Frames store JPEG bytes, timestamps, stream, dimensions, quality metadata,
+objects, OCR and caption. Database.add accepts caption; Database.enrich updates
+OCR/caption. Pipeline has an OCR callback but does not generate VLM captions.
+Search text matches literal case-insensitive substrings in OCR OR caption; it
+is not full text/semantic search or a question parser. Time bounds are inclusive,
+multiple object labels use AND, and results are newest first with ID tie-breaking.
 
-The transferred Word report is the original standalone explanation; this README contains the updated repository paths. Core checks use synthetic fixtures. Real detector/semantic runs and accuracy measurements remain to be performed with consented images and annotations. No results are invented.
+Connections use autocommit for standalone reads. add/enrich/prune and initial DDL
+use explicit transactions. Completed standalone writes persist without an extra
+commit. Explicit `with db.connection.transaction():` intentionally owns final
+commit/rollback and nested method writes. Do not use `with db.connection:` as a
+transaction shortcut: psycopg closes that connection when its context exits.
+Connection timeout is 5 seconds, statement timeout 10 seconds, lock timeout 3
+seconds. Revisit these limits with measured workloads; methods may raise on timeout.
 
-## Primary references (checked 9 November 2026)
+Database construction creates tables/indexes if missing and therefore needs DDL
+permissions. Coordinate schema ownership/provisioning before integration. Use
+worker-owned connections and one Pipeline/FrameSelector per stream; do not share
+mutable selector state or a single database transaction between concurrent requests.
+Blocking OpenCV/model/psycopg work must be offloaded from the async FastAPI loop.
+No FrameProvider adapter is implemented. Agree identity, authorized scope, capture
+freshness, deletion and OCR contract first. A stored frame is not current evidence.
 
-- https://docs.ultralytics.com/models/yolo26/
-- https://github.com/roboflow/rf-detr
-- https://github.com/roboflow/rf-detr/blob/develop/docs/learn/pretrained.md
-- https://github.com/roboflow/rf-detr/blob/develop/src/rfdetr/assets/coco_classes.py
-- https://github.com/cocodataset/cocoapi
-- https://github.com/mlfoundations/open_clip
+## Safe automated testing
 
-The detector APIs were checked against official sources. Published scores in the notes have different benchmark conditions and are not local comparison results. Review upstream license terms before redistribution.
+Default discovery performs no PostgreSQL writes: integration tests skip unless an
+explicit dedicated MIRA_TEST_DSN is supplied. No models or private media are needed.
 
-## Transfer verification (9 November 2026)
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py' -v
+.\.venv\Scripts\python.exe -m pip check
+git diff --check
+```
 
-The transferred module was checked from the WorldOutLoud repository root using the original Mira environment's Python 3.11 interpreter with `-B` (no bytecode writes); that environment was not modified. No package/model installation was performed.
+For PostgreSQL integration, separately configure an existing dedicated database
+whose name ends in `_test`, distinct from POSTGRES_DB in environment AND .env:
 
-- `python -B -m unittest discover -s tests -p 'test_mira_core.py' -v`: 7 tests passed.
-- `python -B -m unittest discover -s tests -p 'test_*.py' -v`: Mira's 7 tests passed, but the three existing backend test modules failed to import (`httpx` missing in test_assistant/test_backend; `fastapi` missing in test_transcription). The documented 81 backend tests did not execute; this is an environment blocker, not a verified backend regression.
-- `python -B -m backend.mira --help`: passed. Copied Python syntax and requirements include paths were checked.
+```powershell
+$env:MIRA_TEST_DSN = 'host=127.0.0.1 port=5433 dbname=YOUR_DEDICATED_test user=YOUR_TEST_USER password=YOUR_TEST_PASSWORD'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_mira*.py' -v
+```
 
-Python 3.13 and a WorldOutLoud-specific backend environment are not available on this laptop at transfer time. Install/configure an approved team environment separately and rerun the full suite before considering the integration validated. The backend also imports its existing Whisper runtime; do not add stubs or report model-free fixture tests as real inference. No async frame-provider adapter is implemented or wired by this transfer.
+Tests create UUID-named schemas and independent connections to them; cleanup drops
+only those generated schemas. There is no TRUNCATE/default-table reset. Retention
+and rollback checks affect only synthetic fixture rows in those schemas. Missing
+configuration skips integration tests; invalid/non-test/default targets fail before
+connecting. Use a dedicated role restricted to the test database where practical.
+Root PostgreSQL smoke scripts also require MIRA_TEST_DSN and use isolated schemas;
+they have no import-time connections/writes. Model/image smoke scripts remain local
+manual artifacts and should not be imported as automated test modules.
+
+## Demo and evaluations
+
+See [EVALUATION.md](EVALUATION.md), [DETECTION_EVALUATION.md](DETECTION_EVALUATION.md)
+and [RETRIEVAL_EVALUATION.md](RETRIEVAL_EVALUATION.md). The repaired demo uses an
+explicit MIRA_EVALUATION_DSN and a rollback-only schema; no SQLite file is used.
+Evaluation reports remain local under ignored results/. One-image detection and
+six-record synthetic retrieval pilots are preliminary, not general accuracy claims.
+
+## Pending cleanup (files retained)
+
+Do not use database_sqlite_backup.py or schema_sqlite_backup.sql: historical
+backups, not a supported backend. Root compare_detectors.py and test_* smoke files
+can later be consolidated under tools/mira after review. Their deletion is not
+part of this cleanup. The tracked Word report is historical and stale; the report
+generator has updated PostgreSQL descriptions, but regeneration needs optional
+python-docx and has not been performed. Ignore rules cannot untrack an already
+tracked report; decide separately whether to keep it in Git.

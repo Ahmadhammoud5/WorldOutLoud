@@ -1,3 +1,4 @@
 -r core.txt
-open-clip-torch>=2.30,<4
-Pillow>=10,<13
+# Historical optional experiment, NOT part of this milestone or team installation.
+# SemanticSearch is disabled; evaluate compatibility before provisioning OpenCLIP.
+# No conflicting Pillow constraint is added to the team environment.

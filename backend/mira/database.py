@@ -34,17 +34,27 @@ class Database:
         self.connection = psycopg.connect(
             host=setting("POSTGRES_HOST", "127.0.0.1"),
             port=int(setting("POSTGRES_PORT", "5433")),
-dbname=dbname or setting("POSTGRES_DB", "worldoutloud"),            user=setting("POSTGRES_USER", "worldoutloud"),
+            dbname=dbname or setting("POSTGRES_DB", "worldoutloud"),
+            user=setting("POSTGRES_USER", "worldoutloud"),
             password=setting("POSTGRES_PASSWORD"),
             row_factory=dict_row,
+            # Reads must not own transactions that later writes accidentally join.
+            # Explicit caller transactions still control their final commit.
+            autocommit=True,
+            connect_timeout=5,
+            options="-c statement_timeout=10000 -c lock_timeout=3000",
         )
 
         schema = Path(__file__).with_name("schema.sql").read_text(
             encoding="utf-8"
         )
 
-        with self.connection.transaction():
-            self.connection.execute(schema)
+        try:
+            with self.connection.transaction():
+                self.connection.execute(schema)
+        except Exception:
+            self.connection.close()
+            raise
 
     def close(self):
         self.connection.close()
