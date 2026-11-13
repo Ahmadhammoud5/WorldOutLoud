@@ -6,9 +6,15 @@ question, selects relevant visual evidence, and returns an answer for native
 device speech playback. Useful earlier frames will support questions about
 previously encountered objects and text.
 
-**The working foundation is a local, single-image FastAPI backend.** Live video,
-visual memory, object detection, PaddleOCR, the SwiftUI app and the final web
-dashboard are planned components, not completed features.
+**The integrated foundation is a local, single-image FastAPI backend.** Live
+video, visual memory and object detection remain planned integrations. The
+SwiftUI app and the independent dashboard have client foundations; they are not
+evidence of completed end-to-end streaming or visual memory.
+
+Karim's independent [PaddleOCR component](ocr/README.md) supports English, French
+and Arabic with a versioned JSON evidence adapter and reproducible synthetic
+evaluation. It is not yet integrated into the backend or Mira's processing/storage;
+real-camera evaluation and the [team handoff](ocr/INTEGRATION_READINESS.md) remain pending.
 
 The requirements below summarize the professor's supplied assignment text,
 **Multimedia Database and Image Processing — Fall 2026/2027: An AI That Describes
@@ -28,7 +34,8 @@ The original PDF file is not checked into this repository.
   independently checked multilingual examples.
 - Provide an accessible mobile app and a web dashboard showing device live
   stream/status, stored-frame timeline and past questions/answers. These views
-  and their storage/retention policies are not yet implemented.
+  now have a standalone mock dashboard; production integration and
+  storage/retention policies are not yet implemented.
 - Treat the assistant as a helper, never a replacement for a white cane or guide
   dog. Never say a situation is safe; no face recognition. Obtain participants'
   consent, retain only necessary evidence and delete old frames.
@@ -85,10 +92,10 @@ surroundings.
 | Media validation | Pillow images; PyAV / NumPy audio decoding | Working |
 | Computer vision | OpenCV | Dependency available; Mira's processing is not implemented |
 | Object detection | YOLO26n versus RF-DETR Nano | Pending Mira's evaluation/selection; neither implemented |
-| Text recognition | PaddleOCR | Planned, Karim; not installed or implemented here |
+| Text recognition | PaddleOCR | Standalone component in `ocr/`; synthetic evaluation and evidence adapter implemented; backend/storage integration and real-camera validation pending |
 | Visual memory/retrieval | Multimedia database, technology pending | Protocol prepared; no database implemented |
 | Mobile UI | SwiftUI iPhone app and native device text-to-speech | Planned, Karim |
-| Web UI | Web dashboard | Planned, Karim; separate from `/test` |
+| Web UI | React + TypeScript + Vite dashboard | Standalone mock workspace in `web/dashboard/`; real service integration pending; separate from `/test` |
 
 `requirements.txt` preserves the existing pinned Python environment. Do not add
 another speech/VLM stack to duplicate working services. Qwen3-ASR was an evaluated
@@ -135,8 +142,10 @@ backend/
 docs/ASSISTANT_API.md      Shared integration reference, including Swift examples
 docs/STT_COMPARISON.md     Archived experiment and model decision
 tests/                    Generated fixtures, mocked services and contract tests
+ocr/                      Karim's standalone PaddleOCR, evaluation and handoff schema
 mobile/                   Placeholder for Karim's iPhone app
 web/local-test/           Existing local development UI
+web/dashboard/            Independent React/TypeScript mock research dashboard
 models/whisper-base/      Local model files; ignored and absent from clones
 ```
 
@@ -270,7 +279,8 @@ to `develop` or merge into `main` as part of teammate feature work.
 ## Remaining work and safety limits
 
 - Mira's quality/dedup/enhancement, detection evaluation, database and retrieval;
-  Karim's OCR, iPhone app/streaming, native speech and final dashboard.
+  Karim's OCR integration/real-camera evaluation, iPhone app/streaming, native speech
+  and production dashboard integration.
 - Shared frame-ingestion/session/time/identity contracts, consent, authorization,
   frame retention/deletion and secure mobile deployment.
 - Real-device integration, independently transcribed multilingual/noisy speech,
@@ -285,3 +295,34 @@ to `develop` or merge into `main` as part of teammate feature work.
 
 For detailed backend history see [backend/README.md](backend/README.md); use this
 root README and [ASSISTANT_API.md](docs/ASSISTANT_API.md) as the teammate entry points.
+
+## Web dashboard (independent demo)
+
+Karim's [React + TypeScript + Vite dashboard](web/dashboard/README.md) provides
+Overview, demo feed controls, a selectable frame timeline, multilingual Q&A and
+system-status views. All evidence, confidence values, answers and health states
+are explicitly simulated. Real service health remains unknown. No camera,
+microphone, backend request, AI inference or sensitive browser persistence runs.
+The existing `web/local-test/` backend tool remains separate.
+
+```sh
+cd web/dashboard
+npm ci
+npm run dev -- --port 5173
+```
+
+Open <http://127.0.0.1:5173/>. Use the scenario selector to explore standard, empty
+and first-request-failure states. Start the demo feed explicitly; it stops on
+navigation/backgrounding. No backend or models are required.
+
+```sh
+npm run typecheck
+npm test
+npm run build
+```
+
+The [dashboard README](web/dashboard/README.md) documents service interfaces,
+privacy, manual accessibility checks and exact feed/history/security/status
+contracts to agree with Ahmad and Mira. No production dashboard endpoints were
+found or invented; `/health` establishes HTTP liveness only. Real integration,
+retention/authorization and live browser/device validation remain pending.

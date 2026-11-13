@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WorldOutLoud standalone OCR evidence v1",
+  "description": "Internal handoff proposal, not an accepted backend or database API. Text join consistency and finiteness are enforced by build_evidence.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "engine",
+    "language",
+    "arabic_profile",
+    "text",
+    "lines",
+    "coordinate_system"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "engine": {
+      "const": "paddleocr"
+    },
+    "language": {
+      "enum": [
+        "en",
+        "fr",
+        "ar"
+      ]
+    },
+    "arabic_profile": {
+      "enum": [
+        "default",
+        "compact",
+        "binarized"
+      ]
+    },
+    "text": {
+      "type": "string"
+    },
+    "lines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "confidence",
+          "coordinates"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "coordinates": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "minItems": 4,
+            "maxItems": 4
+          }
+        }
+      }
+    },
+    "coordinate_system": {
+      "type": "object",
+      "required": [
+        "units",
+        "origin",
+        "x_direction",
+        "y_direction",
+        "reference",
+        "polygon_order",
+        "reading_order"
+      ],
+      "properties": {
+        "units": {
+          "const": "pixels"
+        },
+        "origin": {
+          "const": "top_left"
+        },
+        "x_direction": {
+          "const": "right"
+        },
+        "y_direction": {
+          "const": "down"
+        },
+        "reference": {
+          "const": "ocr_input"
+        },
+        "polygon_order": {
+          "const": "vendor"
+        },
+        "reading_order": {
+          "const": "vendor_unmodified"
+        }
+      },
+      "additionalProperties": false
+    },
+    "metadata": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "processing_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "image_size": {
+          "type": "object",
+          "required": [
+            "width",
+            "height"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "language": {
+            "enum": [
+              "en",
+              "fr"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "arabic_profile": {
+            "const": "default"
+          }
+        }
+      }
+    }
+  ]
+}
