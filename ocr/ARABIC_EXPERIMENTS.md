@@ -167,3 +167,32 @@ strings, polygons, CER counts, timings, hashes, oracle crops, bidi diagnostics,
 recognizer-shape results and smoke logs. Validation comparisons are synthetic
 and sequential; accuracy on real consented phone frames remains unmeasured.
 These experiments completed before milestone publication.
+
+## Readiness evaluation extension — November 13, 2026
+
+The new manifest-driven [evaluation](EVALUATION.md#manifest-evaluation-and-readiness-november-13-2026)
+compares all three public profiles on exactly the same **15 synthetic Arabic images**,
+including the prior six development/four used-validation pages, four derived
+lighting/geometry variants and one new diacritics page. No existing profile/model
+settings or default behavior changed. No real-camera data was supplied.
+
+| Profile | Aggregate raw CER | Whitespace WER | Exact images | Median warm seconds |
+| --- | ---: | ---: | ---: | ---: |
+| default | 35.58% (201/565 chars) | 56.18% (50/89 words) | 3/15 | 0.468 |
+| compact | 26.55% (150/565) | 51.69% (46/89) | 4/15 | 0.316 |
+| binarized | 22.48% (127/565) | 50.56% (45/89) | 5/15 | 0.462 |
+
+These are actual CPU observations with three timing repetitions per image/profile,
+not independent real-world accuracy estimates. Easy standard-text variants share
+source text and bias aggregate scores; prior validation already influenced tuning.
+All repeated texts were consistent, but neither tuned profile was uniformly better.
+Compact regressed on numeric, smaller-font and diacritics pages; binarized regressed
+on mixed-script and selected validation/challenge pages. On the previous validation
+subset binarized improved CER while worsening WER to 79.17% versus 58.33% default.
+The diacritics page failed all profiles (CER 32.43%, 48.65%, 32.43% respectively).
+
+Default remains the compatibility baseline; choose experimental profiles explicitly
+only with task-specific evidence, not confidence-based automatic selection. No new
+preprocessing or model is justified by these limited synthetic measurements. Refer
+to EVALUATION.md for initialization scope, environment, missing-data coverage,
+per-split metrics, artifact hashes and the remaining real-camera/detection gaps.

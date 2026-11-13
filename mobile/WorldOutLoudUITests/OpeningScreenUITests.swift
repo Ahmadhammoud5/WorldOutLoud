@@ -3,6 +3,299 @@ import XCTest
 final class OpeningScreenUITests: XCTestCase {
 
     @MainActor
+    func testOfflineSpeechDiagnosticLanguagesNeverAutoplayOrExposeSend() throws {
+        continueAfterFailure = false
+        for language in ["en", "fr", "ar"] {
+            let app = XCUIApplication()
+            app.launchArguments += ["--tts-diagnostics", language, "--speech-test"]
+            app.launch()
+            tapAssistant(app, "opening.speechDiagnostic")
+            XCTAssertTrue(app.staticTexts["speech.diagnostic"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["assistant.answer"].exists)
+            XCTAssertFalse(app.buttons["assistant.send"].exists)
+            tapAssistant(app, "speech.speak")
+            XCTAssertTrue(app.buttons["speech.stop"].isEnabled)
+            tapAssistant(app, "speech.replay")
+            tapAssistant(app, "speech.stop")
+            XCTAssertTrue(app.buttons["speech.speak"].isEnabled)
+            tapAssistant(app, "assistant.dismiss")
+            XCTAssertFalse(app.buttons["speech.stop"].exists)
+            app.terminate()
+        }
+    }
+    @MainActor
+    func testOfflineSpeechDiagnosticLargestTextAndBackgroundCleanup() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["--tts-diagnostics", "fr", "--speech-test",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        tapAssistant(app, "opening.speechDiagnostic")
+        tapAssistant(app, "speech.speak")
+        scrollAssistant(app, to: app.buttons["speech.stop"])
+        XCTAssertGreaterThanOrEqual(app.buttons["speech.stop"].frame.height, 44)
+        try app.performAccessibilityAudit()
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertFalse(app.staticTexts["assistant.answer"].exists)
+        XCTAssertFalse(app.buttons["speech.stop"].exists)
+        // Foregrounding and answer cleanup can finish on separate UI turns.
+        expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: app.buttons["voice.back"])
+        waitForExpectations(timeout: 5)
+        if !app.buttons["voice.back"].isHittable {
+            let screenshot = XCTAttachment(screenshot: app.screenshot()); screenshot.lifetime = .keepAlways; add(screenshot)
+        }
+        XCTAssertTrue(app.buttons["voice.back"].isHittable)
+    }
+    @MainActor
+    func testAnswerSpeechExplicitSpeakStopReplayAndDismiss() throws {
+        let app = openAssistant(mode: "success")
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.staticTexts["assistant.answer"].waitForExistence(timeout: 8))
+        scrollAssistant(app, to: app.buttons["speech.speak"])
+        XCTAssertTrue(app.buttons["speech.speak"].isEnabled)
+        XCTAssertFalse(app.buttons["speech.stop"].isEnabled)
+        tapAssistant(app, "speech.speak")
+        XCTAssertFalse(app.buttons["speech.speak"].isEnabled)
+        XCTAssertTrue(app.buttons["speech.stop"].isEnabled)
+        tapAssistant(app, "speech.replay")
+        XCTAssertTrue(app.buttons["speech.stop"].isEnabled)
+        tapAssistant(app, "speech.stop")
+        XCTAssertTrue(app.buttons["speech.speak"].isEnabled)
+        tapAssistant(app, "speech.replay")
+        tapAssistant(app, "assistant.dismiss")
+        XCTAssertFalse(app.buttons["speech.stop"].exists)
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.staticTexts["assistant.answer"].waitForExistence(timeout: 8))
+        scrollAssistant(app, to: app.buttons["speech.stop"])
+        XCTAssertFalse(app.buttons["speech.stop"].isEnabled)
+    }
+
+    @MainActor
+    func testAnswerSpeechLargestTextAndRecordAgain() throws {
+        let app = openAssistant(mode: "success", large: true)
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.staticTexts["assistant.answer"].waitForExistence(timeout: 8))
+        tapAssistant(app, "speech.speak")
+        for id in ["speech.stop", "speech.replay"] {
+            scrollAssistant(app, to: app.buttons[id])
+            XCTAssertGreaterThanOrEqual(app.buttons[id].frame.height, 44)
+        }
+        tapAssistant(app, "voice.record")
+        expectVoice(app, "Recording")
+        XCTAssertFalse(app.buttons["speech.stop"].exists)
+    }
+
+    @MainActor
+    func testAssistantExplicitSendShowsQuestionAnswerAndCanAskAgain() throws {
+        let app = openAssistant(mode: "success")
+        XCTAssertFalse(app.staticTexts["assistant.answer"].exists)
+        XCTAssertFalse(app.staticTexts["assistant.question"].exists)
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.staticTexts["assistant.answer"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["assistant.question"].label, "What is in this test snapshot?")
+        XCTAssertEqual(app.staticTexts["assistant.answer"].label, "Mock AI answer: a red test square.")
+        scrollAssistant(app, to: app.buttons["speech.language"])
+        try app.performAccessibilityAudit()
+        scrollAssistant(app, to: app.buttons["assistant.dismiss"])
+        try app.performAccessibilityAudit()
+        app.buttons["assistant.dismiss"].tap()
+        XCTAssertFalse(app.staticTexts["assistant.answer"].exists)
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.staticTexts["assistant.answer"].waitForExistence(timeout: 8))
+        tapAssistant(app, "assistant.again")
+        expectVoice(app, "Ready to record")
+        XCTAssertFalse(app.buttons["assistant.send"].exists)
+        XCTAssertFalse(app.staticTexts["assistant.answer"].exists)
+    }
+
+    @MainActor
+    func testAssistantFailureRetriesWithoutRecordingAgain() throws {
+        let app = openAssistant(mode: "retry")
+        let duration = app.staticTexts["voice.duration"].label
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.staticTexts["assistant.error"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["assistant.error"].label.contains("503"))
+        expectVoice(app, "Recording stopped")
+        XCTAssertEqual(app.staticTexts["voice.duration"].label, duration)
+        XCTAssertTrue(app.staticTexts["voice.snapshot"].label.contains("held in memory"))
+        scrollAssistant(app, to: app.staticTexts["assistant.error"])
+        try app.performAccessibilityAudit()
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.staticTexts["assistant.answer"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testAssistantLoadingCancellationAndDelete() throws {
+        let app = openAssistant(mode: "loading")
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.buttons["assistant.cancel"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["assistant.send"].isEnabled)
+        XCTAssertFalse(app.buttons["voice.record"].isEnabled)
+        scrollAssistant(app, to: app.buttons["assistant.cancel"])
+        try app.performAccessibilityAudit()
+        app.buttons["assistant.cancel"].tap()
+        XCTAssertTrue(app.buttons["assistant.send"].isEnabled)
+        expectVoice(app, "Recording stopped")
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.buttons["assistant.cancel"].waitForExistence(timeout: 8))
+        tapAssistant(app, "voice.cancel")
+        expectVoice(app, "Ready to record")
+        XCTAssertFalse(app.buttons["assistant.send"].exists)
+        XCTAssertFalse(app.staticTexts["assistant.answer"].exists)
+        app.buttons["voice.back"].tap()
+        app.buttons["camera.question"].tap()
+        expectVoice(app, "Ready to record")
+        XCTAssertFalse(app.staticTexts["assistant.answer"].exists)
+    }
+
+    @MainActor
+    func testAssistantMissingConfigurationOffersSettings() throws {
+        let app = openAssistant(mode: "success", configured: false)
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.staticTexts["assistant.error"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["assistant.error"].label.contains("Server not configured"))
+        XCTAssertFalse(app.staticTexts["assistant.answer"].exists)
+        scrollAssistant(app, to: app.buttons["assistant.settings"])
+        captureVoiceAuditEvidence(app, name: "Missing server - original audit position", textSize: "default")
+        try app.performAccessibilityAudit()
+        app.buttons["assistant.settings"].tap()
+        XCTAssertTrue(app.buttons["server.save"].waitForExistence(timeout: 5))
+        app.buttons["server.back"].tap()
+        expectVoice(app, "Ready to record")
+    }
+
+    @MainActor
+    func testAssistantMissingConfigurationMockTextWhenFullyVisible() throws {
+        let app = openAssistant(mode: "success", configured: false)
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.staticTexts["assistant.error"].waitForExistence(timeout: 8))
+        scrollAssistant(app, to: app.buttons["assistant.settings"])
+        captureVoiceAuditEvidence(app, name: "Control - before ordinary scrolling", textSize: "default")
+
+        let viewport = app.scrollViews.containing(.button, identifier: "voice.record").firstMatch
+        let description = app.staticTexts["Simulator mock controls. No microphone or audio file is used."]
+        let title = viewport.staticTexts["Voice Question"]
+        let headerBefore = app.buttons["voice.back"].frame
+        let textBefore = description.frame
+        let snapshotBefore = app.staticTexts["voice.snapshot"].frame
+        let originalLabel = description.label
+
+        // Ordinary scrolling only. No view, accessibility attribute, color,
+        // audit scope or assertion in the original failing test is changed.
+        for _ in 0..<12 {
+            if viewport.frame.contains(description.frame) && title.isHittable { break }
+            let from = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            let to = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+            from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(viewport.frame.contains(description.frame))
+        XCTAssertTrue(description.isHittable)
+        XCTAssertEqual(description.label, originalLabel)
+        XCTAssertEqual(app.buttons["voice.back"].frame.minY, headerBefore.minY, accuracy: 1)
+        XCTAssertEqual(description.frame.minY - textBefore.minY,
+                       app.staticTexts["voice.snapshot"].frame.minY - snapshotBefore.minY, accuracy: 1)
+        captureVoiceAuditEvidence(app, name: "Control - same text fully visible", textSize: "default")
+        try app.performAccessibilityAudit()
+        XCTAssertTrue(app.staticTexts["assistant.error"].exists)
+        XCTAssertTrue(app.buttons["assistant.settings"].exists)
+    }
+
+    @MainActor
+    private func captureVoiceAuditEvidence(_ app: XCUIApplication, name: String, textSize: String) {
+        #if targetEnvironment(simulator)
+        // These launch scenarios use synthetic snapshots/audio and fixed text.
+        // Never collect physical camera/user media through this diagnostic.
+        let viewport = app.scrollViews.containing(.button, identifier: "voice.record").firstMatch
+        let description = app.staticTexts["Simulator mock controls. No microphone or audio file is used."]
+        guard viewport.exists, description.exists else { XCTFail("Voice evidence elements missing"); return }
+        func rect(_ frame: CGRect) -> [String: Double] {
+            ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height]
+        }
+        let intersection = description.frame.intersection(viewport.frame)
+        let evidence: [String: Any] = [
+            "launchTextSize": textSize,
+            "window": rect(app.frame), "scrollViewport": rect(viewport.frame),
+            "fixedBackHeader": rect(app.buttons["voice.back"].frame),
+            "description": rect(description.frame), "descriptionLabel": description.label,
+            "descriptionIsHittable": description.isHittable,
+            "descriptionFullyInViewport": viewport.frame.contains(description.frame),
+            "visibleIntersection": intersection.isNull ? NSNull() : rect(intersection),
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys]),
+           let json = String(data: data, encoding: .utf8) {
+            let geometry = XCTAttachment(string: json)
+            geometry.name = name + " - geometry.json"; geometry.lifetime = .keepAlways; add(geometry)
+        }
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = name + " - hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
+        attachScreenshot(app, name: name)
+        #endif
+    }
+
+    @MainActor
+    func testAssistantServerChangeCancelsAndClearsResult() throws {
+        let app = openAssistant(mode: "loading")
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.buttons["assistant.cancel"].waitForExistence(timeout: 8))
+        tapAssistant(app, "assistant.settings")
+        app.buttons["server.clear"].tap()
+        let field = app.descendants(matching: .any).matching(identifier: "server.url").firstMatch
+        field.tap(); field.typeText("https://other.example")
+        app.buttons["server.save"].tap(); app.buttons["server.back"].tap()
+        expectVoice(app, "Ready to record")
+        XCTAssertFalse(app.staticTexts["assistant.answer"].exists)
+        XCTAssertFalse(app.buttons["assistant.send"].exists)
+    }
+
+    @MainActor
+    func testAssistantLargestTextAnswerAndControls() throws {
+        let app = openAssistant(mode: "success", large: true)
+        tapAssistant(app, "assistant.send")
+        XCTAssertTrue(app.staticTexts["assistant.answer"].waitForExistence(timeout: 8))
+        scrollAssistant(app, to: app.buttons["assistant.dismiss"])
+        try app.performAccessibilityAudit()
+        XCTAssertTrue(app.buttons["voice.back"].isHittable)
+        XCTAssertGreaterThanOrEqual(app.buttons["assistant.dismiss"].frame.height, 44)
+        app.buttons["assistant.dismiss"].tap()
+    }
+
+    @MainActor
+    private func scrollAssistant(_ app: XCUIApplication, to element: XCUIElement) {
+        for _ in 0..<14 where !element.isHittable {
+            if element.exists && element.frame.minY < app.frame.midY { app.scrollViews.firstMatch.swipeDown() }
+            else { app.scrollViews.firstMatch.swipeUp() }
+        }
+        XCTAssertTrue(element.isHittable)
+    }
+    @MainActor
+    private func tapAssistant(_ app: XCUIApplication, _ id: String) {
+        let button = app.buttons[id]; scrollAssistant(app, to: button); button.tap()
+    }
+    @MainActor
+    private func openAssistant(mode: String, configured: Bool = true, large: Bool = false) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["--voice-test", "ready", "--snapshot-test", "success", "--server-test", "success", "--assistant-test", mode, "--speech-test"]
+        if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        app.launch()
+        if configured {
+            tapAssistant(app, "opening.settings")
+            let field = app.descendants(matching: .any).matching(identifier: "server.url").firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            scrollAssistant(app, to: field); field.tap(); field.typeText("https://backend.example")
+            tapAssistant(app, "server.save"); app.buttons["server.back"].tap()
+        }
+        tapAssistant(app, "opening.startCamera")
+        app.buttons["camera.question"].tap()
+        XCTAssertTrue(app.buttons["voice.back"].waitForExistence(timeout: 5))
+        tapAssistant(app, "voice.record"); expectVoice(app, "Recording")
+        tapAssistant(app, "voice.stop"); expectVoice(app, "Recording stopped")
+        XCTAssertFalse(app.staticTexts["assistant.answer"].exists)
+        return app
+    }
+
+    @MainActor
     func testVoicePermissionIsExplicitAndDoesNotStartAfterGrant() throws {
         let app = openVoice(mode: "permission")
         XCTAssertEqual(app.staticTexts["voice.status"].label, "Microphone permission needed")
@@ -48,6 +341,9 @@ final class OpeningScreenUITests: XCTestCase {
         app.buttons["voice.stop"].tap()
         expectVoice(app, "Recording stopped")
         XCTAssertEqual(app.buttons["voice.record"].label, "Record Again")
+        XCTAssertFalse(app.buttons["voice.stop"].isEnabled)
+        XCTAssertFalse(app.buttons["assistant.send"].exists)
+        XCTAssertFalse(app.staticTexts["voice.snapshot"].exists)
         XCTAssertTrue(app.staticTexts["voice.message"].label.contains("No audio has been uploaded"))
         app.buttons["voice.record"].tap()
         expectVoice(app, "Recording")
@@ -88,6 +384,7 @@ final class OpeningScreenUITests: XCTestCase {
     @MainActor
     func testVoiceLargestTextAccessibility() throws {
         let app = openVoice(mode: "ready", large: true)
+        captureVoiceAuditEvidence(app, name: "Voice maximum Dynamic Type", textSize: "UICTContentSizeCategoryAccessibilityXXXL")
         try app.performAccessibilityAudit()
         XCTAssertTrue(app.buttons["voice.back"].isHittable)
         let record = app.buttons["voice.record"]
@@ -181,15 +478,16 @@ final class OpeningScreenUITests: XCTestCase {
         for _ in 0..<5 where !start.isHittable { app.scrollViews.firstMatch.swipeUp() }
         start.tap()
         app.buttons["camera.question"].tap()
-        let settings = app.buttons["question.settings"]
+        XCTAssertTrue(app.staticTexts["voice.status"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.exists)
+        XCTAssertTrue(app.buttons["voice.back"].isHittable)
+        app.buttons["voice.back"].tap()
+        XCTAssertTrue(app.buttons["camera.close"].waitForExistence(timeout: 5))
+        app.buttons["camera.close"].tap()
+        let settings = app.buttons["opening.settings"]
         for _ in 0..<8 where !settings.isHittable { app.scrollViews.firstMatch.swipeUp() }
-        XCTAssertTrue(settings.isHittable)
-        XCTAssertTrue(app.staticTexts["question.connection"].label.contains("Configure a server"))
         settings.tap()
         XCTAssertTrue(app.buttons["server.back"].waitForExistence(timeout: 5))
-        app.buttons["server.back"].tap()
-        app.buttons["question.close"].tap()
-        XCTAssertTrue(app.buttons["camera.close"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -208,78 +506,95 @@ final class OpeningScreenUITests: XCTestCase {
     }
 
     @MainActor
-    func testSnapshotQuestionMockSuccessRequiresExplicitAsk() throws {
-        let app = launchQuestion(scenario: "success")
-        XCTAssertFalse(app.staticTexts["question.answer"].exists)
-        app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.tap()
-        app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.typeText("What is visible?")
-        XCTAssertFalse(app.staticTexts["question.answer"].exists)
-        app.buttons["question.ask"].tap()
-        XCTAssertTrue(app.staticTexts["question.answer"].waitForExistence(timeout: 8))
-        XCTAssertEqual(app.staticTexts["question.answer"].label, "Mock answer: a red test square.")
-        XCTAssertEqual(app.staticTexts["question.model"].label, "Model: mock-vision")
+    func testCameraVoiceRequiresRecordAndRetainsOneSnapshot() throws {
+        let app = launchCameraVoice()
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["voice.indicator"].exists)
+        XCTAssertTrue(app.staticTexts["voice.snapshot"].label.contains("Record pairs"))
+        app.buttons["voice.record"].tap()
+        expectVoice(app, "Recording")
+        XCTAssertTrue(app.staticTexts["voice.indicator"].exists)
+        XCTAssertTrue(app.staticTexts["voice.snapshot"].label.contains("held in memory"))
+        app.buttons["voice.stop"].tap()
+        expectVoice(app, "Recording stopped")
+        XCTAssertEqual(app.buttons["voice.record"].label, "Record Again")
+        XCTAssertTrue(app.staticTexts["voice.snapshot"].label.contains("held in memory"))
         try app.performAccessibilityAudit()
-        app.buttons["question.close"].tap()
+        app.buttons["voice.record"].tap()
+        expectVoice(app, "Recording")
+        app.buttons["voice.cancel"].tap()
+        expectVoice(app, "Ready to record")
+        XCTAssertTrue(app.staticTexts["voice.snapshot"].label.contains("Record pairs"))
+        app.buttons["voice.back"].tap()
         XCTAssertTrue(app.buttons["camera.close"].waitForExistence(timeout: 3))
     }
 
     @MainActor
-    func testSnapshotQuestionMockErrorAndCancel() throws {
-        for scenario in ["error", "loading"] {
-            let app = launchQuestion(scenario: scenario)
-            app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.tap()
-            app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.typeText("What is visible?")
-            app.buttons["question.ask"].tap()
-            if scenario == "error" {
-                XCTAssertTrue(app.staticTexts["question.error"].waitForExistence(timeout: 8))
-                XCTAssertTrue(app.staticTexts["question.error"].label.contains("503"))
-                XCTAssertFalse(app.staticTexts["question.answer"].exists)
+    func testCameraVoiceErrorAndCancellation() throws {
+        for mode in ["failure", "ready"] {
+            let app = launchCameraVoice(mode: mode)
+            app.buttons["voice.record"].tap()
+            if mode == "failure" {
+                expectVoice(app, "Recording unavailable")
+                XCTAssertTrue(app.staticTexts["voice.message"].label.contains("audio session"))
+                XCTAssertTrue(app.staticTexts["voice.snapshot"].label.contains("Record pairs"))
                 try app.performAccessibilityAudit()
             } else {
-                XCTAssertTrue(app.buttons["question.cancel"].waitForExistence(timeout: 5))
-                XCTAssertFalse(app.buttons["question.ask"].isEnabled)
+                expectVoice(app, "Recording")
+                XCTAssertFalse(app.buttons["voice.record"].isEnabled)
+                XCTAssertTrue(app.buttons["voice.cancel"].isEnabled)
                 try app.performAccessibilityAudit()
-                app.buttons["question.cancel"].tap()
-                XCTAssertTrue(app.buttons["question.ask"].isEnabled)
-                XCTAssertFalse(app.staticTexts["question.answer"].exists)
+                app.buttons["voice.cancel"].tap()
+                expectVoice(app, "Ready to record")
+                XCTAssertFalse(app.staticTexts["voice.indicator"].exists)
+                XCTAssertTrue(app.staticTexts["voice.snapshot"].label.contains("Record pairs"))
             }
             app.terminate()
         }
     }
 
     @MainActor
-    func testSnapshotWithoutCameraShowsMissingFrame() throws {
-        let app = launchQuestion(scenario: nil)
-        app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.tap()
-        app.descendants(matching: .any).matching(identifier: "question.input").firstMatch.typeText("What is visible?")
-        app.buttons["question.ask"].tap()
-        XCTAssertTrue(app.staticTexts["question.error"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["question.error"].label.contains("No camera frame"))
-        XCTAssertFalse(app.staticTexts["question.answer"].exists)
-    }
-
-    @MainActor
-    func testSnapshotLargestTextAccessibility() throws {
-        let app = launchQuestion(scenario: "success", large: true)
+    func testCameraVoiceWithoutFrameShowsActionableError() throws {
+        let app = launchCameraVoice(withFrame: false)
+        app.buttons["voice.record"].tap()
+        expectVoice(app, "Recording unavailable")
+        XCTAssertTrue(app.staticTexts["voice.message"].label.contains("No camera frame"))
+        XCTAssertFalse(app.staticTexts["voice.indicator"].exists)
+        XCTAssertTrue(app.staticTexts["voice.snapshot"].label.contains("Record pairs"))
         try app.performAccessibilityAudit()
-        XCTAssertTrue(app.buttons["question.close"].isHittable)
-        app.buttons["question.close"].tap()
     }
 
     @MainActor
-    private func launchQuestion(scenario: String?, large: Bool = false) -> XCUIApplication {
+    func testCameraVoiceLargestTextAccessibility() throws {
+        let app = launchCameraVoice(large: true)
+        captureVoiceAuditEvidence(app, name: "Camera voice maximum Dynamic Type", textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        try app.performAccessibilityAudit()
+        XCTAssertTrue(app.buttons["voice.back"].isHittable)
+        let record = app.buttons["voice.record"]
+        for _ in 0..<10 where !record.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(record.isHittable)
+        record.tap()
+        let stop = app.buttons["voice.stop"]
+        for _ in 0..<10 where !stop.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(stop.isHittable)
+        stop.tap()
+        app.buttons["voice.back"].tap()
+    }
+
+    @MainActor
+    private func launchCameraVoice(mode: String = "ready", withFrame: Bool = true, large: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        if let scenario { app.launchArguments += ["--snapshot-test", scenario] }
+        app.launchArguments += ["--voice-test", mode, "--server-test", "success"]
+        if withFrame { app.launchArguments += ["--snapshot-test", "success"] }
         if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         app.launch()
         let start = app.buttons["opening.startCamera"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         for _ in 0..<5 where !start.isHittable { app.scrollViews.firstMatch.swipeUp() }
         start.tap()
-        XCTAssertTrue(app.buttons["camera.question"].waitForExistence(timeout: 5))
         app.buttons["camera.question"].tap()
-        XCTAssertTrue(app.buttons["question.close"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["voice.back"].waitForExistence(timeout: 5))
         return app
     }
 

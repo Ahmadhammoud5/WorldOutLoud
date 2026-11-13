@@ -1,0 +1,9 @@
+# Tested top-level runtime pins: CPython 3.12, macOS ARM64 CPU.
+# This is not a full transitive lock; use a separate OCR environment.
+paddlepaddle==3.3.0
+paddleocr==3.7.0
+paddlex==3.7.2
+numpy==2.3.5
+Pillow==13.0.0
+opencv-contrib-python==4.10.0.84
+python-bidi==0.6.12

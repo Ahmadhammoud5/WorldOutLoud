@@ -1,0 +1,3 @@
+// Optional developer-specific signing. No team identifier belongs in Git.
+// A fresh checkout builds without this local file; set it for device signing.
+#include? "Signing.local.xcconfig"

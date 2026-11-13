@@ -4,6 +4,137 @@ Karim's native SwiftUI iPhone app, targeting iOS 18.0 or later with Apple system
 frameworks only. Open `WorldOutLoud.xcodeproj` and use the shared **WorldOutLoud**
 scheme. Development uses Xcode 27.2 / Swift 6.4.2 on Apple Silicon.
 
+
+## Latest physical Streaming verification — user reported
+
+Karim personally verified the current presentation on his **iPhone 15 Pro**:
+
+| Check | Result |
+| --- | --- |
+| Normal-mode Streaming preview visible | PASS |
+| Normal-mode Streaming preview moving | PASS |
+| Production streaming correctly unavailable | PASS |
+| Mock streaming preview remains moving | PASS |
+| Delivered-frame counter increases | PASS |
+| Preview remains moving after Stop Streaming | PASS |
+
+These user-reported results supersede earlier pending statements for these six
+checks. They verify local camera preview and mock frame delivery only. **Real
+iPhone-to-website streaming and backend frame receipt were not tested.** Landscape,
+maximum Dynamic Type, compact speech controls and missing-server VoiceOver checks
+remain separate acceptance work unless explicitly reported elsewhere.
+
+## Stabilization: shared Streaming preview and handoff
+
+**Current QA has one unresolved audit failure.** Latest UI verification:
+33 of 34 UI/accessibility tests passed (including the added visible-caption control);
+the earlier 132-unit run passed. There is one unresolved contrast
+failure in the missing-server screen. The auditor maps an offscreen mock-description
+label onto Back-header pixels. No issue was filtered; unsuccessful experiments
+were reverted. All six Streaming UI cases, seven focused presentation checks,
+final 132-unit rerun and four final build variants passed. OCR: 78 unit tests and
+three simple provisioned offline smoke fixtures passed. Dashboard: 38 tests,
+TypeScript and production build passed. See the latest testing-guide section for
+exact evidence, artifacts and required audit/device follow-up. This is readiness
+for contract collaboration, not full QA sign-off or permission to merge.
+
+
+The Streaming sheet now displays the **same local camera session** as the Camera
+screen. A pinned preview stays visible above scrollable status/controls/counters
+through idle, connecting, streaming, stopped, failure and retry. Verbose copy is
+expandable under Preview and privacy details, after the controls. Its height adapts
+to the available sheet height; Back/header stay outside the scroll region. At
+maximum Dynamic Type and in landscape, scroll only the controls/evidence area.
+
+`CameraScreen` passes its existing `CameraManager`; it detaches its underlying
+preview layer while the sheet presents `CameraStreamingView`, then restores the
+binding on dismissal. Both layers use `camera.session`; the sheet creates no
+session, input, output, encoder or camera owner. Start/Stop only controls the
+existing transport model. No camera start/restart is added on sheet appearance,
+state changes or transport retry. The original capture owner still handles
+permission, background/foreground and camera exit. Missing/denied camera states
+show honest fallback guidance; Simulator never claims to show live pixels.
+
+A compact speech-control row also reproduced an unfiltered inaccessible-text
+audit failure. Phone-width answer/speech controls now stack; rows are retained
+only on wider layouts. An explicit visible-language-control audit supplements the
+existing answer audit. The native speech engine, language behavior and audio
+cleanup are unchanged; physical recheck is still required after this layout fix.
+
+The sender abstraction and latest-slot/backpressure behavior are unchanged.
+Normal Debug and all Release builds still disable production streaming; explicit
+Debug diagnostics still use the memory-only transport. No endpoint, auth token,
+wire schema, network implementation or backend/CV/database change was added.
+
+Karim now reports physical English/French/Arabic TTS, Stop/Replay, all mock stream
+modes, recovery/cleanup and camera reuse passed; native accessibility checks were
+completed. These are **user-reported checks of the preceding implementation**,
+not agent-performed acceptance. The six latest checks above additionally verify
+the current Streaming preview and mock delivery. Arabic speech remains
+somewhat unnatural. Native speech, offline diagnostics, recording states and
+cleanup are preserved; stopped recording still exposes disabled Stop and enabled
+Record Again with existing state text/accessibility hints. No unrelated screen
+redesign was made.
+
+The current moving preview checks passed as reported above; landscape and
+maximum-text layout still require the separate physical recheck in [XCODE_TESTING_GUIDE.md](XCODE_TESTING_GUIDE.md). The
+[integration handoff](INTEGRATION_HANDOFF.md) lists exact backend/auth/session/web
+subscription requirements for Ahmad and evidence/database/retention agreements
+for Mira. It is a pending-agreement checklist, not competing API documentation.
+Components are ready for contract/adapter collaboration, not real streaming.
+
+## Current independent QA (13 November 2026)
+
+The app is implemented with native speech and mock-only streaming diagnostics;
+real backend/streaming integration is still pending. Karim reports that his
+**physical iPhone 15 Pro** successfully launched the app and verified local camera,
+microphone, Record/Stop/Record Again, snapshot pairing, missing-server handling
+and disabled production streaming. These user-reported checks were not repeated
+by this agent. Native multilingual voice quality, audio interruptions/routes,
+VoiceOver and maximum-text physical acceptance remain pending. No physical
+screenshots accompanied this QA request, so none was reviewed as new evidence.
+
+A new **Debug-only** entry reuses `AssistantTestScenario`, `AssistantQuestionModel`,
+`VoiceRecordingView` and the real `AnswerSpeechService` for offline physical TTS:
+
+```text
+--tts-diagnostics en
+--tts-diagnostics fr
+--tts-diagnostics ar
+```
+
+Enable only one flag/value pair in Xcode Run Arguments, select Debug and your
+phone, then open **Native Speech Test — Mock Answer** on Home. Each answer is
+labelled fictional test data. No camera/audio draft, upload or backend is needed;
+there is no autoplay. Speak, Stop and Replay use real AVSpeechSynthesizer on the
+phone. Do not use the Simulator-only silent `--speech-test` for physical testing.
+No normal/Release behavior or signing setting changed. Unknown language arguments
+leave the diagnostic hidden. Existing permission/recording controls remain local
+and can test microphone handoff; Record clears the answer before capture.
+
+Streaming flags remain `--streaming-diagnostics` plus `success`, `slow`,
+`connect-failure`, `send-failure`, or `retry`. Only an explicit Debug diagnostic
+uses the memory transport; normal Debug and Release streaming stay disabled.
+No backend integration, protocols, model downloads or teammate changes are part
+of this QA. **Stop** deliberately remains visible but disabled after recording;
+**Record Again** is the enabled next action. A new accessibility hint and a UI
+assertion make this behavior explicit.
+
+Fresh independent QA passed **130 unit tests + 32 UI/accessibility tests (162
+total, zero failures/skips)**. Debug/Release Simulator and unsigned Debug/Release
+iPhone builds all passed. Release binary inspection confirmed diagnostic flags
+are absent; personal project/signing settings are unchanged. The 78 OCR tests,
+33 dashboard tests, TypeScript and dashboard production build also passed. Native
+results/logs: `/tmp/worldoutloud-qa/Full.xcresult` and accompanying logs. No physical
+TTS pass or backend integration is claimed by these automated results.
+
+See the current section at the top of [XCODE_TESTING_GUIDE.md](XCODE_TESTING_GUIDE.md)
+for exact launch setup, all 12 physical acceptance checks, evidence categories,
+streaming failure expectations and current verification artifacts. Older result
+counts and backend instructions below are historical/future integration material;
+do not contact a live backend during this independent QA milestone.
+
+
 ## Current behavior and privacy
 
 The accessible opening screen retains **WorldOutLoud**, **AI Visual Assistant**,
@@ -18,37 +149,120 @@ The app shares one camera session between `AVCaptureVideoPreviewLayer` and an
 `AVCaptureVideoDataOutput`. Selected frames become in-memory JPEGs at approximately
 one frame per second, with only the latest JPEG retained. The camera pipeline
 does not save images or process OCR. The separate Voice Question screen now offers
-temporary local microphone recording, described below. A fresh install is unconfigured. Saving a server enables explicit health tests
-and snapshot uploads only after Ask; there are no automatic uploads. The preview does not describe the scene
-or provide navigation or safety advice. Planned live video transport and visual memory
+temporary local microphone recording, described below. The camera’s Ask a question
+button now opens that recorder and pairs a snapshot only when Record is pressed.
+The camera workflow now uploads the selected JPEG and M4A only after an explicit
+Send to AI. Home Voice Question remains audio-only and local. A fresh install is
+unconfigured; saved backend settings also support an explicit health test. The preview does not describe the scene
+or provide navigation or safety advice. Production live video transport and visual memory
 are not implemented.
+
+Successful camera-question answers offer **Speak Answer**, **Stop Speaking** and
+**Replay Answer** using native iOS voices for English, French and Arabic. Speech
+starts only on an explicit playback action. See [native answer speech](#native-answer-speech-november-13-2026)
+for lifecycle handling, architecture and test coverage.
+
+Camera → **Streaming** now exposes availability and an explicitly enabled Debug
+mock diagnostic. Production transport stays disabled because no streaming contract
+exists in this checkout. See [streaming foundation](#live-camera-streaming-foundation-november-13-2026).
 
 Simulator deliberately shows **Camera unavailable in Simulator**, with instructions
 to use a physical iPhone; it requests no permission and starts no capture session.
 It never presents a simulated image as a working camera.
 
-## Implementation
+## Architecture (MVVM)
 
-- `WorldOutLoud/WorldOutLoudApp.swift`: app entry point and navigation stack.
-- `WorldOutLoud/OpeningScreen.swift`: preserved accessible opening screen/navigation.
-- `WorldOutLoud/CameraView.swift`: preview, permission/error presentation, Settings,
-  retry, Back, and scene lifecycle.
-- `WorldOutLoud/CameraManager.swift`: main-actor observable state and injectable
-  authorization/session boundaries. A serial background queue owns session
-  configuration, start/stop and notification handling. Permission requests are
-  reused across permission-sheet inactivity. Generation guards reject stale
-  session callbacks after exit/retry. No vendor exception details are logged.
-- `WorldOutLoud/CameraPreview.swift`: UIKit preview-layer bridge and interface
-  orientation updates; disconnects its layer on removal.
-- `WorldOutLoud/CameraFramePipeline.swift`: background sample-buffer delegate,
-  monotonic throttle, reusable Core Image JPEG encoder and synchronized latest frame.
-- `WorldOutLoudTests/CameraManagerTests.swift`: permission and lifecycle unit tests.
-- `WorldOutLoudTests/CameraFramePipelineTests.swift`: synthetic in-memory sample
-  buffers, actual JPEG decoding, throttle, metadata, errors and lifecycle races.
-- `WorldOutLoudUITests/OpeningScreenUITests.swift`: app navigation, error-state and
-  accessibility UI checks.
-- `WorldOutLoud.xcodeproj/project.pbxproj` and its shared scheme: app/unit/UI targets,
-  permission description, and build/test configuration.
+See [XCODE_TESTING_GUIDE.md](XCODE_TESTING_GUIDE.md) for opening/running the project,
+automated tests, physical-device acceptance and debugging. The folders below are
+real filesystem folders mirrored by explicit PBX groups in Xcode's Navigator;
+this project does not use synchronized folder groups.
+
+```text
+mobile/
+  WorldOutLoud/
+    App/
+      WorldOutLoudApp.swift
+      AppDependencies.swift
+      TestSupport/                 Debug scenarios / explicit streaming diagnostics
+    Models/
+      Camera/                      CameraFrame, CameraStatus, StreamingFrame
+      Audio/                       VoiceRecording, VoiceState, permission, limits
+      Questions/                   CameraVoiceQuestion, AssistantReply, AskReply, validation
+      Backend/                     HealthStatus, BackendURLValidation
+    Views/
+      Home/                        OpeningScreen
+      Camera/                      CameraView, CameraPreview, CameraStreamingView
+      Voice/                       VoiceRecordingView
+      Questions/                   SnapshotQuestionView
+      Settings/                    ServerSettingsView
+      Components/                  AccessibleActionStyle, HealthProgressStyle
+    ViewModels/
+      CameraManager.swift
+      CameraStreamingModel.swift
+      VoiceRecordingModel.swift
+      SnapshotQuestionModel.swift
+      BackendConfiguration.swift
+      ServerSettingsViewModel.swift
+      AssistantQuestionModel.swift
+    Services/
+      Camera/                      permission, session, JPEG/frame pipeline
+      Audio/                       permission, capture, file decoding/cleanup, native answer speech
+      Networking/                  HTTP/assistant clients, frame-streaming transport boundary
+      Configuration/               BackendURLStore/UserDefaults persistence
+  WorldOutLoudTests/
+    Camera/                        camera/session/frame + streaming foundation tests
+    Audio/                         original recording tests
+    Backend/                       configuration + settings-editor tests
+    Questions/                     original question/client tests
+  WorldOutLoudUITests/
+    OpeningScreenUITests.swift      cross-screen navigation/accessibility suite
+  WorldOutLoud.xcodeproj/
+  XCODE_TESTING_GUIDE.md
+```
+
+**Models** hold immutable metadata/contracts, shared state enums, error types and
+URL/snapshot validation. Audio decoding uses file I/O and AVFoundation, so its
+implementation lives in Services/Audio; the `AudioRecordingLimits` extension keeps
+its existing API. There are no unused Resources/Utilities directories: Info.plist
+is generated from the existing target settings and no custom assets are supplied.
+
+**Views** render state, keep focus/navigation-only state and invoke user actions.
+`CameraPreview` is the UIKit-specific preview-layer bridge; it does not own capture.
+Camera status copy moved to its view model. Server Settings delegates editor
+validation/messages and Save/Test/Clear actions to its screen model. The identical
+high-contrast button style is shared without changing its layout or semantics.
+
+**ViewModels** are main-actor observable state/action coordinators. Stable names
+`CameraManager`, `VoiceRecordingModel` and `SnapshotQuestionModel` are preserved;
+they serve as the camera/voice/question view models, not data entities or MVC
+controllers. `BackendConfiguration` remains the single shared observable source
+of saved-origin/revision/health state; it coordinates injectable persistence and
+health clients. `ServerSettingsViewModel` holds only screen-local input/error state
+and uses that same shared configuration. There is no second URL or health owner.
+
+**Services** own side effects: capture/session queues, the recording actor and
+its temporary files, OS permission requests, URLSession/HTTP decoding and persisted
+URL storage. `CameraSessionController` retains its existing AVFoundation service
+name; it is not a UIKit MVC controller. `ConfiguredAskService` still cancels a child
+request on configuration revision changes and rejects late results. Its multipart,
+error, freshness, TLS, timeout and cancellation behavior is unchanged.
+
+**App** contains startup and dependency wiring. `AppDependencies.makeConfiguration`
+creates the shared configuration or the existing Debug Simulator mock. Constructor
+injection remains at the existing camera, recording, question, transport and store
+boundaries; no dependency container/framework was added. TestSupport files are
+compiled in the app target behind their original Debug Simulator guards, never as
+production mock evidence. Unit tests stay in the unit target; UI tests stay in the
+UI target. Original test files/assertions are byte-for-byte preserved after moves.
+
+Data flows from explicit user action → view model → injected service → observable
+state → SwiftUI. Camera lifecycle/generation guards and background queues remain
+in place. Only Ask selects a camera frame for an upload; only Enable Microphone
+requests permission and only Record starts local audio. Stop validates a borrowed
+temporary-file result; cancellation/inactivity/navigation removes it. Views make
+no HTTP requests or audio capture calls. No feature, endpoint, media upload or
+privacy-policy change is part of this refactor. Existing dated results below use
+the original flat filenames; use the current tree above to locate their types.
 
 Leaving the screen or making the scene inactive queues session stop. Returning
 checks authorization again and restarts when allowed. Interruption end attempts
@@ -880,3 +1094,644 @@ The four build commands use the same project/scheme, `-configuration Debug` or
 `Release`, `-destination 'generic/platform=iOS Simulator'` or
 `'generic/platform=iOS'`, a distinct derived-data directory for each variant,
 and `-disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO build`.
+
+## MVVM refactor verification — November 12, 2026
+
+The microphone checkpoint was first committed/pushed as
+`c963a341ce0b55cbb542fb27165af25d226c0fec` with message
+`feat(ios): add private microphone recording and voice UI`; origin's branch SHA
+was verified to match and the working tree was clean before refactoring.
+The architecture/documentation changes described here remain unstaged/uncommitted.
+
+- **74 unit tests and 17 UI/accessibility tests passed, zero failures**, together
+  in `/tmp/worldoutloud-mvvm/Full.xcresult` / `full.log`. Units took 2.243 s;
+  UI took 324.254 s. All original 71 unit tests and 17 UI tests are byte-for-byte
+  preserved, including assertions, launch seams and accessibility audits. Three
+  new `ServerSettingsViewModelTests` cover saved/unsaved origin gating, invalid-save
+  preservation/error clearing, and editor/store synchronization on reload/clear.
+  The focused 27-test view-model/configuration run also passed (`Focused.xcresult`).
+- **Debug/Release Simulator and unsigned generic iPhone builds all passed**.
+  Logs: `sim-debug.log`, `sim-release.log`, `device-debug.log`, `device-release.log`
+  under `/tmp/worldoutloud-mvvm/`. Commands follow [the testing guide](XCODE_TESTING_GUIDE.md).
+- The 16 original app source files were reorganized/split into 38 app files.
+  Five original unit-test files moved into feature folders without content changes;
+  one new settings-editor test file was added. The cross-screen UI test file stayed
+  unchanged. No existing app type or test identifier was renamed; duplicated
+  private button styles became one shared UI component.
+- All 45 Swift files (38 app, six unit, one UI) have exactly one valid project
+  reference and one correct Sources membership. PBX groups mirror physical
+  directories. Project plist and shared-scheme XML validate; both test targets
+  remain enabled. Every Debug/Release build-configuration object is identical to
+  the microphone checkpoint, as is the shared scheme.
+- Built camera/microphone/local-network purpose strings match the checkpoint.
+  Default ATS, no background-audio mode and no additional permission/entitlement
+  remain intact. Release/device binaries exclude all Simulator test launch flags.
+  Camera/session queues, audio cleanup, Ask cancellation/generation/revision guards
+  and dependency injection are preserved. No networking/capture logic lives in
+  SwiftUI screens. Existing informational AppIntents/debugger diagnostics remain;
+  the final builds/tests have no compiler errors or failures.
+- Project/membership/configuration, tracked/untracked whitespace, `git diff --check`
+  and mobile-only scope checks passed. Backend, OCR, dashboard and teammates' files
+  were untouched. No new dependencies/features or live requests/uploads were added.
+- No refactor blocker remains. Physical iPhone permissions, capture/audio routes,
+  VoiceOver and live HTTPS/backend operation still require their separate manual
+  acceptance checks; mocked tests and unsigned device builds do not establish them.
+
+The root `models/` ignore rule also matches the Swift `Models/` directory on this
+case-insensitive checkout. A narrowly scoped `mobile/.gitignore` exception exposes
+only its directories and `.swift` files; weights, media and secrets remain ignored.
+All 45 current Swift files were checked for Git visibility as well as membership.
+
+## Camera → voice question — previous local-only milestone
+
+Start Camera still opens the existing live rear-camera preview. **Ask a question**
+now presents the same `VoiceRecordingView` used by Home → Voice Question, in a
+sheet above the camera. The typed snapshot interface is no longer connected to
+that camera button. Its existing client and unit tests remain for future work;
+this milestone does not call them or any backend. Home Voice Question continues
+as an audio-only recorder. Home/camera privacy copy now reflects local-only use.
+This section supersedes earlier typed-camera workflow descriptions above.
+
+### Recording and snapshot ownership
+
+Opening the sheet neither records nor selects a snapshot. If permission is needed,
+press **Enable Microphone**, respond to iOS, then press **Record** separately.
+Granted permission never starts recording. On Record, the existing voice view
+model reads the camera's latest real JPEG, validates its receipt age (0–5 seconds),
+dimensions/format and existing 10-MiB/20-MP limits, then starts the existing native
+recorder. A missing, stale or invalid frame shows an actionable camera message and
+does not start audio. Wait for an active camera frame and retry deliberately.
+
+The JPEG is selected at Record time so a permission prompt does not bind the
+question to an old view. One immutable selected JPEG stays in memory while the
+camera pipeline continues to replace its latest preview frame. **Stop** retains
+the selected snapshot and validated temporary audio together as the local
+`CameraVoiceQuestion(snapshot:audio:)` draft exposed by
+`VoiceRecordingModel.cameraQuestion`. This draft exists only in the stopped state.
+The selected image describes that recording's starting view; it is not refreshed
+while speaking or represented as current surroundings later.
+
+**Record Again** replaces the prior recording and selects a new fresh snapshot.
+**Cancel and Delete**, Back, swipe-to-dismiss, scene inactivity, recording failure
+and interruption clear the selected image/draft and invoke existing audio cleanup.
+The service owns the temporary M4A; the draft's file URL is borrowed and expires
+on cleanup/replacement. No image is saved to disk. Future integration must respect
+this lifetime and define freshness at submission; retaining a draft is not an
+upload permission or a backend timestamp/session contract.
+
+Microphone permission/denial/restriction guidance, 59.5-second capture budget,
+60-second decoded limit, 10-MiB audio limit, session/route interruption handling,
+accessibility, concurrency guards and temporary-file cleanup reuse the existing
+implementation. No second recorder, new dependency, backend request, Whisper,
+Qwen3-VL, TTS, OCR, streaming or dashboard work was added. The capture/session
+services and personal Xcode signing configuration are preserved. The camera
+permission purpose text now describes local snapshot/voice pairing without uploads;
+the microphone and local-network permission text is unchanged.
+
+### Test in Xcode and on iPhone 15 Pro
+
+For Simulator UI only, edit the Debug Run scheme's launch arguments to include
+`--voice-test ready --snapshot-test success --server-test success` (each flag/value
+as a separate argument). Open Camera → Ask a question. The screen labels its mock;
+Record pairs a synthetic in-memory JPEG with mock audio metadata, never hardware
+or a network request. Omit `--snapshot-test success` to test missing-frame handling.
+Use `--voice-test permission`, `failure` or `interrupted` for those mock states.
+Remove manual arguments before running the normal full suite or on hardware.
+Command+U runs tests; use [XCODE_TESTING_GUIDE.md](XCODE_TESTING_GUIDE.md) for details.
+
+You reported that camera preview works on your physical iPhone 15 Pro. Camera plus
+microphone operation in this new workflow still needs these manual checks:
+
+1. Open the existing Xcode project, keep your local signing Team, select the
+   connected iPhone 15 Pro and press Command+R. Do not add mock launch arguments.
+2. Tap Start Camera, allow camera access if needed, and verify the live preview.
+   Point at non-private content, then tap Ask a question. Confirm Voice Question
+   opens, with no typed question input, microphone indicator or automatic upload.
+3. If needed, tap Enable Microphone and grant it. Confirm Ready without recording.
+   After any permission prompt, let the camera resume, then press Record. Verify
+   the microphone/recording indicators, elapsed time and snapshot-held message.
+4. Stop. Verify Record Again is offered and one snapshot/audio pair remains local.
+   Change the camera view, press Record Again and Stop to select a new snapshot.
+   Inspect only numeric metadata in the debugger if needed; do not export media.
+5. Cancel and Delete, then Back (and separately swipe the sheet down). Verify the
+   preview remains usable, reopening is idle, and no old draft or audio remains.
+6. Repeat while recording with background/foreground, lock, a call/interruption
+   and route changes where reproducible. Verify discard without automatic resume,
+   camera recovery and a deliberate new Record. This checks simultaneous camera/
+   microphone audio-session behavior that Simulator mocks cannot establish.
+7. Check denied microphone Settings guidance, VoiceOver focus/labels, maximum
+   Dynamic Type, contrast, scrolling and accessible Stop/Cancel/Back controls.
+   Also confirm Home → Voice Question still records audio without needing a camera.
+
+No submission or answer generation exists here. Pairing and transport to
+`/assistant/ask`, transcription, AI answering and speech playback are future,
+separately authorized work. No live backend or real media upload is part of these
+checks. Automated results for this milestone follow after verification.
+
+### Camera-to-voice verification — November 12, 2026
+
+- **78 unit tests + 17 UI/accessibility tests passed, zero failures**, together in
+  `/tmp/worldoutloud-camera-voice/Final.xcresult` and `final.log`. Units took 2.780 s;
+  UI took 320.584 s. The four new units cover explicit snapshot selection after
+  permission/Record, coherent stopped pairing, Record Again replacement, missing/
+  stale/invalid evidence and cancellation/exit/background/interruption cleanup.
+  Record Again also checks synchronous state observers cannot see a new image
+  paired with the previous audio metadata. The prior 74 unit tests remain.
+- Four typed-camera UI cases were updated for the intentionally changed voice
+  navigation, local snapshot state, recording/error/cancel controls, missing
+  frames and maximum Dynamic Type. Settings navigation was adjusted to return
+  through Camera/Home. All six existing Home Voice Question tests still pass.
+  No audit types or assertions were suppressed. The focused 24-unit and five-UI
+  runs also passed (`Focused.xcresult`, `CameraUI.xcresult`).
+- **Debug/Release Simulator and unsigned generic iPhone builds passed**. Final
+  build logs are `sim-debug-verified.log`, `sim-release-verified.log`,
+  `device-debug-verified.log`, `device-release-verified.log` in the same `/tmp`
+  directory. Built camera purpose text describes local pairing; all other build
+  settings, including personal signing and the other permission strings, match
+  the task's starting project. ATS remains enforced with no background audio.
+  Test seams are still excluded from device/Release builds.
+- Project/scheme validation, all 46 Swift memberships (39 app, six unit, one UI),
+  new-model Git visibility, tracked/untracked whitespace and `git diff --check`
+  passed. The camera capture/session and native audio services, backend clients,
+  backend/OCR/teammate files and unrelated local changes were preserved. No real
+  microphone/image upload, inference or live server request was performed.
+- This task changed 10 existing mobile files and added only
+  `Models/Questions/CameraVoiceQuestion.swift`. The existing uncommitted MVVM
+  refactor and local signing setup were preserved. Nothing was staged, committed,
+  pushed, merged or switched to another branch. Physical combined camera/audio
+  operation and native VoiceOver remain the manual acceptance work described above.
+
+## Send camera voice questions to FastAPI — current milestone
+
+**Camera → Ask a question → Record → Stop → Send to AI → recognized question +
+AI answer** is now implemented in the client. Home → Voice Question remains a
+local audio-only recorder and never gets a Send action or an invented image.
+Earlier local-only milestone descriptions above are historical. No live HTTPS
+backend request has been verified by this milestone's automation.
+
+### Verified endpoint and response
+
+Read-only inspection of `backend/main.py`, `backend/schemas.py` and
+[the shared API contract](../docs/ASSISTANT_API.md) confirms:
+
+- `POST /assistant/ask`, multipart form-data with **only** `audio` and `image` files.
+- `audio`: original mono AAC/M4A bytes, `filename="question.m4a"`, MIME `audio/mp4`.
+- `image`: the JPEG selected for that recording, `filename="snapshot.jpg"`,
+  MIME `image/jpeg`. No recapture at Send and no substitution from a later frame.
+- Multipart uses a generated boundary, CRLF separators and a closing boundary;
+  no base64, typed-question form field, forced language or invented session fields.
+- HTTP 200 JSON includes `question`, nullable `language`, `answer`, `speech_model`,
+  `vision_model`, and nonnegative `transcription_seconds`, `retrieval_seconds`,
+  `answering_seconds`, `total_seconds`. Model identifiers are decoded, not assumed.
+  Current server services identify as `faster-whisper-base` and
+  `qwen3-vl:4b-instruct`; examples are not hardcoded client acceptance values.
+
+Empty/malformed question/answer/model fields and invalid timing values are rejected.
+Unknown JSON fields are ignored. Error `detail` may be a string/list; HTTP failures
+show fixed status-specific diagnostics without exposing that body or proxy HTML.
+
+### Architecture and explicit submission
+
+`AssistantAPIClient` reuses `HTTPTransport` / ephemeral `URLSessionTransport` and
+resolves the validated HTTPS origin through `ConfiguredAssistantService`.
+A private actor validates/reads bounded media and prepares the body off the main
+actor. Files are decoded using existing `AudioRecordingLimits` validation; current
+filesystem attributes are read so cached URL metadata cannot hide a changed size.
+The request and resource timeout remain 300 seconds. Cookies/cache are disabled,
+redirects rejected, TLS validation/ATS enforced, and no credentials are hardcoded.
+
+`AssistantQuestionModel` owns loading, duplicate suppression, replies, fixed errors,
+retry and cancellation generations. The configured adapter cancels its child request
+and rejects old revision results. The model also subscribes to configuration
+revision changes on the main actor, invalidating immediately before view redraws.
+`VoiceRecordingView` invokes Send only from the explicit button, displays recognized
+question/answer, scrolls to the result/error and requests VoiceOver focus for the
+answer. Back stays outside scrolling content. Dismiss Answer keeps the stopped
+local draft; Ask Another Question deletes it and returns to recording readiness.
+
+Stop alone never submits. A stopped camera draft offers Record Again, Cancel and
+Delete, and Send to AI. Sending disables duplicate Send and Record Again, shows a
+loading label and offers **Cancel Request**. Cancel Request cancels/invalidate the
+request but retains the stopped draft for deliberate retry. **Cancel and Delete**
+also clears the selected snapshot and deletes temporary audio. Back, dismissal,
+inactivity and recording failure discard media and pending results. Navigating to
+Server Settings leaves the voice screen and therefore discards the draft; configure
+before recording when possible. A server URL change also cancels/clears old results.
+
+The camera's normal latest-preview buffer continues independently until the camera
+stops; deleting the voice draft does not stop the live preview or retain a frame
+history. The M4A remains service-owned temporary storage, never Documents/Photos/
+cloud. No raw media, file paths, transcript, request body or arbitrary exception
+text is logged. No background session, automatic upload, retry loop or polling was
+added. Cancelling cannot withdraw uploaded bytes or prove server inference stopped.
+
+### Freshness, validation and retry
+
+The existing **0–5-second receipt-age check at Record** remains. Send permits a
+local draft age of **0–120 seconds from the selected frame's receipt time**, checked
+again just before transport. This leaves time for up to 60 seconds of speech and a
+short review/retry window. It is an explicit mobile policy, not a server-verified
+exposure time or a promise that the scene is still current. Answers are labeled as
+about the submitted snapshot, never as continuously updated surroundings.
+
+Each image/audio file is bounded to 10 MiB, JPEG to 20 MP, and decoded audio to
+60 seconds. Stop validates audio; Send revalidates current file existence, encoding,
+mono format, duration, size, MIME and stopped-result metadata before reading it.
+Missing/corrupt/replaced files, an invalid image, future/nonfinite frame time, or an
+expired draft fail before upload. The native recorder still uses its 59.5-second
+capture budget for AAC padding. No audio transcoding or new snapshot is performed
+on retry. Local media remains until explicit replacement/cleanup while onscreen;
+expired/missing media requires Record Again.
+
+Missing configuration, DNS, TLS, disconnect, timeout, cancellation, non-HTTP or
+malformed JSON, empty answers and HTTP 400/413/415/422/5xx are actionable errors.
+401/403 and 404 are handled too. Network/server failures retain the stopped draft;
+retry with Send to AI only while it is still valid. A late response cannot populate
+an answer after cancellation, dismissal, new recording or a server revision change.
+
+### Backend setup Ahmad must supply
+
+Use an approved reachable **HTTPS origin**, exposing root `/health` and
+`/assistant/ask` unchanged. A trusted certificate must match the hostname and be
+trusted by the iPhone. Do not use phone localhost as the laptop or weaken ATS/TLS.
+The reverse proxy must accept a multipart body over **20 MiB including overhead**
+(two files of at most 10 MiB each), and allow the inference/request duration. Avoid
+login/redirect pages; the client will not forward private media through redirects.
+Agree authorized testers, access/authentication and proxy/media retention/logging
+before real uploads. The app has no agreed token/header authentication contract.
+
+Ahmad must provision the existing local Whisper Base files, running Ollama and
+`qwen3-vl:4b-instruct` on the backend using the root setup instructions. Nothing was
+installed/downloaded on this development Mac or iPhone for this milestone. Health
+checks prove HTTP liveness only; first inference/model readiness and real AAC/JPEG
+compatibility on that deployment still need live testing. No alternative endpoint,
+AI stack or backend implementation was created or modified.
+
+### Mock testing and iPhone 15 Pro acceptance
+
+Automated networking is injected/intercepted and uses synthetic AAC/JPEG fixtures.
+For Debug Simulator manual UI, set these separate launch arguments:
+
+```text
+--voice-test ready
+--snapshot-test success
+--server-test success
+--assistant-test success
+```
+
+Enter/save `https://backend.example` in the mock Server Settings (no Test Connection
+is required). Record and Stop, then explicitly Send. `--assistant-test` modes also
+include `retry` (first request fails 503, second succeeds), `error`, `timeout` and
+`loading`. The UI stub reads no files and opens no sockets; actual file/multipart
+validation is covered separately by unit tests. The recorder is labeled as a
+Simulator mock and answers are explicitly mock text. All seams are excluded from
+Release/device builds. Remove manual launch flags before the full suite/hardware.
+
+For your iPhone 15 Pro:
+
+1. Keep your personal signing Team, select the connected phone and WorldOutLoud
+   scheme, and Command+R with no mock arguments. No signing settings were changed.
+2. In Server Settings, save Ahmad's approved reachable HTTPS origin. Deliberately
+   Test Connection if authorized; Server Reachable is not inference verification.
+3. Start Camera → Ask a question. Enable Microphone if needed; granting permission
+   must remain idle. Point at non-private test content, press Record, speak a short
+   question, then Stop. Confirm no automatic request before Send.
+4. **Only when you approve uploading that JPEG and M4A**, press Send to AI. Verify
+   loading/disabled duplicate controls, then recognized question and AI answer.
+   Evaluate the content independently; a 200 response does not establish accuracy.
+5. Try Dismiss Answer, Send again while valid, Record Again with a changed scene,
+   Ask Another Question, Cancel Request and Cancel and Delete. Verify correct pairing,
+   retained media for retry, deletion and no automatic resume/upload.
+6. Check a controlled server failure/disconnect, timeout, changing server settings,
+   Back/swipe dismissal and backgrounding during submission. Verify no stale answer,
+   no background request and deliberate retry only if media still exists/is valid.
+   Check VoiceOver, largest text, contrast and reachable Back/Stop/Cancel/Send.
+
+See [XCODE_TESTING_GUIDE.md](XCODE_TESTING_GUIDE.md) for exact Xcode/debugging steps.
+Physical simultaneous capture/network/TLS behavior and a successful live
+`/assistant/ask` remain unverified until these checks actually succeed. Native TTS
+is implemented in the following milestone section. Streaming, OCR integration,
+searchable visual memory and dashboard are not included.
+
+### Send to AI verification
+
+- **103 unit tests and 23 UI/accessibility tests passed, zero failures.** The
+  previous 78 units remain, with 25 assistant tests added; six new UI cases extend
+  the previous 17. Final units: `/tmp/worldoutloud-assistant/FinalUnits.xcresult`,
+  `final-units.log` (4.139 s). Complete UI suite: `Final.xcresult`, `final.log`
+  (471.703 s). That combined run passed 102 units and all 23 UI cases; the final
+  client-only preparation-return cancellation guard added one unit afterward, and
+  the entire 103-unit suite passed. Unchanged UI cases were not redundantly rerun.
+- Coverage includes independent exact multipart bytes, original AAC/JPEG pairing,
+  MIME/field names, real synthetic file decoding and limits, nullable language and
+  response fields, JSON/empty-answer validation, all required HTTP/network errors,
+  no submission before Send, duplicate suppression, retry without re-recording,
+  expired media, cancelled preparation with zero transport calls, deletion and
+  uncooperative late replies. Server revision changes invalidate both adapter and
+  submission model, including change-away/back, clear and parent cancellation.
+- UI tests exercise explicit Send, recognized question/answer, dismissal/new question,
+  retry, loading/cancel/delete, missing configuration, server changes, maximum text,
+  VoiceOver labels and accessibility audits. Home's audio-only Send absence is
+  asserted. Initial Back/contrast failures were fixed with a fixed header outside
+  the scroll view; no audit types, thresholds or assertions were suppressed.
+- **Debug/Release Simulator and unsigned generic iPhone builds all passed**.
+  Final logs: `sim-debug-verified.log`, `sim-release-verified.log`,
+  `device-debug-verified.log`, `device-release-verified.log`, all under
+  `/tmp/worldoutloud-assistant/`. Built purpose strings describe explicit submission;
+  default ATS/no background-audio mode remain. Device/Release executables exclude
+  all test launch flags, including `--assistant-test`.
+- Project/scheme XML, all 52 Swift memberships (44 app/seven unit/one UI), new-source
+  Git visibility, whitespace and `git diff --check` passed. All signing and other
+  build settings are unchanged except the three intentional purpose descriptions.
+  No new dependencies, entitlements, model installations or weight downloads.
+- This milestone changes 10 existing mobile files and adds six Swift files:
+  `AssistantReply`, `AssistantAPIClient`, `ConfiguredAssistantService`,
+  `AssistantQuestionModel`, `AssistantTestScenario`, `AssistantQuestionTests`.
+  Existing uncommitted MVVM/camera work and personal signing were preserved.
+  Nothing was staged, committed, pushed, merged or switched to another branch.
+- **Live /assistant/ask: unverified.** No approved reachable HTTPS backend was
+  supplied, and no real image/audio was uploaded. Real phone TLS/routing, local
+  network prompts, simultaneous capture, actual AAC/JPEG backend compatibility,
+  inference latency/accuracy and physical VoiceOver need the manual checks above.
+  No client implementation blocker remains; deployment/access/model readiness and
+  approved physical-device acceptance are the outstanding integration requirements.
+
+The final full-unit command used the shared project/scheme, Debug, Simulator UDID
+`B165AC91-BE3B-4F81-87AB-426825EEE186`, `-only-testing:WorldOutLoudTests`,
+`-parallel-testing-enabled NO -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO test`.
+The complete UI run used the same command without `-only-testing`. Build commands
+follow [the Xcode guide](XCODE_TESTING_GUIDE.md), using distinct `/tmp` derived-data
+paths for each Debug/Release Simulator/device combination.
+
+## Native answer speech (November 13, 2026)
+
+After a successful camera **Send to AI** (`/assistant/ask`), the answer stays silent
+until **Speak Answer** is pressed. **Stop Speaking** stops immediately; **Replay
+Answer** replaces playback and starts the same answer from the beginning. These
+controls do not submit another request. Only the answer is spoken, not the
+recognized question, model names or timings. Home's local recorder is unchanged.
+
+The **Answer voice language** menu offers English, Français and العربية. The
+server's `en`, `fr` or `ar` language (including regional tags) selects the initial
+voice language. Missing/unsupported language defaults to English; the user can
+change it before speaking. The native driver selects an available iOS voice in
+that language. If none is available, an actionable message leaves the answer
+readable and allows another selection. The app does not download voices or AI
+models, use external TTS, store synthesized audio, or add a speech upload path.
+
+`Services/Audio/AnswerSpeechService.swift` contains the observable playback state,
+`AnswerSpeechDriving` injection boundary, language mapping and native
+`AVSpeechSynthesizer` adapter. `AssistantQuestionModel` owns the service and
+forwards its state to the existing SwiftUI answer view. The recorder and speech
+adapter share `AudioSessionLease`, so only one can configure the application audio
+session. Playback uses `.playback` / `.spokenAudio` and mixes with assistive audio.
+It releases the lease and attempts to restore prior session settings on stop,
+completion, interruption or failure. Stale completion/notification callbacks cannot
+stop a replay. Interruptions, audio-route changes and media-service resets/loss
+stop playback; it never resumes automatically.
+
+Dismiss Answer, Record/Record Again, Ask Another Question, deletion, navigation,
+server revision changes and app inactivity all stop speech through the existing
+assistant reset lifecycle. Language changes also stop playback. Dynamic Type,
+scrolling, accessible button names/hints, status text and 44-point minimum targets
+use the existing accessible layout. Speech controls use a compact row on wider
+phones at standard text sizes and stack vertically on narrow screens or at larger
+text sizes. The returned answer comes first, with recording controls below it. VoiceOver may read focused content independently
+of these TTS controls; no synthesized answer is started automatically.
+
+Tests inject a silent driver for lifecycle/overlap/error coverage. Debug Simulator
+UI scenarios add `--speech-test` to keep playback deterministic and silent; this
+flag is absent from Release and physical-device builds. Run without it to inspect
+native Simulator voices, which do not establish iPhone audio behavior. No real
+phone, interruption, installed-voice quality or live backend success is claimed
+by mocked tests. See the testing guide for physical acceptance and results.
+
+Implementation reference: Apple's [AVSpeechSynthesizer documentation](https://developer.apple.com/documentation/avfaudio/avspeechsynthesizer).
+
+### TTS verification results
+
+On November 13, 2026, the final complete run passed **110 unit tests and 25
+UI/accessibility tests, zero failures** (seven new units and two new UI cases).
+The original accessibility audits remain unfiltered; placing the answer before
+recording controls resolved the extended answer layout's audit failure.
+Full results: `/tmp/worldoutloud-tts/FinalVerified.xcresult` and
+`final-verified.log`, on the iPhone 17 / iOS 27.2 Simulator. Earlier experimental
+reports in that temporary directory are diagnostics, not the final results.
+
+**Debug/Release Simulator and unsigned Debug/Release generic iPhone builds passed.**
+The Debug Simulator build is included in the full test build; the remaining final
+logs are `sim-release-verified.log`, `device-debug-verified.log` and
+`device-release-verified.log` in the same directory. Signing settings were preserved.
+Project plist validation and `git diff --check` passed.
+
+The existing **45 OCR unit tests passed** without real inference. Repository-wide
+Python test discovery was also attempted in the available `.venv-ocr` environment;
+`test_assistant`, `test_backend` and `test_transcription` could not import missing
+FastAPI. Those backend tests were not executed; the separate OCR environment was
+not modified. See `ocr-tests.log` and `backend-tests.log` in the results directory.
+No models were downloaded. Actual installed voices, iPhone audio routing,
+interruptions, microphone handoff, VoiceOver and live backend integration still
+require the physical acceptance steps in the testing guide.
+
+## Live camera streaming foundation (November 13, 2026)
+
+**Production streaming is disabled.** This milestone implements a local sampled-
+frame pump and an injectable, in-memory development mock. It does not implement
+continuous encoded video, WebRTC, WebSocket, RTSP/HLS, server ingestion, storage,
+retrieval, OCR integration or the dashboard. No guessed endpoint receives frames.
+
+### Verified repository capabilities
+
+Inspected `backend/main.py`, the frame-provider/orchestrator code, root README and
+`docs/ASSISTANT_API.md`. The implemented business routes are `GET /health` and
+multipart `POST /ask`, `/transcribe`, `/assistant/ask`, plus the existing `/test`
+page and static assets. They handle individual completed requests. `/health` is
+HTTP liveness, not streaming readiness. `/assistant/ask` takes one image and one
+audio file; repeatedly calling it is not a streaming contract. Ollama's internal
+`stream=False` does not describe phone-camera transport. No streaming route,
+WebSocket handler, WebRTC signaling/media path, frame-ingestion/session API or
+usable streaming contract was found. This is source inspection of this checkout,
+not a probe or assurance about another deployed backend.
+
+The assignment lists WebRTC, RTSP or HLS as possibilities; transport selection is
+still pending. Backend `FrameProvider.retrieve` selects one supplied/stored frame
+per question and is not an ingestion interface. Existing multipart contracts and
+backend/teammate implementations were left unchanged. Future agreed HTTP/wire
+contracts belong in `docs/ASSISTANT_API.md` with Ahmad; the interface below is only
+an internal Swift boundary.
+
+### Architecture and bounded work
+
+```text
+one CameraManager / AVCaptureSession
+  ├─ local preview
+  └─ existing serial frame queue / CameraFramePipeline (about 1 JPEG per second)
+       └─ one replaceable StreamingFrame slot
+            ├─ latestFrame → existing snapshot / voice-question workflow
+            └─ CameraStreamingModel → serial FrameStreamingTransport → development mock
+```
+
+- `StreamingFrame` wraps the existing immutable `CameraFrame` with a local sequence
+  and monotonic receipt uptime. Camera media PTS, wall-clock receipt date and uptime
+  are different clocks; none is a verified exposure/server timestamp or agreed wire
+  field. Sequence increases across pipeline restarts. Stop/interruption clears the
+  latest slot and still rejects encoding completed from an older capture generation.
+- Camera capture stays separate from transport. `CameraFrameSource` is read-only;
+  both snapshots and streaming read the same encoded sample without consuming it.
+  No second session, encoder, capture delegate, higher sampling rate, image-quality
+  algorithm or microphone/audio-session configuration was added. SwiftUI lazily
+  owns the existing camera manager; the streaming model receives its controller.
+- The main-actor pump only reads immutable metadata/data references and awaits
+  asynchronous transport work. Encoding remains on the existing frame queue. It
+  polls at most ten times per second, sends a sequence only once and awaits each
+  send before selecting the next frame. There is no per-frame task or FIFO backlog.
+- At most one frame is in flight plus the capture pipeline's newest slot. New
+  samples overwrite that slot while a connect/send is slow. Already-sent or older
+  sequences are ignored; skipped sequence gaps are counted when observed. The
+  first sample without a prior sequence establishes a baseline, so counters are
+  diagnostics, not a complete count of every hardware/dropped camera frame.
+- Samples selected before explicit Start, from the future, or older than two seconds
+  at send selection are skipped using uptime. Empty data, >10 MiB, invalid dimensions
+  or >20 MP are also skipped. These are local foundation guards using existing image
+  limits, not negotiated streaming limits or evidence of server freshness. An in-
+  flight send may take longer; no end-to-end latency/freshness guarantee is implied.
+  Existing snapshot drafts and AVFoundation/encoder buffers have their own lifetimes;
+  the two-frame bound describes the added streaming path, not total process memory.
+
+The transport boundary is:
+
+```swift
+protocol FrameStreamingTransport: Sendable {
+    func connect() async throws
+    func send(_ frame: StreamingFrame) async throws
+    func disconnect() async
+}
+```
+
+A fresh transport is created per explicit Start. Implementations must cooperate
+with cancellation, configure bounded I/O timeouts and finish disconnect even when
+the worker is cancelled. Connect/send/disconnect are called serially. The future
+adapter must define what send completion acknowledges; mock completion means only
+in-memory mock receipt. No URL, authentication scheme, network encoding, signaling,
+server ownership or acknowledgment protocol is fabricated here.
+
+### State, controls, privacy and lifecycle
+
+Camera → **Streaming** opens an accessible status/control panel. Normal Debug and
+all Release builds show **Network streaming unavailable**, a contract explanation,
+and disabled **Start Streaming / Stop Streaming** controls. There is no usable mock
+control in normal operation, even if Server Settings reports Server Reachable.
+
+Only an explicit Debug diagnostic flag enables **Development mock — no network
+streaming**. Its statuses are **Mock idle**, **Mock connecting**, **Mock streaming —
+no network**, **Mock stopping**, and **Mock failed**; none claims server connection
+or live delivery. UI buttons, fixed diagnostics, counts, retry and Back use Dynamic
+Type and accessible names/hints with existing large touch-target styling.
+
+`CameraStreamingModel` exposes `idle`, `connecting`, `streaming`, `stopping`, `failed`.
+Duplicate starts are ignored, including throughout disconnect. Stop cancels the
+worker and awaits cleanup before returning to idle; failure also disconnects before
+retry is allowed. There is no automatic reconnect/retry or auto-start on appearance,
+permission grant, returning to the foreground or a server change. Permission is
+checked at Start and each pump iteration. Camera loss/interruption/denial/restriction,
+leaving the camera, closing the panel, inactivity and backend revision changes stop
+the worker. A backend revision subscription invalidates synchronously on the main
+actor. A non-cooperative future adapter would leave stopping pending rather than
+permit overlapping sessions; real adapters must satisfy the cancellation/timeout
+contract before enabling production.
+
+No frame files/history, frame-content logs, transcripts, image hashes or user IDs
+are added. The mock retains only the latest 64 receipts (sequence, byte count and
+dimensions) plus scalar counters; it does not retain image payloads. Capture retains
+its existing latest in-memory JPEG for snapshots. Streaming Stop does not consume or
+stop snapshot sampling. Leaving/backgrounding still stops the camera and clears that
+slot through its existing lifecycle. Closing the streaming panel stops its diagnostic,
+so opening the voice-question sheet does not silently leave a hidden mock running.
+Microphone recording, multipart uploads, TTS and their consent/cleanup remain intact.
+
+### Development diagnostics and mock testing
+
+In Xcode **Edit Scheme → Run → Arguments**, explicitly add one flag/value pair:
+
+```text
+--streaming-diagnostics success
+```
+
+Other modes: `retry` (first connection fails, explicit retry succeeds),
+`connect-failure`, `send-failure` (fails after one delivered frame), and `slow`
+(three-second sends, useful for observed gap/backpressure counters). The mock uses
+asynchronous connect/send delays, cancellable waits and a bounded 150 ms simulated
+close. It opens no socket, reads no server URL and writes no files. Unit tests also
+inject controlled gates to hold connection/send/close and verify ordering/cleanup.
+
+On Simulator, the explicit diagnostic generates 16×16 samples on a worker queue
+through the same `CameraFramePipeline`; it creates no camera session and is labeled
+as generated, not camera evidence. It never replaces the voice-question snapshot
+provider or makes the camera preview look real. On a physical **Debug** iPhone,
+the explicit diagnostic reads the authorized real camera pipeline, still sending
+only to memory. Without the flag, or in **Release**, production streaming stays
+disabled. Remove manual flags for full automated tests and normal device testing.
+
+### Agreement required before real streaming
+
+Ask Ahmad, and coordinate evidence/storage policy with Mira:
+
+1. Which protocol is implemented and versioned: WSS frames, WebRTC, or another
+   agreed transport? What exact route/method, signaling/handshake and secure origin
+   are reachable from the iPhone? Supply a minimal request/response/session example.
+2. What TLS trust and authentication/authorization apply? How are user/device/session
+   ownership, permissions, expiry and unauthorized retrieval scope enforced?
+3. How are sessions created, acknowledged, stopped and expired after disconnect?
+   What are idle timeouts, cancellation rules and permitted reconnection/retry behavior?
+4. What payload/codec/MIME, framing, orientation, dimensions, byte limits and target
+   frame rate are accepted? Which frame ID, sequence and timestamp fields are required,
+   with what units, clock synchronization and freshness checks?
+5. Does an acknowledgment mean received, decoded, stored, selected or processed?
+   What ordering, duplicate handling, outstanding-credit/backpressure and drop policies
+   are enforced? What are connect/send/ack deadlines and error/close-code semantics?
+6. How does `/assistant/ask` refer to streamed evidence, if at all? Existing requests
+   still require their own image/audio. Agree authorized session/frame association,
+   freshness and historical-vs-current labeling before changing that contract.
+7. Are frames stored? Agree explicit consent, retention/deletion, access controls,
+   logging and deletion on session expiry before real ingestion/storage is enabled.
+8. Supply a backend contract test/mock plus an approved development deployment to
+   test successful ingestion, rejected payloads, timeouts, revocation and disconnects.
+   Server liveness alone is insufficient to enable the production transport.
+
+Physical-device acceptance and exact test commands are in
+[XCODE_TESTING_GUIDE.md](XCODE_TESTING_GUIDE.md). Real network streaming, server
+receipt/storage, encoder bandwidth, sustained live-video performance, device memory,
+battery/thermal behavior and network resilience remain unverified and unimplemented
+where they depend on the missing backend contract.
+
+### Streaming foundation verification results
+
+On November 13, 2026, the final complete run passed **127 iOS unit tests and all
+30 UI/accessibility tests, zero failures**: the existing 110/25 plus 17 streaming
+unit cases and five streaming UI cases. Every existing accessibility audit remains
+unchanged and unfiltered. The camera's original toolbar was preserved and both
+panels use one sheet presentation; the Streaming entry is in the camera footer.
+The focused presentation check also passed all eight selected existing/new UI cases.
+
+**All four builds passed:** Debug and Release Simulator, plus unsigned Debug and
+Release generic iPhone. Personal signing settings match the pre-milestone project.
+The existing **45 OCR unit tests passed** with mocked inference. No models were
+installed, no backend/teammate source was changed, and no real frames were uploaded.
+Project plist validation, new-file whitespace checks and `git diff --check` passed.
+
+Final artifacts are `/tmp/worldoutloud-streaming/Final.xcresult`, `final.log`,
+`sim-debug-final.log`, `sim-release-final.log`, `device-debug-final.log`,
+`device-release-final.log` and `ocr-tests.log`. Earlier `Full.xcresult` and other
+reports are diagnostic/interrupted runs, not final results. None of these mock,
+compile or Simulator results establishes physical iPhone/network performance.
+
+Added files: `Models/Camera/StreamingFrame.swift`,
+`Services/Networking/FrameStreamingTransport.swift`,
+`ViewModels/CameraStreamingModel.swift`, `Views/Camera/CameraStreamingView.swift`,
+`App/TestSupport/StreamingTestScenario.swift`,
+`WorldOutLoudTests/Camera/CameraStreamingTests.swift`, and
+`WorldOutLoudUITests/StreamingUITests.swift` (app paths are under `WorldOutLoud/`).
+Updated files: camera pipeline/session controller/manager/view, `AppDependencies`,
+project source membership, this README and `XCODE_TESTING_GUIDE.md`. Existing
+uncommitted work, voice/TTS code, original tests and current feature branch were
+preserved. No commit, push, merge or branch switch was performed.

@@ -245,3 +245,161 @@ files and `tests/test_ocr.py`. Whitespace checks include untracked OCR files.
 The nonfatal missing-ccache and sandbox sysctl warnings remain. These evaluation
 runs preceded milestone publication. Real camera images, more fonts, combining accents,
 Arabic diacritics, blur, lighting, and mixed-language layouts still need evaluation.
+
+## Manifest evaluation and readiness — November 13, 2026
+
+**Measured real PaddleOCR inference on synthetic images; no real-camera accuracy
+claim.** The new manifest workflow supplements, rather than replaces, the retained
+November 11 smoke/Arabic experiments. It does not change default recognition,
+profiles, text ordering or the backend. All artifacts use existing local models.
+
+### Dataset, provenance and missing coverage
+
+`ocr.build_evaluation` generated **25 distinct PNGs** from exact renderer-input text:
+English five, French five, Arabic fifteen. Thirteen base images include existing
+English/French standards, six Arabic development pages, four previously used Arabic
+validation pages, and one new explicitly rendered diacritics probe. Twelve derived
+images apply dimming, low contrast, 15° rotation with expanded canvas, or perspective
+mapping to the standard en/fr/ar pages. Ground truth is the logical Unicode input to
+CoreText, never inferred from OCR or retrospectively edited to match predictions.
+Installed fonts are Arial, Tahoma and Geeza Pro; no font binaries are distributed.
+Arabic diacritic/rotated fixtures were visually inspected for shaping and clipping.
+
+Clean/dim/contrast/perspective images are 1400×560; rotated images are 1498×904.
+Each manifest entry records its image SHA-256, declared provenance, source text,
+condition and split. Files must remain immutable during a run. Transforms preserve
+visible source text but are idealized corruptions, not real low-light camera physics.
+They are evaluation fixtures, not new runtime image-enhancement algorithms.
+
+The manifest also explicitly records **21 missing real-camera cells**: street signs,
+room numbers, printed labels, product packaging, short notices, lighting, and rotated/
+perspective scenes, each for en/fr/ar. No labels/accuracy were fabricated for these
+missing images. There is no verified region-level detection ground truth, so detection
+precision/recall is **not evaluated**. No private images or recordings were collected.
+
+Historical Arabic validation already informed profile decisions. Derived probes
+reuse standard text and are correlated. Neither these splits nor the aggregate
+below is an independent held-out estimate of visual-assistant accuracy.
+
+### Environment and measurement
+
+Apple M4 CPU, 10 logical cores, 16 GiB installed RAM; Darwin 27.0.0 ARM64,
+Python 3.12.15, PaddlePaddle 3.3.0, PaddleOCR 3.7.0, PaddleX 3.7.2,
+NumPy 2.3.5, Pillow 13.0.0, opencv-contrib-python 4.10.0.84 (cv2 4.10.0),
+python-bidi 0.6.12. `OMP_NUM_THREADS=1`; OpenCV reported 10 threads. Device is CPU;
+there were no concurrent evaluation workers, but other system/background load was
+not controlled or measured. Installed RAM is hardware capacity, not peak OCR memory.
+No packages, models or datasets were downloaded/installed during this milestone.
+
+Every image was evaluated under its configured language; all fifteen Arabic images
+were evaluated with **each** of default, compact and binarized. There were 55 image/
+configuration records and three measured repeats per record (**165 timed calls**),
+plus one initial extract per engine. Engines were initialized once and reused;
+Arabic profile order alternated across repetitions. All 55 records had identical
+recognized text across their three repeats. There were **zero runtime failures**.
+Repeats are timing observations, not extra independent accuracy examples.
+
+CER = total independent-image Levenshtein edits / total reference NFC code points;
+spaces, newlines, punctuation, digits and diacritics remain. WER uses NFC whitespace
+words, retaining case and punctuation; Arabic clitics are not morphologically split.
+Exact match is whole-image NFC text equality. Raw text is newline-joined **vendor
+order**, with no repair, geometric alignment or use of ground truth to select output.
+These are end-to-end OCR text metrics, including detection/segmentation/order errors,
+not isolated recognition-model accuracy. Empty-reference insertions have undefined
+CER/WER (`null`); both empty is zero. Rates may exceed 100% due to insertions.
+
+### Actual recognition and warm processing results
+
+The aggregate is only a description of this constructed, correlated probe mix.
+Detailed per-image/split evidence remains in the final JSON report.
+
+| Language / profile | Images | CER (edits/reference chars) | WER (edits/reference words) | Exact images | Median warm seconds/call |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| en / default | 5 | 1.90% (2/105) | 0.00% (0/20) | 3/5 | 0.500 |
+| fr / default | 5 | 2.61% (6/230) | 0.00% (0/40) | 3/5 | 0.633 |
+| ar / default | 15 | 35.58% (201/565) | 56.18% (50/89) | 3/15 | 0.468 |
+| ar / compact | 15 | 26.55% (150/565) | 51.69% (46/89) | 4/15 | 0.316 |
+| ar / binarized | 15 | 22.48% (127/565) | 50.56% (45/89) | 5/15 | 0.462 |
+
+### Initialization and first-call scope
+
+| Engine | Fresh-extractor initialization seconds | First extract seconds | Sum seconds |
+| --- | ---: | ---: | ---: |
+| en / default | 1.796 | 0.458 | 2.254 |
+| fr / default | 0.085 | 0.491 | 0.576 |
+| ar / default | 0.112 | 0.547 | 0.659 |
+| ar / compact | 0.078 | 0.343 | 0.421 |
+| ar / binarized | 0.078 | 0.480 | 0.557 |
+
+Constructors themselves were approximately 9–12 microseconds and loaded no models.
+Initialization was timed using the new optional `initialize()` method; normal lazy
+extraction still works unchanged. The first English initializer includes the lazy
+Paddle import. Later initializers reuse the process runtime; OS/vendor/filesystem
+caches are warm. These numbers are **not a cold-machine/cold-process language
+comparison**. First extract includes file decode/copy and first prediction. Warm
+calls include decode/copy, existing profile preprocessing, prediction, parsing and
+evidence conversion, and exclude renderer/report-writing time. Only three repeats
+per image were recorded; medians are observations, not latency guarantees.
+
+### Arabic tradeoffs and retained failures
+
+All profiles used the same fifteen images and unchanged Arabic recognition weights.
+No additional model, bidi pass, text correction or default-profile change was made.
+
+| Arabic subset | Default CER / WER | Compact CER / WER | Binarized CER / WER |
+| --- | ---: | ---: | ---: |
+| Development, six pages | 41.20% / 62.16% | 29.61% / 56.76% | 35.62% / 59.46% |
+| Previously used validation, four | 27.41% / 58.33% | 26.67% / 62.50% | 23.70% / 79.17% |
+| Derived standard-text stress, four | 35.00% / 37.50% | 16.88% / 16.67% | 0.00% / 0.00% |
+| New diacritics page, one | 32.43% / 100.00% | 48.65% / 150.00% | 32.43% / 100.00% |
+
+`binarized` had the lowest aggregate CER on this mix, aided by four correlated
+standard-text transforms. It still regressed on challenge-Tahoma (63.16→65.79% CER),
+mixed Arabic/English (58.33→61.11%), and a previous validation page (21.62→24.32%).
+Lower CER did not guarantee lower WER: on previous validation it raised WER from
+58.33% to 79.17%. It is not a universally better recognition profile.
+
+`compact` was approximately 33% faster in median warm calls here, but regressed on
+the numeric page (41.67→47.22% CER), smaller text (12.90→19.35%), and diacritics
+(32.43→48.65%). Default and binarized also failed the diacritics page. Western/Arabic
+digits, times, punctuation, Latin/Arabic mixing and vendor segment order remain
+failure modes. Model scores are not calibrated correctness and must not repair or
+replace independently checked ground truth.
+
+The original difficult challenge remains non-exact under all profiles. Clean
+English/French controls were exact; their nonzero aggregate CER with zero WER comes
+from line splitting/newline/spacing differences in distorted images, not permission
+to normalize the actual evidence. Five variants of the same simple content do not
+establish general English/French accuracy.
+
+**Decision:** preserve default for compatibility and as the baseline. Keep compact
+and binarized explicit opt-ins with these measured tradeoffs, not automatic fallbacks
+or a general deployment recommendation. Obtain independent, appropriately licensed/
+consented real-camera validation and task-specific acceptance thresholds first.
+
+### Reproduction, compatibility and artifacts
+
+Use the commands in [README.md](README.md#reproducible-evaluation). The run used
+`models/ocr/integration-readiness-2026-11-13/manifest.json` and saved the final output
+as `results-final.json` in that ignored directory. The earlier `results.json` is a
+retained initial run; its text results agree, but it lacks the final OpenCV-provider
+metadata. Do not overwrite earlier artifacts or compare timing runs as if they were
+independent accuracy sets. The final manifest SHA-256 is
+`03703999052b050e720752c540cecb9d5f7d48e5e57079b9e53bd8bd45f0a3f6`.
+The final report records model/export and source-code hashes, resolution, provenance,
+expected text, raw evidence, confidence/polygons, timing arrays, coverage and failures.
+Generated images, model files, caches and reports remain ignored and outside Git.
+
+A separate real-model compatibility check passed for the three clean en/fr/ar
+controls: path and BGR-array text equality, unchanged caller pixels, pipeline reuse,
+converter/`OCRLine.to_dict()` equivalence, finite confidence/polygons, strict JSON
+round-trip, and the original CLI's exact `language`, `text`, `lines` key contract.
+It is recorded as `integration-qa.json`, with legacy CLI stderr alongside it, in
+the ignored corpus directory. This does not prove general recognition quality or
+integration with another student's code.
+
+The current **78 OCR unit tests passed**, including the original 45 and 33 new
+adapter/metrics/manifest/warmup/CLI cases. They use mocks and generated images, require
+no weights, and are separate from the real-model results above. `pip check` passed.
+No iOS files or backend/Mira implementation was changed. Integration readiness and
+remaining contracts are documented in [INTEGRATION_READINESS.md](INTEGRATION_READINESS.md).

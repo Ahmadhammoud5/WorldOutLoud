@@ -4,3 +4,13 @@
 DerivedData/
 build/
 *.xcresult/
+
+# Swift domain models: root models/ also matches Models/ on this checkout.
+# Reveal only source directories and Swift files, never model/media binaries.
+!WorldOutLoud/Models/
+WorldOutLoud/Models/**
+!WorldOutLoud/Models/**/
+!WorldOutLoud/Models/**/*.swift
+
+# Personal device signing override (never commit).
+/Configuration/Signing.local.xcconfig

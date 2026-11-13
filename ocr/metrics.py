@@ -44,3 +44,45 @@ def fixture_rows(lines: list[dict], row_count: int) -> list[str]:
         rows[row].append((x, line["text"]))
     return [" ".join(text for _, text in sorted(row, key=lambda value: -value[0]))
             for row in rows]
+
+
+def word_errors(reference: str, hypothesis: str) -> dict:
+    """Whitespace-token WER after NFC; case, accents, punctuation and digits stay.
+
+    This is not an Arabic morphological tokenizer. Empty-reference insertions
+    have undefined WER (None); both empty has WER zero. WER may exceed one.
+    """
+    expected = unicodedata.normalize("NFC", reference).split()
+    actual = unicodedata.normalize("NFC", hypothesis).split()
+    previous = list(range(len(actual) + 1))
+    for row, token in enumerate(expected, 1):
+        current = [row]
+        for column, other in enumerate(actual, 1):
+            current.append(min(current[-1] + 1, previous[column] + 1,
+                               previous[column - 1] + (token != other)))
+        previous = current
+    edits, count = previous[-1], len(expected)
+    return {"edits": edits, "words": count,
+            "wer": edits / count if count else (0.0 if not edits else None)}
+
+
+def recognition_metrics(reference: str, hypothesis: str) -> dict:
+    """Score raw API-order text; normalize only for scoring, never OCR evidence."""
+    return {"character": character_errors(reference, hypothesis),
+            "word": word_errors(reference, hypothesis),
+            "exact_match": unicodedata.normalize("NFC", reference) == unicodedata.normalize("NFC", hypothesis),
+            "verbatim_exact_match": reference == hypothesis}
+
+
+def aggregate_metrics(records: list[dict]) -> dict:
+    """Micro-average independent image edit counts, not concatenated-page edits."""
+    chars = sum(item["character"]["characters"] for item in records)
+    char_edits = sum(item["character"]["edits"] for item in records)
+    words = sum(item["word"]["words"] for item in records)
+    word_edits = sum(item["word"]["edits"] for item in records)
+    return {"images": len(records), "character_edits": char_edits, "reference_characters": chars,
+            "cer": (char_edits / chars if chars else (0.0 if not char_edits else None)) if records else None,
+            "word_edits": word_edits, "reference_words": words,
+            "wer": (word_edits / words if words else (0.0 if not word_edits else None)) if records else None,
+            "exact_matches": sum(item["exact_match"] for item in records),
+            "exact_match_accuracy": sum(item["exact_match"] for item in records) / len(records) if records else None}

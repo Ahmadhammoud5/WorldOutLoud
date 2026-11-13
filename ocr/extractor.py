@@ -212,6 +212,28 @@ class OCRExtractor:
         """Explicit immutable tuning profile; default preserves prior behavior."""
         return self._arabic_profile
 
+    def initialize(self) -> None:
+        """Optionally pre-load local models without an image; safe to call repeatedly.
+
+        Construction remains lazy. This uses the inference lock so concurrent
+        initialize/extract calls cannot load or access the same pipeline twice.
+        """
+        with self._lock:
+            self._initialize_locked()
+
+    def _initialize_locked(self) -> None:
+        if self._pipeline is None:
+            detection = _local_model_dir(self._detection_dir)
+            recognition = _local_model_dir(self._recognition_dir)
+            try:
+                if _model_name(recognition) != RECOGNITION_MODELS[self.language]:
+                    raise OCRModelError("Recognition model does not match the configured OCR language.")
+                self._pipeline = _load_pipeline(detection, recognition)
+            except OCRModelError:
+                raise
+            except Exception:
+                raise OCRModelError("Unable to initialize local OCR models.") from None
+
     def extract_text(self, image: str | Path | np.ndarray) -> list[OCRLine]:
         """Extract lines, confidence scores and pixel polygons; [] means no text.
 
@@ -220,17 +242,7 @@ class OCRExtractor:
         """
         array = _read_image(image)
         with self._lock:
-            if self._pipeline is None:
-                detection = _local_model_dir(self._detection_dir)
-                recognition = _local_model_dir(self._recognition_dir)
-                try:
-                    if _model_name(recognition) != RECOGNITION_MODELS[self.language]:
-                        raise OCRModelError("Recognition model does not match the configured OCR language.")
-                    self._pipeline = _load_pipeline(detection, recognition)
-                except OCRModelError:
-                    raise
-                except Exception:
-                    raise OCRModelError("Unable to initialize local OCR models.") from None
+            self._initialize_locked()
             try:
                 if self.arabic_profile == "binarized":
                     array = _binarize(array)

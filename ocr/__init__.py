@@ -9,7 +9,9 @@ from .extractor import (
     OCRModelError,
 )
 
+from .evidence import build_evidence
+
 __all__ = [
     "OCRError", "OCRExtractor", "OCRInferenceError", "OCRInputError",
-    "OCRLine", "OCRModelError",
+    "OCRLine", "OCRModelError", "build_evidence",
 ]
