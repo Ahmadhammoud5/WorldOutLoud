@@ -1,4 +1,178 @@
-# WorldOutLoud assistant API: integration preparation (Milestone 4)
+# WorldOutLoud assistant API
+
+## Opt-in team integration protocol 1.0 (November 13, 2026)
+
+This section is the shared contract for `integration/full-system`. The following
+Milestone 4 sections retain the legacy single-image contracts and historical results.
+Operational setup and acceptance gates are in [INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md).
+The phone transport has been edited on Windows and requires Xcode/device verification.
+
+The integration is disabled unless `WOL_INTEGRATION_ENABLED=1`. It requires a
+server-only `WOL_API_KEY` of at least 32 characters, PostgreSQL, and configured local
+models. It uses Mira's existing `Pipeline`/`Database.search`, Karim's `OCRExtractor`
+and evidence converter, and Ahmad's existing speech/orchestration/VLM services.
+No models are fetched by this adapter. Optional `WOL_OCR_PYTHON` selects a persistent
+local OCR subprocess in Karim's separately pinned environment; BGR pixels cross
+anonymous pipes, with a 90-second IPC deadline. It creates no second HTTP backend.
+Without that setting OCR runs in the backend environment, whose compatibility must
+be verified before enabling it. `WOL_OCR_ENABLED=0` / `WOL_DETECTOR=none` explicitly
+disable stages for transport/storage checks; these runs are incomplete demos.
+
+### Identity, access and consent
+
+This is a single-operator laptop demo with up to four independent consenting
+sessions, not a multiuser account system. The operator uses `Authorization: Bearer
+<operator-key>` only for session creation. A returned random session capability
+authorizes sending, reading and deleting **that session only**. Anyone holding it
+has these rights; provision it privately to the consenting tester and dashboard.
+The operator key is never sent to the phone. Tokens travel in headers, never URLs,
+launch flags, logs or UserDefaults/localStorage. Only token hashes persist server-side.
+The session ID alone grants no access. There is no global/cross-session search.
+
+In integration mode all media/session endpoints require HTTPS; the legacy media
+routes additionally require the session bearer and `X-WOL-Session: <id>`. Their
+multipart names and JSON success/error shapes remain unchanged. Without integration
+mode their original stateless, loopback development behavior is preserved. `/health`
+remains unauthenticated liveness only. Direct TLS deployment disables forwarded-header
+trust; there is no global ATS exception or certificate-verification bypass. No CORS
+is enabled: host the dashboard under the backend's `/dashboard/` HTTPS origin.
+
+### Session lifecycle and bounded resources
+
+`POST /sessions` is JSON `{ "consent": true, "language": "en" }` (also `fr`, `ar`).
+The language explicitly selects OCR recognition, independently of Whisper's detected
+question language. Creation initializes/reuses that language's local extractor and
+fails with 503 if it cannot initialize. Success is 201:
+
+```json
+{"id":"<server UUID>","token":"<private random capability>","expires_at":"<UTC ISO time>","protocol":"1.0"}
+```
+
+Each session expires 15 minutes after creation, with no refresh/automatic resume.
+Access expires immediately by server clock. A five-second sweeper deletes its
+frames, objects, OCR payloads, questions and selector/live state; blocked native
+work/database outage can delay physical deletion, but cannot authorize expired reads.
+`DELETE /sessions/{id}` revokes and deletes immediately when the worker is available.
+Stop Streaming ends transmission while retaining the session for review until
+explicit deletion/expiry. Graceful shutdown deletes integration sessions; restart
+revokes/removes any recorded integration leftovers. Standalone Mira observations
+are preserved. Run exactly one backend process; multiple workers/instances sharing
+this integration database are unsupported. Docker volumes survive service stops;
+normal database backups/WAL need the operator's own retention policy.
+
+At most 100 selected frames and the latest 100 answers are retained per session.
+Additional frames receive 429; delete/start another session. Full frames are bounded
+to 10 MiB/20 MP. A session's raw preview uses one replaceable slot and becomes
+unavailable after five seconds. No request audio is persisted. Responses use
+`Cache-Control: no-store`. Media/error diagnostics must never be logged.
+
+### Frame sender: HTTPS multipart, one outstanding request
+
+`POST /sessions/{id}/frames`, session bearer required:
+
+| Part | Contract |
+| --- | --- |
+| `image` | Actual JPEG bytes, MIME `image/jpeg`, <=10 MiB and <=20 MP; upright pixel orientation. EXIF is normalized before processing. |
+| `sequence` | Integer 0..9007199254740991, strictly increasing per session; gaps are allowed. |
+| `sampled_at` | Finite Unix seconds from the phone's `CameraFrame.receivedAt`: camera callback receipt, **not verified exposure time**. Strictly increasing, within 10 seconds past / 2 seconds future of server time. Synchronize clocks. |
+
+Whole multipart bodies, including chunked bodies, are bounded to 21 MiB. The
+receiver validates and offloads normalization, OpenCV, detection, OCR and SQL to
+one dedicated serialized worker. Models stay warm; each session has a separate
+selector. A transaction stores Mira's frame/objects/plain OCR text and full OCR
+v1 evidence together. Polygons and object boxes refer to the exact prepared,
+resized/enhanced pixels, with stored width/height; live preview uses source pixels,
+so these boxes must not be overlaid onto it without a transform. Vendor ordering,
+confidence, language and Unicode strings remain unchanged. Empty OCR means no text
+recognized; disabled OCR yields null evidence. Failures never become empty success.
+
+Acknowledgment follows completed processing and successful storage transaction:
+
+```json
+{"stored":true,"id":123,"reason":"new","sequence":7,"sampled_at":"<UTC ISO time>","received_at":"<server UTC receipt>","acknowledgment":"processed"}
+```
+
+A valid rejected frame returns 200 with `stored:false`, selection reason
+`blur`/`interval`/`duplicate`, sequence/times/acknowledgment, and no `id`.
+It can update the raw preview but cannot refresh historical evidence for answers.
+409 means duplicate/out-of-order sequence or sampling time; 422 means invalid time;
+429 means busy/storage/session cap; 503 is a sanitized stage failure. Other media
+errors preserve 400/413/415. No automatic image retry or durable offline queue is
+implemented. The iPhone keeps only its newest capture slot plus one active upload.
+On 429 it drops that sample and checks the newest slot next. Its visible counter
+counts completed send attempts, **not stored frames**. Timeout/network/protocol
+failure stops the sender until explicit restart; a potentially committed retry
+must not be treated as a new frame. Start a new session after capture sequence reset.
+Connect checks `GET /sessions/{id}` and protocol 1.0; disconnect ends transmission.
+
+The worker admits no additional queued operation while native work runs. Caller
+cancellation/10-second retrieval timeout cannot kill a running SQL/model call;
+admission stays closed until it finishes, yielding 429 to other callers. SQL uses
+Mira's 5-second connection/10-second statement/3-second lock bounds. General worker
+awaits time out at 120 seconds; OCR subprocess IPC can terminate its child at 90.
+Graceful cleanup awaits at most 15 seconds, leaving native completion to the executor.
+These are admission/await bounds, not a promise that native inference is interruptible.
+
+### Authorized dashboard and search
+
+Every route below requires that session's bearer. Errors are `{"detail":"..."}`
+or FastAPI's validation `detail` list; no secret/provider exception text is returned.
+
+| Route | Response |
+| --- | --- |
+| `GET /sessions/{id}` | Expiry, language, last sequence, protocol, media limits, detector and OCR configuration; model readiness remains `unknown`. |
+| `GET /sessions/{id}/live` | Actual latest raw JPEG; 404 when absent/stale. `X-WOL-Sequence`, `X-WOL-Sampled-At`, `X-WOL-Received-At`, optional `X-WOL-Frame-Id` headers. Sequence identifies sampling even when no stored ID exists. |
+| `GET /sessions/{id}/frames` | Newest first metadata from Mira's search, plus `sampled_at` and nullable `ocr_evidence` v1. Filter `text`, repeated exact `objects` (AND), finite inclusive `start`/`end` Unix seconds, `limit` 1..100. |
+| `GET /sessions/{id}/frames/{frame_id}/image` | Bounded JPEG fetch in SQL, scoped to the authorized stream. Unknown/cross-session IDs return 404. |
+| `GET /sessions/{id}/questions` | Latest 100: server receipt timestamp, question/answer response, evidence mode and nullable stored frame ID. |
+| `DELETE /sessions/{id}` | 204 after owned evidence and credentials are removed. |
+
+The dashboard polls one live request at a time, one second after the previous
+completes. GETs retry 429 at most twice (125/250 ms) within a shared 15-second
+deadline; mutations never retry. History/status reads run sequentially. A final
+404/429 clears displayed current pixels and waits; authorization or
+other failures stop with an explicit retry. History/status refresh every five
+seconds or on Refresh. Backgrounding leaves the browser session and clears media.
+Fixtures remain available in a separate clearly labeled demo workspace, with no
+fallback from real requests. No browser camera or microphone is accessed.
+The 100-row cap avoids pagination for this bounded demo; no unbounded history or
+semantic/natural-language search is claimed.
+
+### Scoped voice answers and evidence selection
+
+`POST /sessions/{id}/assistant/ask` accepts multipart:
+
+- `audio` required; same Whisper byte/duration constraints as the legacy route.
+- `mode=current` (default), no image: use a Mira-selected stored frame in this
+  session sampled within five seconds, with a recent active preview. Selection
+  repeats after transcription to recheck freshness; rejected raw samples are never
+  answer evidence. Missing fresh selected evidence returns 404, with no fallback.
+  Freshness applies at retrieval; VLM/network latency can age those pixels before
+  the answer arrives. Use returned sampling time; it is not an ongoing live view.
+- `mode=historical`, required `frame_id` from authorized search: use precisely that
+  stored frame. Historical context and its sampling timestamp are sent to the VLM;
+  no current-surroundings conclusion is authorized.
+- Optional `image` with current mode selects a supplied snapshot with unverified
+  capture time; it is labeled `snapshot`, not current stream evidence. It cannot
+  combine with historical/frame-ID selection and is not retained as a new frame.
+
+Success preserves all existing assistant fields and adds `evidence_mode`, nullable
+`frame_id` and nullable `sampled_at`. The response/question history retains the original
+untranslated question. Trusted temporal context is added for VLM answering while
+the shared safety/language prompt remains unchanged. This is prompt context, not
+a guarantee of model compliance. Permission/expiry is checked again before saving
+or returning an answer after inference. The original `FrameRequest` and `VisualFrame`
+constructors remain unchanged: scope is bound in a request-local provider, never
+shared global request state. Direct legacy APIs bypass storage/retrieval as before.
+
+The iPhone's optional **Use the running camera stream for voice answers** setting
+uses audio-only scoped requests. Start Streaming, then **Ask while streaming** in
+that sheet so transmission stays active while recording. Snapshot mode remains
+the default. Native speech still starts with **Speak Answer**; no automatic TTS
+or auto-resume was introduced. Historical questions can be exercised through the
+API; a native historical-frame picker is not implemented.
+
+## Legacy single-image foundation and historical Milestone 4 results
 
 The backend is ready for adapter/client integration with mocked dependencies.
 Mira's retrieval system and Karim's phone app are not connected yet. Production

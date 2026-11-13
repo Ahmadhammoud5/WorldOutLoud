@@ -1,6 +1,8 @@
 """Run from the repository root: python -m uvicorn backend.main:app --reload."""
 
 from contextlib import asynccontextmanager
+import asyncio
+import os
 from pathlib import Path
 from typing import Annotated
 
@@ -32,13 +34,83 @@ async def lifespan(app: FastAPI):
     app.state.assistant = VisualAssistant(client, settings.model)
     app.state.transcriber = SpeechTranscriber()
     app.state.frame_provider = SuppliedImageProvider()
+    app.state.integration = None
+    cleanup_task = None
     try:
+        if os.environ.get("WOL_INTEGRATION_ENABLED") == "1":
+            from backend.integration.service import IntegrationService, IntegrationSettings
+            integration = IntegrationService(IntegrationSettings.from_env())
+            app.state.integration = integration
+            await integration.start()
+
+            async def cleanup():
+                while True:
+                    await asyncio.sleep(5)
+                    try:
+                        await integration.call("sweep")
+                    except HTTPException:
+                        pass  # Busy/failed worker: expiry still enforced on every access.
+            cleanup_task = asyncio.create_task(cleanup())
         yield
     finally:
-        await client.close()
+        if cleanup_task:
+            cleanup_task.cancel()
+            try:
+                await cleanup_task
+            except asyncio.CancelledError:
+                pass
+        try:
+            if app.state.integration:
+                await app.state.integration.close()
+        finally:
+            await client.close()
 
 
 app = FastAPI(title="WorldOutLoud AI Backend", version="0.3.0", lifespan=lifespan)
+from backend.integration.routes import router as session_router
+app.include_router(session_router)
+DASHBOARD_DIRECTORY = Path(__file__).resolve().parents[1] / "web" / "dashboard" / "dist"
+if DASHBOARD_DIRECTORY.is_dir():
+    app.mount("/dashboard", StaticFiles(directory=DASHBOARD_DIRECTORY, html=True), name="dashboard")
+
+
+@app.middleware("http")
+async def integration_security(request: Request, call_next):
+    from fastapi.responses import JSONResponse
+    integration = getattr(request.app.state, "integration", None)
+    scoped = request.url.path == "/sessions" or request.url.path.startswith("/sessions/")
+    legacy = request.url.path in {"/ask", "/transcribe", "/assistant/ask"}
+    if integration and (scoped or legacy):
+        # Trust no forwarded scheme unless Uvicorn was explicitly configured for
+        # a trusted proxy. The documented direct-TLS command disables proxy headers.
+        if request.url.scheme != "https":
+            return JSONResponse({"detail": "HTTPS is required."}, status_code=400)
+        try:
+            length = int(request.headers.get("content-length", "0"))
+        except ValueError:
+            return JSONResponse({"detail": "Invalid Content-Length."}, status_code=400)
+        if length < 0 or length > 21 * 1024 * 1024:
+            return JSONResponse({"detail": "Multipart request exceeds 21 MiB."}, status_code=413)
+        if legacy:
+            token = request.headers.get("authorization", "").removeprefix("Bearer ")
+            try:
+                await integration.call("authorize", request.headers.get("x-wol-session", ""), token)
+            except HTTPException as exc:
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+        if request.method in {"POST", "PUT", "PATCH"}:
+            chunks, total = [], 0
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > 21 * 1024 * 1024:
+                    return JSONResponse({"detail": "Multipart request exceeds 21 MiB."}, status_code=413)
+                chunks.append(chunk)
+            request._body = b"".join(chunks)
+    response = await call_next(request)
+    if scoped or (integration and legacy):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 TEST_UI_DIRECTORY = Path(__file__).resolve().parents[1] / "web" / "local-test"
 app.mount("/test-assets", StaticFiles(directory=TEST_UI_DIRECTORY), name="test-assets")
 

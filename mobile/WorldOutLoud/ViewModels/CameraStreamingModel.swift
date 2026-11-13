@@ -13,7 +13,8 @@ final class CameraStreamingModel: ObservableObject {
     @Published private(set) var cameraAvailable = false
     let usesSyntheticFrames: Bool
     private let source: any CameraFrameSource
-    private let factory: TransportFactory?
+    private var factory: TransportFactory?
+    @Published private(set) var isNetworkTransport = false
     private let uptime: @Sendable () -> TimeInterval
     private let pollInterval: Duration
     private let permission: @MainActor () -> Bool
@@ -21,10 +22,11 @@ final class CameraStreamingModel: ObservableObject {
     private var generation = 0
     private var configurationSubscription: AnyCancellable?
 
-    var isDevelopmentMock: Bool { factory != nil }
+    var isDevelopmentMock: Bool { factory != nil && !isNetworkTransport }
     var canStart: Bool { factory != nil && cameraAvailable && permission() && task == nil && (state == .idle || state == .failed) }
     var canStop: Bool { state == .connecting || state == .streaming }
     var statusText: String {
+        if isNetworkTransport { return "HTTPS camera sender: \(state.rawValue)" }
         guard isDevelopmentMock else { return "Network streaming unavailable" }
         switch state {
         case .idle: return "Mock idle"
@@ -47,7 +49,21 @@ final class CameraStreamingModel: ObservableObject {
 
     func observe(configuration: BackendConfiguration) {
         configurationSubscription?.cancel()
-        configurationSubscription = configuration.$revision.dropFirst().sink { [weak self] _ in self?.stop() }
+        func configure() {
+            guard !isDevelopmentMock else { return }
+            if let credentials = configuration.streamingCredentials {
+                factory = { HTTPSFrameStreamingTransport(credentials: credentials) }
+                isNetworkTransport = true
+            } else { factory = nil; isNetworkTransport = false }
+        }
+        configure()
+        configurationSubscription = configuration.$revision.dropFirst().sink { [weak self] _ in
+            self?.stop()
+            guard let self, !self.isDevelopmentMock else { return }
+            if let credentials = configuration.streamingCredentials {
+                self.factory = { HTTPSFrameStreamingTransport(credentials: credentials) }; self.isNetworkTransport = true
+            } else { self.factory = nil; self.isNetworkTransport = false }
+        }
     }
     func cameraStatusChanged(_ status: CameraStatus) {
         cameraAvailable = status == .running || (usesSyntheticFrames && status == .simulator)
@@ -83,7 +99,7 @@ final class CameraStreamingModel: ObservableObject {
             case .finished(let failed):
                 self.task = nil
                 self.state = failed ? .failed : .idle
-                self.errorMessage = failed ? "The development mock could not stream. Retry to start a new mock session." : nil
+                self.errorMessage = failed ? "Streaming failed. Check session expiry, server connection and clock synchronization, then start explicitly." : nil
             }
         }
         task = Task {

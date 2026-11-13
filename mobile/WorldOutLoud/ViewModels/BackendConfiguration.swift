@@ -6,6 +6,14 @@ final class BackendConfiguration: ObservableObject {
     @Published private(set) var baseURL: URL?
     @Published private(set) var revision = UUID()
     @Published private(set) var health: HealthState = .unconfigured
+    private(set) var streamingCredentials: StreamingCredentials?
+    @Published var useStreamEvidence = false {
+        didSet { if oldValue != useStreamEvidence { revision = UUID() } }
+    }
+    var authorizedTransport: any HTTPTransport {
+        if let streamingCredentials { return SessionHTTPTransport(credentials: streamingCredentials, underlying: transport) }
+        return transport
+    }
     private let store: any BackendURLStore
     let transport: any HTTPTransport
     private var task: Task<Void, Never>?
@@ -27,6 +35,7 @@ final class BackendConfiguration: ObservableObject {
         let url = try Self.validate(text)
         cancelCheck()
         baseURL = url
+        streamingCredentials = nil
         store.savedURL = url.absoluteString
         revision = UUID()
         health = .configured
@@ -34,6 +43,7 @@ final class BackendConfiguration: ObservableObject {
     func clear() {
         cancelCheck()
         baseURL = nil
+        streamingCredentials = nil
         store.savedURL = nil
         revision = UUID()
         health = .unconfigured
@@ -61,4 +71,14 @@ final class BackendConfiguration: ObservableObject {
         task = nil
         if health == .checking { health = .cancelled }
     }
+    func joinSession(id: String, token: String) throws {
+        guard let baseURL, UUID(uuidString: id) != nil,
+              token.count >= 32, token.count <= 128,
+              token.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_".contains($0)) }) else {
+            throw HealthError.invalidURL
+        }
+        streamingCredentials = StreamingCredentials(origin: baseURL, sessionID: id.lowercased(), token: token)
+        revision = UUID()
+    }
+    func leaveSession() { streamingCredentials = nil; revision = UUID() }
 }

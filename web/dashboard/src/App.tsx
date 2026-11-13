@@ -7,9 +7,14 @@ import { Overview } from './pages/Overview';
 import { Frames } from './pages/Frames';
 import { Questions } from './pages/Questions';
 import { Status } from './pages/Status';
+import { RealWorkspace } from './RealWorkspace';
 const pages = [ ['overview', 'Overview', 'Your visual assistant, at a glance.'], ['live', 'Live feed', 'Explore the feed viewer with a local simulation.'], ['frames', 'Frame timeline', 'Browse processed evidence from the sample session.'], ['questions', 'Q&A history', 'Revisit questions, answers and their visual context.'], ['status', 'System status', 'See what is simulated and what still needs integration.'] ];
 function route() { return location.hash.slice(1) || 'overview'; }
 export default function App() {
+  const [real, setReal] = useState(false);
+  return real ? <RealWorkspace leave={() => setReal(false)}/> : <><button onClick={() => setReal(true)} style={{position:'fixed',bottom:8,right:8,zIndex:100}}>Connect authorized backend</button><DemoApp/></>;
+}
+function DemoApp() {
   const [path, setPath] = useState(route); const [menu, setMenu] = useState(false); const [scenario, setScenario] = useState<Scenario>('standard'); const [reset, setReset] = useState(0);
   const heading = useRef<HTMLHeadingElement>(null);
   const services = useMemo(() => createMockServices(scenario), [scenario, reset]);

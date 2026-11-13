@@ -11,6 +11,7 @@ struct VoiceRecordingView: View {
     @State private var availableWidth: CGFloat = 0
     let diagnosticReply: AssistantReply?
     let isDemo: Bool
+    private var streamEvidence: Bool { configuration.streamingCredentials != nil && configuration.useStreamEvidence }
     init(model: VoiceRecordingModel? = nil, isDemo: Bool = false,
          snapshotProvider: (@MainActor () -> CameraFrame?)? = nil, diagnosticReply: AssistantReply? = nil) {
         _model = StateObject(wrappedValue: model ?? VoiceRecordingModel(snapshotProvider: snapshotProvider))
@@ -39,10 +40,10 @@ struct VoiceRecordingView: View {
                         if let reply = assistant.reply {
                             Text("Recognized question").font(.headline).accessibilityAddTraits(.isHeader).id("assistant.result")
                             Text(reply.question).textSelection(.enabled).accessibilityIdentifier("assistant.question")
-                            Text(diagnosticReply == nil ? "AI answer about the submitted snapshot" : "Mock answer — test data").font(.headline).accessibilityAddTraits(.isHeader)
+                            Text(diagnosticReply == nil ? (streamEvidence ? "AI answer about selected stream evidence" : "AI answer about the submitted snapshot") : "Mock answer — test data").font(.headline).accessibilityAddTraits(.isHeader)
                             Text(reply.answer).textSelection(.enabled).accessibilityIdentifier("assistant.answer")
                                 .accessibilityFocused($answerFocused)
-                            Text(diagnosticReply == nil ? "This describes the submitted snapshot, not a continuously updated view." : "This fictional answer is not evidence about your surroundings.")
+                            Text(diagnosticReply == nil ? (streamEvidence ? "This describes one selected recent frame. It does not establish current surroundings or navigation safety." : "This describes the submitted snapshot, not a continuously updated view.") : "This fictional answer is not evidence about your surroundings.")
                             speechControls
                             Button("Dismiss Answer") { assistant.dismissAnswer() }.accessibilityIdentifier("assistant.dismiss")
                             Button("Ask Another Question") { assistant.reset(); model.cancel() }.accessibilityIdentifier("assistant.again")
@@ -51,9 +52,12 @@ struct VoiceRecordingView: View {
                         Text(model.state.title).font(.headline).accessibilityIdentifier("voice.status")
                         if isDemo { Text("Simulator mock controls. No microphone or audio file is used.") }
                         if model.isCameraQuestion {
-                            Text(model.snapshot == nil
-                                 ? "Record pairs one current camera snapshot with your voice question. Upload only with Send to AI."
-                                 : "One snapshot is held in memory with this voice question. It is not a continuously updated view.")
+                            if streamEvidence { Text("Send to AI sends this recording and uses recent Mira-selected evidence from your running session. Keep Streaming active. Missing fresh evidence produces an error.") }
+                            Text(streamEvidence
+                                 ? "A local snapshot is held only to validate this recording draft. The voice request uses the server's selected frame; it does not upload this snapshot."
+                                 : model.snapshot == nil
+                                   ? "Record pairs one current camera snapshot with your voice question. Upload only with Send to AI."
+                                   : "One snapshot is held in memory with this voice question. It is not a continuously updated view.")
                                 .accessibilityIdentifier("voice.snapshot")
                         }
                         if model.state == .permissionNeeded {

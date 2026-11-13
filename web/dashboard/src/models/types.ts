@@ -11,6 +11,7 @@ export interface Frame {
 export interface Question {
   id: string; question: string; answer: string; timestamp: string;
   language: Language | null; speechModel?: string; visionModel?: string; frameId?: string;
+  evidenceMode?: string;
   origin: 'demo' | 'backend';
 }
 export interface SystemModule {

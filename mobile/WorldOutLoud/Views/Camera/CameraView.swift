@@ -100,7 +100,7 @@ private struct CameraScreen: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
-                Text("Snapshots and audio stay local until you press Send to AI. No automatic uploads.")
+                Text("Send to AI uploads your question. Start Streaming separately sends sampled camera frames to your consented session. Nothing uploads automatically.")
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
@@ -108,7 +108,7 @@ private struct CameraScreen: View {
                 Button("Streaming") { activeSheet = .streaming }
                     .buttonStyle(AccessibleActionStyle())
                     .accessibilityIdentifier("camera.streaming")
-                    .accessibilityHint("Shows streaming availability or an explicitly enabled development diagnostic.")
+                    .accessibilityHint("Opens explicit Start and Stop controls for your consented session, or a labeled development diagnostic.")
             }
             .padding()
             .background(Color(uiColor: .systemBackground))

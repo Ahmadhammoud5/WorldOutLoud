@@ -6,7 +6,7 @@ struct ConfiguredAskService: AskServing {
     let configuration: BackendConfiguration
     func ask(frame: CameraFrame, question: String) async throws -> AskReply {
         let token = configuration.revision
-        let client = AskAPIClient(baseURL: configuration.baseURL, transport: configuration.transport)
+        let client = AskAPIClient(baseURL: configuration.baseURL, transport: configuration.authorizedTransport)
         let task = Task { try await client.ask(frame: frame, question: question) }
         let subscription = configuration.$revision.dropFirst().sink { _ in task.cancel() }
         defer { subscription.cancel() }

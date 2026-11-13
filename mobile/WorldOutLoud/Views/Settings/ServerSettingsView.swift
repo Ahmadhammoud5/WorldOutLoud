@@ -11,6 +11,10 @@ private struct ServerSettingsContent: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
     @FocusState private var editing: Bool
+    @State private var sessionID = ""
+    @State private var sessionToken = ""
+    @State private var sessionMessage = ""
+    @State private var consent = false
     init(configuration: BackendConfiguration) {
         self.configuration = configuration
         _model = StateObject(wrappedValue: ServerSettingsViewModel(configuration: configuration))
@@ -44,6 +48,21 @@ private struct ServerSettingsContent: View {
                         .frame(minHeight: 44).accessibilityIdentifier("server.cancel")
                 }
                 Text(configuration.health.message).accessibilityIdentifier("server.result")
+                Text("Consented demo session").font(.headline)
+                Toggle("Use the running camera stream for voice answers (requires fresh frames)", isOn: $configuration.useStreamEvidence)
+                TextField("Session ID from operator", text: $sessionID).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityLabel("Session ID")
+                SecureField("Session token", text: $sessionToken).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityLabel("Session token")
+                Toggle("I consent to transmitting selected camera frames and questions for this 15 minute demo", isOn: $consent)
+                Button("Join Demo Session") {
+                    do {
+                        try configuration.joinSession(id: sessionID, token: sessionToken)
+                        sessionToken = ""; sessionMessage = "Session configured in memory. Press Start Streaming to send frames."
+                    } catch { sessionMessage = "Save the HTTPS server and enter a valid session ID and token." }
+                }.disabled(!consent)
+                Button("Leave Demo Session") { configuration.leaveSession(); sessionToken = ""; consent = false; sessionMessage = "Transmission access cleared. Ask the operator to delete retained evidence." }
+                Text(sessionMessage)
                 if let error = model.error { Text(error).accessibilityIdentifier("server.error") }
                 Button("Clear Configuration") { model.clear() }
                     .frame(minHeight: 44).accessibilityIdentifier("server.clear")

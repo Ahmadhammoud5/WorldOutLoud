@@ -2,6 +2,53 @@
 import XCTest
 @testable import WorldOutLoud
 
+private actor HTTPSStreamFixture: HTTPTransport {
+    private(set) var requests: [URLRequest] = []
+    func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        requests.append(request)
+        let json = request.httpMethod == "POST"
+            ? #"{"sequence":7,"acknowledgment":"processed","stored":false}"#
+            : #"{"protocol":"1.0"}"#
+        return (Data(json.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+@MainActor
+final class HTTPSStreamingContractTests: XCTestCase {
+    func testNegotiationMultipartAndMatchingProcessingReceipt() async throws {
+        let origin = URL(string: "https://backend.example")!
+        let sid = UUID().uuidString.lowercased(), token = String(repeating: "t", count: 43)
+        let fixture = HTTPSStreamFixture()
+        let sender = HTTPSFrameStreamingTransport(credentials: StreamingCredentials(origin: origin, sessionID: sid, token: token), transport: fixture)
+        try await sender.connect()
+        let frame = CameraFrame(jpegData: Data([0xff,0xd8,0xff,0xd9]), receivedAt: Date(timeIntervalSince1970: 1000), presentationTimeSeconds: 1, width: 16, height: 16)
+        try await sender.send(StreamingFrame(sequence: 7, capturedUptime: 1, image: frame))
+        await sender.disconnect()
+        let requests = await fixture.requests
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests[1].url?.path, "/sessions/\(sid)/frames")
+        XCTAssertEqual(requests[1].value(forHTTPHeaderField: "Authorization"), "Bearer \(token)")
+        let body = String(decoding: try XCTUnwrap(requests[1].httpBody), as: UTF8.self)
+        XCTAssertTrue(body.contains("name=\"sampled_at\"\r\n\r\n1000.0"))
+        XCTAssertTrue(body.contains("name=\"sequence\"\r\n\r\n7"))
+        XCTAssertFalse(body.contains(token))
+    }
+    func testMemoryOnlyCredentialsClearOnOriginChange() throws {
+        let configuration = BackendConfiguration(store: MemoryBackendURLStore())
+        try configuration.save("https://backend.example")
+        try configuration.joinSession(id: UUID().uuidString, token: String(repeating:"t",count:43))
+        XCTAssertNotNil(configuration.streamingCredentials)
+        try configuration.save("https://other.example")
+        XCTAssertNil(configuration.streamingCredentials)
+    }
+    func testAudioOnlyStreamBodyKeepsOriginalSnapshotEncodingAvailable() {
+        let audio = Data("audio-fixture".utf8), jpeg = Data("jpeg-fixture".utf8)
+        let current = String(decoding: AssistantAPIClient.multipart(audio: audio, jpeg: jpeg, boundary:"test", includeImage:false), as:UTF8.self)
+        XCTAssertTrue(current.contains("audio-fixture")); XCTAssertFalse(current.contains("jpeg-fixture"))
+        XCTAssertTrue(String(decoding:AssistantAPIClient.multipart(audio:audio,jpeg:jpeg,boundary:"test"),as:UTF8.self).contains("jpeg-fixture"))
+    }
+}
+
 @MainActor
 private final class StreamPermission { var authorized = false }
 

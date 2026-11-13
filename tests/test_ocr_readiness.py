@@ -185,7 +185,7 @@ class ManifestEvaluationTests(unittest.TestCase):
         record.update(updates); return record
 
     def write(self, samples):
-        self.path.write_text(json.dumps({"schema_version":"1.0", "samples":samples}, ensure_ascii=False))
+        self.path.write_text(json.dumps({"schema_version":"1.0", "samples":samples}, ensure_ascii=False), encoding="utf-8")
 
     def factory(self, **options):
         engine = FakeExtractor(**options); self.instances.append(engine); return engine

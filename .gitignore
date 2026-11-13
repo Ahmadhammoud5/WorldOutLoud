@@ -45,6 +45,10 @@ tests/video/
 *.ckpt
 *.tmp
 *.log
+*.key
+*.pem
+*.pfx
+*.p12
 .pytest_cache/
 .ruff_cache/
 

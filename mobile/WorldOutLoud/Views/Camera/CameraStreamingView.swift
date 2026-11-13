@@ -4,6 +4,7 @@ struct CameraStreamingView: View {
     @ObservedObject var model: CameraStreamingModel
     @ObservedObject var camera: CameraManager
     @Environment(\.dismiss) private var dismiss
+    @State private var asking = false
     private var preview: some View {
         ZStack {
             // CameraScreen hands off this same session; no capture owner,
@@ -45,21 +46,27 @@ struct CameraStreamingView: View {
                             Text("Development mock — no network streaming")
                                 .font(.headline).accessibilityIdentifier("streaming.disclaimer")
                             if !model.cameraAvailable { Text("Start an authorized local camera before starting this diagnostic.") }
+                        } else if model.isNetworkTransport {
+                            Text("Frames are sent over HTTPS to your consented session. Selected frames and questions expire after 15 minutes. Stop ends transmission; the operator can delete the session immediately.")
                         } else {
-                            Text("The repository has no verified streaming or frame-ingestion API. Start Streaming is disabled. Server Reachable checks HTTP liveness only.")
+                            Text("There is no verified session configured on this phone. Join a consented demo session in Server Settings. Server Reachable checks HTTP liveness only.")
                                 .accessibilityIdentifier("streaming.unavailable")
                         }
                         Button("Start Streaming") { model.start() }
                             .disabled(!model.canStart).accessibilityIdentifier("streaming.start")
-                            .accessibilityHint(model.isDevelopmentMock ? "Starts only the labeled development mock. No upload occurs." : "Requires an agreed and implemented backend streaming contract.")
+                            .accessibilityHint(model.isNetworkTransport ? "Sends camera frames to your consented HTTPS session." : model.isDevelopmentMock ? "Starts only the labeled development mock. No upload occurs." : "Join a consented session in Server Settings first.")
                         Button("Stop Streaming") { model.stop() }
                             .disabled(!model.canStop).accessibilityIdentifier("streaming.stop")
-                        if model.isDevelopmentMock {
-                            Text("Frames delivered to mock: \(model.delivered). Samples skipped: \(model.dropped).")
+                        if model.isNetworkTransport {
+                            Button("Ask while streaming") { asking = true }
+                                .disabled(model.state != .streaming)
+                        }
+                        if model.isDevelopmentMock || model.isNetworkTransport {
+                            Text(model.isDevelopmentMock ? "Frames delivered to mock: \(model.delivered). Samples skipped: \(model.dropped)." : "Send attempts completed: \(model.delivered). Local samples skipped: \(model.dropped). Check the dashboard for stored frames.")
                                 .monospacedDigit().accessibilityIdentifier("streaming.counts")
                         }
                         if model.state == .connecting || model.state == .stopping {
-                            ProgressView(model.state == .stopping ? "Stopping mock…" : "Connecting mock…")
+                            ProgressView(model.isDevelopmentMock ? (model.state == .stopping ? "Stopping mock…" : "Connecting mock…") : (model.state == .stopping ? "Stopping…" : "Connecting…"))
                                 .progressViewStyle(HealthProgressStyle())
                         }
                         if let error = model.errorMessage {
@@ -76,8 +83,8 @@ struct CameraStreamingView: View {
                                      ? "Generated Simulator samples pass through the local camera JPEG pipeline. No physical camera is used."
                                      : "Local camera samples go only to an in-memory mock. No frames reach a server.")
                             }
-                            Text("Local preview shows this iPhone’s camera. Local sampling keeps the newest JPEG in memory. The development mock does not establish a network connection, server receipt, storage or live video delivery.")
-                            Text("Start is always explicit. Leaving this diagnostic or the camera, inactivity, camera loss or server changes stops the mock. No automatic restart, frame persistence or frame-content logs.")
+                            Text(model.isNetworkTransport ? "Local preview shows this phone. Only the latest sampled JPEG is sent, with one upload in flight. Sampling time is client receipt time, not exposure time. Acknowledgments report processing; selection can reject a frame." : "Local preview shows this iPhone’s camera. The development mock does not establish a network connection.")
+                            Text(model.isNetworkTransport ? "Start is explicit. Stop, leaving Streaming or Camera, inactivity, camera loss and server changes end transmission. No automatic reconnect. The server retains consented evidence until deletion or expiry." : "Start is always explicit. Leaving this diagnostic or the camera, inactivity, camera loss or server changes stops the mock. No automatic restart, frame persistence or frame-content logs.")
                         }
                         .accessibilityIdentifier("streaming.details")
                     }
@@ -99,5 +106,8 @@ struct CameraStreamingView: View {
             }.padding(.horizontal, 24).background(Color(uiColor: .systemBackground))
         }
         .onDisappear { model.stop() }
+        .sheet(isPresented: $asking) {
+            NavigationStack { VoiceRecordingView(snapshotProvider: { camera.latestFrame }) }
+        }
     }
 }

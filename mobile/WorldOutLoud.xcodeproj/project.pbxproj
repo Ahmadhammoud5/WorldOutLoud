@@ -732,8 +732,8 @@
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = WorldOutLoud;
-				INFOPLIST_KEY_NSCameraUsageDescription = "WorldOutLoud uses your camera for a local preview and pairs a snapshot with your voice question. The snapshot is uploaded only when you press Send to AI.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "WorldOutLoud connects to the backend server you configure only when you test the connection or press Send to AI. It does not discover or scan devices.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "WorldOutLoud shows a local camera preview. Send to AI uploads a snapshot; Start Streaming sends sampled frames to your consented session until you stop.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "WorldOutLoud connects to your configured backend when you test, send a question or explicitly start a consented camera stream. It does not discover or scan devices.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "WorldOutLoud records your voice only when you press Record. Camera-question audio is uploaded only when you press Send to AI; home voice recordings stay local.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -760,8 +760,8 @@
 
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = WorldOutLoud;
-				INFOPLIST_KEY_NSCameraUsageDescription = "WorldOutLoud uses your camera for a local preview and pairs a snapshot with your voice question. The snapshot is uploaded only when you press Send to AI.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "WorldOutLoud connects to the backend server you configure only when you test the connection or press Send to AI. It does not discover or scan devices.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "WorldOutLoud shows a local camera preview. Send to AI uploads a snapshot; Start Streaming sends sampled frames to your consented session until you stop.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "WorldOutLoud connects to your configured backend when you test, send a question or explicitly start a consented camera stream. It does not discover or scan devices.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "WorldOutLoud records your voice only when you press Record. Camera-question audio is uploaded only when you press Send to AI; home voice recordings stay local.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
