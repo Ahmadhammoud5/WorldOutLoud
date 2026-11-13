@@ -131,6 +131,8 @@ real FastAPI/TestClient assistant endpoint, using a consented existing audio fil
 (185,616 bytes) and a generated red-square JPEG (2,971 bytes, 320 × 240). Neither
 the recording, transcript nor generated answer is published. No accuracy judgment
 is inferred. The Qwen model was already present; Ollama was started locally.
+The test-started Ollama server was stopped after verification; launch it again
+with the guide when preparing the next demo.
 
 | Measurement | Observed |
 | --- | --- |
@@ -220,5 +222,10 @@ consented session pairing. It also contains exact `xcodebuild` simulator/unsigne
 device commands and physical iPhone test steps for Karim. No private hostname,
 network address, certificate or bearer secret is embedded in those instructions.
 
-Merge source commits are recorded above. Publication commit/PR details will be
-recorded after the final verification and branch push.
+Integration implementation commit:
+[`fc94d43`](https://github.com/Ahmadhammoud5/WorldOutLoud/commit/fc94d4390751e9ab537d98cdb3e17e9ce22e265e).
+Published as [draft PR #2 into develop](https://github.com/Ahmadhammoud5/WorldOutLoud/pull/2).
+It remains open and unmerged because the model/device/accessibility gates above
+are unresolved. The branch also contains a documentation follow-up recording
+these publication details. No GitHub Actions workflow is configured in this tree;
+the results above are local execution, not hosted CI or a passed Xcode build.
