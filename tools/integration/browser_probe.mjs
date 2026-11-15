@@ -7,7 +7,10 @@ import { join, resolve, relative, isAbsolute, basename } from 'node:path';
 const origin = process.env.WOL_BROWSER_ORIGIN || 'https://localhost:8443';
 const profile = await mkdtemp(join(tmpdir(), 'wol-browser-'));
 const chrome = spawn(process.env.WOL_BROWSER || 'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+  ['--headless=new',
+   // Optional: the real GPU (as in the user's Chrome) instead of software rendering.
+   ...(process.env.WOL_BROWSER_GPU==='1'?['--use-angle=d3d11','--enable-gpu','--ignore-gpu-blocklist']:['--disable-gpu']),
+   '--no-first-run', '--no-default-browser-check',
    ...(process.env.WOL_BROWSER_FAKE_MEDIA==='1'?['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']:[]),
    // Real camera/microphone with permission auto-granted (supervised hardware checks only).
    ...(process.env.WOL_BROWSER_REAL_MEDIA==='1'?['--use-fake-ui-for-media-stream']:[]),

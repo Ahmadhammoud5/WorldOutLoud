@@ -60,7 +60,10 @@ class ProcessOCRExtractor:
             if name.startswith("POSTGRES_") or name in {"WOL_API_KEY", "WOL_LOCAL_ORIGIN", "WOL_SESSION_TOKEN"}:
                 env.pop(name)
         root = Path(__file__).resolve().parents[2]
-        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        # Below-normal priority: background OCR still uses idle CPU, but speech recognition, Qwen's
+        # CPU work and live obstacle/face analysis come first (measured: the OCR process used ~30%
+        # of all CPU threads in a changing scene while total CPU sat at ~96% during questions).
+        flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if os.name == "nt" else 0
         self.process = subprocess.Popen([self.python, "-u", "-m", "backend.integration.ocr_process", self.language],
              cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
              creationflags=flags)

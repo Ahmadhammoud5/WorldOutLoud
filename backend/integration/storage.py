@@ -16,6 +16,29 @@ class SessionDatabase(Database):
             self.close()
             raise
 
+    JPEG_QUALITY = 85  # Mira's add() uses OpenCV's default 95; 85 measured ~45% smaller, OCR reads pixels
+
+    def add(self, image, captured_at, stream, meta, detections=(), detector="none", ocr_text="", caption="",
+            source_offset=None):
+        """Mira's insert, with the integration's JPEG quality; records the bytes written."""
+        import cv2
+        ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, self.JPEG_QUALITY])
+        if not ok:
+            raise ValueError("JPEG encoding failed")
+        self.last_bytes = len(encoded)
+        with self.connection.transaction():
+            frame_id = self.connection.execute(
+                "INSERT INTO frames (stream, captured_at, source_offset, image, width, height, blur_score, brightness,"
+                " enhanced, detector, caption, ocr_text) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                (stream, captured_at, source_offset, encoded.tobytes(), image.shape[1], image.shape[0],
+                 meta["blur_score"], meta["brightness"], bool(meta["enhanced"]), detector, caption, ocr_text)
+            ).fetchone()["id"]
+            for detection in detections:
+                self.connection.execute(
+                    "INSERT INTO objects (frame_id, label, confidence, x1, y1, x2, y2) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                    (frame_id, detection.label.casefold(), detection.confidence, *detection.box))
+        return frame_id
+
     def encoded(self, stream, frame_id):
         # Bound BYTEA in PostgreSQL before materializing it in Python.
         row = self.connection.execute(
@@ -45,12 +68,23 @@ class SessionDatabase(Database):
                                 (frame_id, json.dumps(evidence, ensure_ascii=False, allow_nan=False)))
 
     def prune_memory(self,sid,limit=100):
-        """Bound total frames, preserving evidence cited by the bounded Q&A history."""
+        """Bound ordinary frames, preserving evidence cited by the bounded Q&A history and the
+        bounded sign events (EVENT_LIMIT per session), so signs stay retrievable for the session
+        even when many ordinary frames arrive. Everything is still deleted with the session."""
         protected=self.connection.execute(
-            'SELECT count(DISTINCT frame_id) AS n FROM wol_questions WHERE session_id=%s AND frame_id IS NOT NULL',
-            (sid,)).fetchone()['n']
+            'SELECT count(*) AS n FROM (SELECT frame_id FROM wol_questions WHERE session_id=%s AND frame_id IS NOT NULL '
+            'UNION SELECT frame_id FROM wol_events WHERE session_id=%s) kept',
+            (sid,sid)).fetchone()['n']
         return {row['id'] for row in self.connection.execute(
             'DELETE FROM frames WHERE id IN (SELECT id FROM frames WHERE stream=%s AND id NOT IN '
             '(SELECT frame_id FROM wol_questions WHERE session_id=%s AND frame_id IS NOT NULL) '
+            'AND id NOT IN (SELECT frame_id FROM wol_events WHERE session_id=%s) '
             'ORDER BY captured_at DESC,id DESC OFFSET %s) RETURNING id',
-            (sid,sid,max(0,limit-protected))).fetchall()}
+            (sid,sid,sid,max(0,limit-protected))).fetchall()}
+
+    def trim_events(self,sid,limit):
+        """Keep the newest ``limit`` events; released frames become ordinary (prunable) memory."""
+        self.connection.execute(
+            'DELETE FROM wol_events WHERE session_id=%s AND id NOT IN '
+            '(SELECT id FROM wol_events WHERE session_id=%s ORDER BY last_seen DESC,id DESC LIMIT %s)',
+            (sid,sid,limit))

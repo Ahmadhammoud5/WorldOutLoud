@@ -55,3 +55,24 @@ class LocalSpeechTests(unittest.TestCase):
         worker.synthesizer=MagicMock();worker.synthesizer.synthesize.return_value=(b'private synthesized audio','French fixture')
         with self.assertRaises(HTTPException) as caught:worker.speech('session','token',1)
         self.assertEqual(caught.exception.status_code,401)
+
+
+class SpeechOffWorkerTests(unittest.TestCase):
+    def test_answer_synthesis_is_split_from_the_worker_and_rechecks_access(self):
+        worker=SessionWorker.__new__(SessionWorker);worker.authorize=MagicMock();worker.db=MagicMock();worker.alert_audio={};worker.alerts={}
+        worker.db.connection.execute.return_value.fetchone.return_value={'response':{'answer':'Bonjour','language':'fr'}}
+        plan=worker.speech_plan('s','t',7)
+        self.assertEqual((plan['text'],plan['language'],plan['audio'],plan['cache']),('Bonjour','fr',None,False))
+        worker.synthesizer=MagicMock();worker.synthesizer.synthesize.return_value=(b'wav','fr voice')
+        plan['audio']=worker.synthesize_locked(plan['text'],plan['language'])
+        self.assertEqual(worker.speech_deliver('s','t',plan),(b'wav','fr voice'))
+        self.assertEqual(worker.authorize.call_count,2)
+        self.assertEqual(worker.alert_audio,{})  # answers are never cached
+
+    def test_fixed_phrase_audio_is_cached_and_reused(self):
+        worker=SessionWorker.__new__(SessionWorker);worker.authorize=MagicMock(return_value={'language':'en'});worker.alert_audio={};worker.alerts={}
+        plan=worker.speech_plan('s','t',None,None,'test')
+        plan['audio']=(b'wav','voice');worker.speech_deliver('s','t',plan)
+        self.assertEqual(worker.speech_plan('s','t',None,None,'test')['audio'],(b'wav','voice'))
+        worker.authorize.side_effect=HTTPException(401,'Expired')
+        with self.assertRaises(HTTPException):worker.speech_deliver('s','t',plan)

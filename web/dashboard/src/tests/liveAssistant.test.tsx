@@ -11,11 +11,12 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 const track = () => ({ stop: vi.fn(), onended: null as (() => void) | null, muted: false });
 let utterances: { onend: (() => void) | null; text?: string }[] = [];
 const awarenessQueue: unknown[] = [];
+const frameExtras: Record<string, unknown>[] = [];
 const speak = vi.fn((utterance: { onend: (() => void) | null }) => { utterances.push(utterance); });
 
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-14T10:00:00Z'));
-  utterances = []; speak.mockClear(); FakeAudioContext.instances = []; awarenessQueue.length = 0;
+  utterances = []; speak.mockClear(); FakeAudioContext.instances = []; awarenessQueue.length = 0; frameExtras.length = 0;
   vi.stubGlobal('isSecureContext', true); vi.stubGlobal('location', new URL('https://localhost:8443/dashboard/'));
   vi.stubGlobal('AudioContext', FakeAudioContext);
   vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} voice = null; lang = ''; onend = null; onerror = null; });
@@ -46,7 +47,7 @@ function fixture() {
       return json({ sequence: Number(body.get('sequence')), acknowledgment: 'processed', stored: false, reason: 'duplicate',
         sampled_at: new Date(Number(body.get('sampled_at')) * 1000).toISOString(), current_ready: true,
         quality: { usable: true, issue: null, sharpness: 47.4, baseline: 46, brightness: 140, sharpness_floor: 10 },
-        awareness: awarenessQueue.shift() ?? { status: 'active', reason: null, obstacles: [], alerts: [] } });
+        awareness: awarenessQueue.shift() ?? { status: 'active', reason: null, obstacles: [], alerts: [] }, ...(frameExtras.shift() ?? {}) });
     }
     if (String(path).endsWith('/assistant/ask')) { const answer = deferred<Response>(); pendingAnswers.push(answer); return answer.promise; }
     return json({ protocol: '1.0', last_sequence: 0, expires_at: new Date(Date.now() + 900000).toISOString(), detector: 'yolo26n', ocr_enabled: true });
@@ -293,4 +294,40 @@ it('falls back to another camera when the default cannot start (laptop camera di
   await settle(); await settle(); await settle();
   expect(screen.getByText(/The first camera could not start; using USB webcam instead/)).toBeInTheDocument();
   expect(screen.getByText('Live')).toBeInTheDocument();
+});
+
+it('speaks both warnings of one frame in order (the second simultaneous alert is never lost)', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle(); await feed(noise(0.8));
+  const both = alertAck(8, 'Careful, a chair is in the center of the camera view.');
+  both.alerts.push({ id: 9, label: 'person', direction: 'center', facing: 'unknown', closer: false,
+    text: 'Careful, a person is on the left of the camera view.', language: 'en' });
+  awarenessQueue.push(both);
+  await next();
+  expect(spoken()).toEqual(['Careful, a chair is in the center of the camera view.']);
+  expect(warning()).toContain('a person is on the left');
+  await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(0); });
+  expect(spoken()).toEqual(['Careful, a chair is in the center of the camera view.', 'Careful, a person is on the left of the camera view.']);
+  void f;
+});
+
+it('shows only the server-redacted preview and reports the face-privacy state', async () => {
+  const f = fixture();
+  const redacted = { privacy: { status: 'redacted', regions: 1, faces: 1, pose_heads: 0, small_person_bands: 0, milliseconds: 21, redacted_frames: 1, refused_frames: 0 },
+                     preview: 'AAAAredactedJPEG' };
+  frameExtras.push(...Array(20).fill(redacted));
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle(); await next();
+  const video = document.querySelector('video')!;
+  expect(video.getAttribute('aria-hidden')).toBe('true');
+  expect(video.className).toContain('wl-raw-video');
+  const preview = document.querySelector('img.wl-preview') as HTMLImageElement;
+  expect(preview.src).toBe('data:image/jpeg;base64,AAAAredactedJPEG');
+  expect(screen.getByText('Faces covered')).toBeInTheDocument();
+  frameExtras.length = 0;
+  frameExtras.push(...Array(20).fill({ privacy: { status: 'failed', stored: false, redacted_frames: 1, refused_frames: 1 }, preview: null }));
+  await next(); await next();
+  expect(screen.getByText('Check failed: image not kept')).toBeInTheDocument();
+  expect(document.querySelector('img.wl-preview')).toBeNull();           // no stale image after a failure
 });

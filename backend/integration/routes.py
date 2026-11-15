@@ -56,7 +56,33 @@ class SessionLanguage(BaseModel):
 
 @router.post('/{sid}/language')
 async def set_language(request:Request,sid:str,body:SessionLanguage,token=Depends(authorized)):
-    return await service(request).control('set_language',sid,token,body.language)
+    changed = await service(request).control('set_language',sid,token,body.language)
+    warm_question_models(request, body.language)  # e.g. load Arabic Whisper before the first Arabic question
+    return changed
+
+
+@router.get('/{sid}/runtime')
+async def runtime(request:Request,sid:str,token=Depends(authorized)):
+    """Where the models run now (Diagnostics): Qwen GPU share, Whisper device, recent actions."""
+    budget = getattr(request.app.state, "gpu_budget", None)
+    if budget is None:
+        return {"qwen_loaded": None, "qwen_gpu_fraction": None, "whisper": {}, "notes": []}
+    # A read-only check (~5 ms): reloads happen only at Start Live and before questions.
+    placement = await budget.assistant.placement() if hasattr(budget.assistant, "placement") else {}
+    return {**budget.report(), "qwen_loaded": placement.get("loaded"), "qwen_gpu_fraction": placement.get("gpu_fraction")}
+
+
+@router.post('/{sid}/prepare', status_code=204)
+async def prepare(request:Request,sid:str,token=Depends(authorized)):
+    """Speech started: wake the speech model/GPU (idle laptop GPUs clock down: first transcription
+    0.31-0.36 s after 15 s idle vs 0.08 s, measured). Nothing is recorded or stored."""
+    from fastapi.concurrency import run_in_threadpool
+    import asyncio
+    transcriber = getattr(request.app.state, "transcriber", None)
+    if transcriber is not None and hasattr(transcriber, "nudge"):
+        task = asyncio.get_running_loop().create_task(run_in_threadpool(transcriber.nudge))
+        _WARMING.add(task); task.add_done_callback(_WARMING.discard)
+    return Response(status_code=204)
 
 
 @router.post('/{sid}/speech')
@@ -64,7 +90,15 @@ async def speech(request:Request,sid:str,body:SpeechRequest,token=Depends(author
     chosen=[value for value in (body.question_id,body.alert_id,body.phrase) if value is not None]
     if len(chosen)!=1 or (body.phrase is None and chosen[0]<1):
         raise HTTPException(422,'Exactly one of a stored question ID, a recent alert ID or a fixed phrase is required.')
-    data,voice=await service(request).control('speech',sid,token,body.question_id,body.alert_id,body.phrase)
+    integration=service(request)
+    # The worker only authorizes and looks up the stored/server text; Piper synthesis runs on its
+    # own thread so camera frames (and warnings) are not paused while an answer is synthesized.
+    plan=await integration.control('speech_plan',sid,token,body.question_id,body.alert_id,body.phrase)
+    if plan['audio'] is None:
+        from fastapi.concurrency import run_in_threadpool
+        worker=integration.worker
+        plan['audio']=await run_in_threadpool(worker.synthesize_locked,plan['text'],plan['language'])
+    data,voice=await integration.control('speech_deliver',sid,token,plan)
     return Response(data,media_type='audio/wav',headers={'X-WOL-Speech-Voice':voice})
 
 
@@ -73,7 +107,35 @@ async def create(request: Request, body: Consent, token=Depends(bearer)):
     integration = service(request)
     if not secrets.compare_digest(token.encode(), integration.settings.key.encode()):
         raise HTTPException(401, "Operator authorization is required.")
-    return await integration.call("create", body.language)
+    created = await integration.call("create", body.language)
+    warm_question_models(request, body.language)
+    return created
+
+
+_WARMING = set()
+
+
+def warm_question_models(request, language=None):
+    """Start Live: load Whisper (on its own lock, off the frame worker) and Qwen in the background
+    so the first spoken question does not pay model loading. Never delays the response."""
+    import asyncio
+    from fastapi.concurrency import run_in_threadpool
+    transcriber = getattr(request.app.state, "transcriber", None)
+    assistant = getattr(request.app.state, "assistant", None)
+
+    budget = getattr(request.app.state, "gpu_budget", None)
+
+    async def warm():
+        # Qwen FIRST and fully on the GPU, then Whisper with whatever video memory remains.
+        if budget is not None:
+            await budget.ensure("start")
+        elif assistant is not None and hasattr(assistant, "warm"):
+            await assistant.warm()
+        if transcriber is not None and hasattr(transcriber, "warm"):
+            await run_in_threadpool(transcriber.warm, language)
+    task = asyncio.get_running_loop().create_task(warm())
+    _WARMING.add(task)
+    task.add_done_callback(_WARMING.discard)
 
 
 @router.get("/{sid}")
@@ -85,7 +147,7 @@ async def status(request: Request, sid: str, token=Depends(authorized)):
             "language": row["language"], "detector": integration.settings.detector,
             "ocr_enabled": integration.settings.ocr, "model_readiness": "unknown",
             "protocol": "1.0", "max_image_bytes": MAX_IMAGE_BYTES, "max_pixels": 20_000_000,
-            "sampling_time_basis": "client_sample_receipt", "current_max_age_seconds": 5,
+            "sampling_time_basis": "client_sample_receipt", "current_max_age_seconds": 3,
             "speech_voices":available_voices()}
 
 
@@ -150,6 +212,8 @@ class ScopedProvider:
         self.provenance = None
         self.language = None
         self.selection_error = None
+        self.used_image = None  # the exact (redacted) bytes given to the VLM, for the answer's evidence thumbnail
+        self.memory_miss = False  # a sign/door memory question with no recorded match
 
     async def retrieve(self, request):
         self.language=request.language
@@ -167,10 +231,27 @@ class ScopedProvider:
             frame,self.frame_id,self.sampled_at,self.provenance=result
         except HTTPException as exc:
             if exc.status_code == 404:
+                from backend.integration.memory import text_question
                 self.selection_error=exc.detail
+                self.memory_miss = self.mode == 'historical' and text_question(request.question)
                 return None
             raise
+        self.used_image = frame.image if frame is not None else None
         return frame
+
+
+def evidence_thumbnail(data):
+    """320 px thumbnail of the exact redacted frame an answer used (shown under the answer)."""
+    import base64
+    import cv2
+    import numpy as np
+    try:
+        image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        scale = 320 / image.shape[1]
+        small = cv2.resize(image, (320, max(1, round(image.shape[0] * scale))), interpolation=cv2.INTER_AREA)
+        return base64.b64encode(cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()).decode()
+    except Exception:
+        return None
 
 
 class EvidenceVision:
@@ -185,6 +266,17 @@ class EvidenceVision:
         forward = provenance.get("facing") == "forward"
         language = self.provider.language
         intents = question_intents(question)
+        memory = provenance.get("memory")
+        if memory and provenance.get("source") == "stored":
+            # Sign memory: quote the stored OCR text of the chosen event (grounded, no VLM
+            # guessing); several equally good signs are listed instead of picking one.
+            from backend.integration.memory import DOOR_WORDS, _has, clarify, memory_answer, normalized
+            import time as clock
+            self.answer_source = "memory"
+            now = clock.time()
+            if memory["ambiguous"]:
+                return clarify([memory["event"], *memory["alternatives"]], language, now)
+            return memory_answer(memory["event"], language, now, _has(normalized(question), DOOR_WORDS))
         if "path" in intents and "describe" not in intents and not self.provider.supplied:
             # Same-frame detector evidence gives a consistent factual answer; the 4B VLM
             # was measured to ignore it. Without detector evidence the VLM still looks.
@@ -220,7 +312,8 @@ class EvidenceVision:
                         + (", ".join(seen) if seen else "nothing detected") + ".")
         from backend.integration.intent import instructions
         guidance, max_tokens = instructions(question, provenance.get("live_objects"))
-        context += " " + guidance
+        context += (" Faces in the image are deliberately covered by plain grey boxes for privacy; never try to"
+                    " identify anyone and do not mention the boxes unless asked. " + guidance)
         language={'en':'English','fr':'French','ar':'Arabic'}.get(self.provider.language)
         if language:context+=f" Answer the actual question in {language}. Preserve that language; do not translate into another language."
         return await self.vision.answer(image, context +
@@ -262,6 +355,9 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
             await image.close()
     if supplied and (mode != "current" or frame_id is not None):
         raise HTTPException(422, "A supplied snapshot cannot be combined with historical selection.")
+    if supplied:
+        # Face privacy: the VLM only ever sees redacted pixels (fails closed with 503).
+        supplied = VisualFrame(await integration.control("protect_image", supplied.image), "image/jpeg")
     provider = ScopedProvider(integration, sid, token, mode, frame_id, supplied)
     # A real starting frame, never a fabricated placeholder. Selection is repeated
     # after STT by the provider, so recording/transcription cannot age current evidence.
@@ -282,12 +378,25 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
     vision = EvidenceVision(get_assistant(request), provider)
     workflow = AssistantWorkflow(transcriber, vision,
                                  provider, retrieval_timeout_seconds=request.app.state.settings.frame_retrieval_timeout_seconds)
+    budget = getattr(request.app.state, "gpu_budget", None)
+    placement = await budget.ensure("question") if budget is not None else {}
     try:
         result = (await workflow.ask(audio_bytes, initial)).model_dump()
     except (AssistantError, WorkflowError, TranscriptionError) as exc:
-        if exc.status_code==404 and provider.selection_error:
+        if exc.status_code==404 and provider.memory_miss and transcriber.last is not None:
+            # Grounded "not recorded" answer, spoken like any answer. The current view is never
+            # used as a substitute for missing historical evidence.
+            from backend.integration.memory import not_recorded
+            heard = transcriber.last
+            result = {"question": heard.text.strip(), "language": heard.language,
+                      "answer": not_recorded(heard.language or language_hint or 'en'),
+                      "speech_model": heard.model or transcriber.model_name, "vision_model": None,
+                      "transcription_seconds": heard.transcription_seconds, "retrieval_seconds": None,
+                      "answering_seconds": 0.0, "total_seconds": heard.transcription_seconds}
+        elif exc.status_code==404 and provider.selection_error:
             raise HTTPException(404,provider.selection_error) from None
-        raise HTTPException(exc.status_code, str(exc)) from None
+        else:
+            raise HTTPException(exc.status_code, str(exc)) from None
     evidence_mode = "snapshot" if supplied else provider.mode
     provenance = provider.provenance or {}
     # frame_id is null when a fresh live frame was used but not kept in memory.
@@ -296,7 +405,10 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
                 "evidence_source": "snapshot" if supplied else provenance.get("source"),
                 "evidence_age_seconds": provenance.get("age_seconds"),
                 "frame_sequence": provenance.get("sequence"),
-                "perception": provenance.get("perception")}
+                "perception": provenance.get("perception"),
+                # Which exact frame was answered from: verify that preview and answer match.
+                "evidence_preview": evidence_thumbnail(supplied.image if supplied else provider.used_image)
+                if (supplied or provider.used_image) else None}
     response['speech_language_hint']=language_hint
     # "detector": deterministic path answer from same-frame YOLO; "vlm": Qwen. answer_guarded: a
     # safety/movement verdict or invented distance was replaced by the fixed rule text.
@@ -304,5 +416,19 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
     response['answer_guarded']=vision.guarded
     # Why an explicitly selected Arabic model did not run (e.g. low memory); null otherwise.
     response['speech_model_note']=getattr(transcriber.last,'model_note',None)
+    response['speech_device']=getattr(transcriber.last,'device',None)  # "gpu" or "cpu" (Whisper)
+    # Share of Qwen's layers in video memory when the question started (1.0 = fully on the GPU).
+    response['vision_gpu_fraction']=placement.get('qwen_gpu_fraction')
+    response['speech_breakdown']=getattr(transcriber.last,'breakdown',None)
+    if provider.memory_miss:
+        response['answer_source']='memory_not_recorded'
+    memory=(provenance.get('memory') or {})
+    # The cited sign event (if any): lets "the one before that" continue from this answer.
+    response['memory']=None if not memory else {
+        'event_id':memory['event']['id'],'text':memory['event']['text'],'kind':memory['event']['kind'],
+        'door':memory['event']['details'].get('door'),'confidence':round(memory['event']['confidence'],3),'other_readings':memory['event'].get('others',[]),
+        'seen_at':iso(memory['event']['last_seen']),'ambiguous':memory['ambiguous'],
+        'alternatives':[{'event_id':e['id'],'text':e['text'],'seen_at':iso(e['last_seen'])} for e in memory['alternatives']],
+        'reasons':memory['reasons'],'semantic':memory['semantic'],'events_considered':memory['events_considered']}
     response['question_id']=await integration.control("save_question", sid, token, response, evidence_mode, provider.frame_id)
     return response

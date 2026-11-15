@@ -69,6 +69,185 @@ or iPhone was used by the agent.
 | Honest no-evidence answer | A memory question about a sign on a real webcam view with no sign returned 404. |
 | Safety prompt | The old prompt produced French/Arabic safety verdicts. After the fix, 8/8 en/fr/ar safety questions declined and ordinary answers were unchanged. |
 
+### Preview false masks and spoken-reply latency (2026-11-15, late)
+
+Verified with real Chrome (GPU), the backend, the models and PostgreSQL, using
+synthetic camera and microphone files. Not verified with a physical camera,
+microphone or people.
+
+- **Preview masking.** In views without faces, false masking fell from 7.96% to
+  1.29%. Faces ≥ 32 px covered rose from 59% to 85% (PRIVACY.md §8). The
+  preview ran at a median of 19 fps.
+- **Spoken replies.**
+  - Qwen was 100% on the GPU in every run.
+  - Perceived wait (end of speech → sound) was 2.5–3.3 s median.
+  - In a 10-minute session: 17–21 questions with no failure, no overlap, no
+    memory growth and no drift (PERFORMANCE.md §7).
+  - The 1.4 s goal is not met (the floor is about 2.4 s).
+
+**Supervised physical check (do this yourself):**
+1. Start Live in Chrome with the webcam. Open Diagnostics and tick **"Outline
+   each mask's source"**.
+2. Point the camera at clocks, plates, wheels, sockets and lamps. Expect few or
+   no outlines.
+3. Point it at a consenting person: frontal, profile, partly hidden, walking.
+   Every face should stay grey. Note any frame where a face is visible.
+4. Turn the camera quickly. The preview may pause briefly ("held"). It must
+   never show an unmasked face.
+5. Ask three questions each in English, French and Arabic. Read **"Last spoken
+   reply"** and **"Models (GPU / CPU)"**. Expect "Qwen fully on GPU" and a
+   perceived wait of about 2.5–3.5 s.
+
+### Precise masks, smooth preview, efficient memory (2026-11-15, night)
+
+The measurements are in `PRIVACY.md` §6–7, `VISUAL_MEMORY.md` §7–8 and
+`PERFORMANCE.md` §5–6. To test them yourself:
+
+1. **Round objects.** Point the camera at a wall clock, a plate, a car wheel, a
+   power socket. Expect no grey boxes, or far fewer than before. Diagnostics →
+   "Proposed face masks" shows `yunet 0.4… rejected` for these.
+2. **Real faces.** A consenting person faces the camera, turns to profile, then
+   half covers their face. Each must stay covered.
+3. **Smoothness.** Open the camera panel. The chip should say "Preview ~20 fps ·
+   AI ~2.5/s"; Diagnostics → Camera preview shows the rates and the server region
+   age. Move the camera gently: masks follow faces without visible gaps. If it
+   shows "Preview: server frames", the on-device detector is unavailable and the
+   older 2.5 fps redacted frames are used.
+4. **Storage.** Walk slowly for 10 minutes. Visual memory should list a few
+   dozen saved frames, mostly signs, not hundreds. Asking about a sign from 5
+   minutes ago still works.
+
+### Responsiveness (2026-11-15, evening)
+
+The before/after measurements are in `PERFORMANCE.md`. To check them yourself:
+
+1. Restart the server and hard-reload the dashboard.
+2. Open Diagnostics → **Frame timing**:
+   - expect about 70–130 ms server time and about 100–200 ms round trip;
+   - frames about every 0.4 s.
+3. Under each answer, check the thumbnail of the **exact frame** used. Its age
+   should be under 1 s and it should match what the camera saw. If an answer
+   looks wrong, compare it with this thumbnail first.
+4. Ask a question after the camera has been quiet for a minute. The answer
+   should start about 1–1.5 s after you stop speaking.
+5. In Arabic, ask twice. The answer metadata should show "Heard by Whisper
+   Small".
+
+### Privacy, smarter warnings and event memory (2026-11-15, afternoon)
+
+Real backend, real models and an isolated PostgreSQL schema throughout.
+**Synthetic** inputs (public photos, rendered signs, generated videos) unless
+stated. Details: `PRIVACY.md`, `OBSTACLE_AWARENESS.md` §7, `VISUAL_MEMORY.md`.
+
+| Check | Result |
+| --- | --- |
+| Face redaction, WIDER FACE val (3,226 public photos) | **96.2%** of faces ≥ 32 px masked; profile 90.4%; heavy occlusion 84.0%; 16–31 px 89.6%; < 16 px 66.0% |
+| Face redaction end to end (Chrome camera, real dashboard, bytes saved in PostgreSQL) | **64/66** face instances ≥ 32 px masked. The miss is the same heavily occluded face, behind a bicycle wheel, in 2 frames. Sign beside a masked face still read ("RO0M 204 COMPUTER LAB"). 0 frames left after Stop Live. |
+| Fail-closed privacy | Unit-tested: detector failure leaves nothing stored or previewed, clears current evidence, keeps warnings |
+| Dashboard | Shows only the server's redacted preview; "Face privacy: Faces covered". axe-core: 0 violations (desktop, phone, Arabic RTL). Phone width overflow found and fixed. |
+| Close-up hand / arm / object scenarios (4 synthetic sequences) | v2: **false "person" in 2**. v3: **0 false person**; one "Careful, something is very close to the camera." |
+| All 10 awareness scenarios | v3: 0 false person, 0 false "getting closer", 0 missed person |
+| Scene-cut false "getting closer" | Found on the privacy video ("the person appears to be getting closer" on still photos); fixed; re-run had 17 warnings and 0 "closer" |
+| Both warnings of one frame | Unit-tested; scenario video spoke chair (centre) and chair (right) in turn |
+| RF-DETR Nano vs YOLO26n | Rejected: more close-up "person" labels (11/12 vs 3/12 frames), about 2.5× slower |
+| YOLOE-26n open vocabulary | Doors 7/20, stairs 1/17: not used for warnings |
+| Visual memory, 10-minute walk (en/fr/ar) | Signs read exactly: en 6/6, fr 6/6, ar 4/6. Retrieval 37/39, held-out 18/23 (78%); the previous lookup scored 11/39. 0 frames and 0 events after Stop. |
+| Scenario video through the real stack (after optimisation) | Upload 144 ms median; warnings for couch, chairs, person; dark/restored notices spoken |
+
+**Blocked, not tested:**
+- **Real camera.** The Logitech C270 was not connected (Windows lists only the
+  Integrated Camera), and the Integrated Camera again failed to start in
+  Chrome ("Camera unavailable"). No real-camera privacy, warning or memory test
+  was run in this session.
+- **Physical tests.** No consenting participants or printed signs: real
+  objects held near the camera, real people, real corridors.
+- **Audible output** on your speakers.
+- **iPhone / Xcode.** Karim's app sends raw frames; the backend redacts them.
+
+### Supervised test of privacy, smarter warnings and memory (2026-11-15, do this yourself)
+
+Stationary and supervised, with consenting sighted participants only. Nobody walks
+toward obstacles, steps or drop-offs. This is not a certified mobility aid.
+
+**Prepare:**
+1. Stop the old server (Ctrl+C in its window).
+2. Run `.\start-worldoutloud.ps1`. The check must print "Face privacy: YuNet +
+   YOLO26n-pose ready".
+3. Open https://localhost:8443/dashboard/ and hard-reload (Ctrl+Shift+R).
+4. Choose English, tick consent, press **Start Live**.
+5. Status should show Camera **Live**, Microphone **Listening**, Obstacles
+   **Watching** and Face privacy **Faces covered**.
+6. In **Settings → Camera**, pick the Logitech C270 if the image is black.
+
+**A. Privacy:**
+1. Open the camera panel. It shows the *server's* redacted image, about 2 per
+   second, not live video.
+2. Have a consenting person face the camera at 1 m, then turn to profile, then
+   stand at 3 m, then partly cover their face with a hand.
+3. Each time, check that the face is a grey box in the preview. In
+   Diagnostics → Face privacy, the region count rises.
+4. Ask "What do you see?". The answer may mention a person but never who they
+   are.
+5. Hold a printed sign next to the person's face. Then ask "What does the sign
+   say?". The sign should still be read.
+6. Press **Stop Live**. All saved frames are deleted.
+
+**B. Objects held near the camera (the reported problem):**
+1. Point the camera at an empty area. Hold a bottle, a book, then your open
+   hand 20–40 cm in front of the lens, and move it closer.
+2. Expected: **never** "a person …" and never "getting closer".
+   - At most once: "Careful, something is very close to the camera."
+   - Or nothing, or "Obstacle awareness is limited: the camera view is blurred"
+     when it is out of focus.
+3. Diagnostics shows "person check: pose", and "no body shape (hand/arm/object?)"
+   for a misread hand.
+
+**C. Real obstacles:**
+1. With the camera still, have someone place a chair in the centre at 1–2 m:
+   "Careful, a chair is in the center of the camera view." once.
+2. Have a person stand at 1–2 m facing the camera, then slowly step closer while
+   the camera stays still:
+   - first "Careful, a person is …";
+   - later possibly "the person appears to be getting closer".
+3. Shake or pan the camera: no "getting closer". Diagnostics shows
+   "growth ignored: camera moving".
+4. Place two obstacles at once (chair and person). Both warnings are spoken, one
+   after the other.
+
+**D. Memory (3–10 minutes):**
+1. Print 3–4 door signs, for example "ROOM 204 COMPUTER LAB", "ROOM 206 PHYSICS
+   LAB", "EXIT", "LIBRARY". Tape them on doors or walls.
+2. Move the camera slowly past each one, holding it 2–3 s per sign at 1–2 m.
+   Note the times.
+3. Ask at the times below and expect:
+
+   | When | Question | Expected answer |
+   | --- | --- | --- |
+   | Immediately | "What did the last door say?" | The last sign, quoted. |
+   | After 3 minutes | "What was written on the door from three minutes ago?" | The sign from about 3 minutes earlier. |
+   | After 3 minutes | "What did the sign for room 204 say?" | "ROOM 204 COMPUTER LAB". |
+   | After 3 minutes | "Which room was the physics lab?" | The physics lab sign. |
+   | Any time | "What did the door of room 999 say?" | "I have no recorded sign that matches." |
+   | Any time | "What was written on the door we passed earlier?" | A short list and "Which one do you mean?" |
+   | After 5 and 10 minutes | "And the door before that?" | The sign before the one just cited. |
+
+4. Under each answer, the screen shows "From visual memory: "…" · time · OCR %".
+5. Repeat in French ("Qu'est-ce qui était écrit sur la dernière porte ?",
+   "Que disait la porte il y a cinq minutes ?") and Arabic ("شو كان مكتوب
+   عآخر باب؟", "شو كان مكتوب عالباب قبل خمس دقايق؟").
+6. Use signs in the session language, because OCR reads one script per session.
+
+**Record for each test:**
+- warnings heard and their time to the first warning;
+- false person warnings;
+- misses;
+- faces visible in the preview;
+- correct and incorrect memory answers.
+
+Send the counts back, or run `python -m tools.integration.evaluate_awareness
+--video your_clip.mp4 --expect "{\"person\": false, \"closer\": false}"` on a
+recording of test B, so it is measured with the benchmark tool.
+
 ### Voice-first redesign and real-alert diagnosis (2026-11-15)
 
 Details: `docs/OBSTACLE_AWARENESS.md` §1 (ten diagnosed failure points and their

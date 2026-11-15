@@ -61,25 +61,35 @@ HANDS_FREE=r"""(async()=>{
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const wait=async(test,ms)=>{for(let i=0;i<ms/100;i++){if(test())return true;await sleep(100);}return false;};
   // Count real assistant requests and their overlap (feedback/duplicate detection).
-  const original=window.fetch;let asks=0,inFlight=0,maxInFlight=0;const statuses=[];
+  const original=window.fetch;let asks=0,inFlight=0,maxInFlight=0;const statuses=[],askTimes=[],voiceLog=[];
   window.fetch=async(input,init)=>{const ask=String(input).endsWith('/assistant/ask');
     if(ask){asks++;inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);}
-    try{const r=await original(input,init);if(ask)statuses.push(r.status);return r;}finally{if(ask)inFlight--;}};
+    const sent=performance.now();
+    try{const r=await original(input,init);if(ask){statuses.push(r.status);
+      // Server stage times and model placement reported with each answer (no transcript text).
+      if(r.ok)r.clone().json().then(a=>askTimes.push({at:Date.now()/1000,ms:Math.round(performance.now()-sent),stt:a.transcription_seconds,retrieval:a.retrieval_seconds,
+        answer:a.answering_seconds,total:a.total_seconds,whisper:a.speech_device,model:a.speech_model,parts:a.speech_breakdown,qwen_gpu:a.vision_gpu_fraction,
+        language:a.language,source:a.answer_source})).catch(()=>{});}
+      return r;}finally{if(ask)inFlight--;}};
+  const diagText=label=>[...document.querySelectorAll('.wl-diag dt')].find(d=>d.textContent===label)?.nextElementSibling?.textContent;
+  const voiceSampler=setInterval(()=>{const v=diagText('Last spoken reply (ms)');if(v&&v!=='—'&&(!voiceLog.length||voiceLog.at(-1).text!==v))voiceLog.push({t:Math.round(performance.now()),text:v.slice(0,400)});},200);
   // Header language switch before starting: interface, warnings, OCR and speech hint.
   if('SPEECH_LANGUAGE'!=='auto')document.querySelector('.wl-lang input[value=SPEECH_LANGUAGE]')?.click();
   await sleep(300);
   document.querySelector('.wl-consent input').click();await sleep(100);
   document.querySelector('.wl-big-start').click();
+  // Optional: hide the camera preview (no on-device face detection in the page).
+  if(HIDE_PREVIEW){await wait(()=>!!document.querySelector('.wl-camera-head button[aria-expanded="true"]'),15000);document.querySelector('.wl-camera-head button[aria-expanded="true"]')?.click();}
   const phases=new Set(),answers=[];
   const started=performance.now();
-  while(performance.now()-started<150000&&answers.length<3){
+  while(performance.now()-started<MAX_MS&&answers.length<MAX_ANSWERS){
     phases.add(document.querySelector('.wl-phase strong')?.textContent);
     const a=[...document.querySelectorAll('.wl-ai')].at(-1)?.textContent;
     const p=document.querySelector('.wl-meta')?.textContent||'';
     if(a&&(!answers.length||answers[answers.length-1].key!==a+p))answers.push({key:a+p,live:/Live camera view/.test(p),model:(p.match(/Heard by (Whisper \w+)/)||[])[1]||null,notice:[...document.querySelectorAll('.wl-conversation .wl-note')].map(n=>n.textContent.slice(0,90)).join(' | ')||null,hint:document.querySelector('main')?.getAttribute('lang')});
     await sleep(100);
   }
-  const thirdFinished=answers.length>=3&&await wait(()=>document.querySelector('.wl-phase strong')?.textContent==='Listening',60000);
+  const thirdFinished=answers.length>=MAX_ANSWERS&&await wait(()=>document.querySelector('.wl-phase strong')?.textContent==='Listening',60000);
   phases.add(document.querySelector('.wl-phase strong')?.textContent);
   const diag=label=>[...document.querySelectorAll('.wl-diag dt')].find(d=>d.textContent===label)?.nextElementSibling?.textContent;
   const result={syntheticCamera:true,syntheticMicrophoneFile:true,asks,maxConcurrentAsks:maxInFlight,statuses,
@@ -87,6 +97,7 @@ HANDS_FREE=r"""(async()=>{
     voice:diag('Playback voice'),speechLanguage:'SPEECH_LANGUAGE',
     speech:diag('Speech output'),listener:diag('Listener'),
     elapsedForThreeAnswersSeconds:Math.round((performance.now()-started)/100)/10,
+    askTimes,voiceLog,models:diag('Models (GPU / CPU)'),preview:diag('Camera preview'),
     thirdPlaybackFinished:thirdFinished&&diag('Speech output')==='Finished speaking',
     manualCredentials:!!document.querySelector('input[type=password]')};
   document.querySelector('.wl-big-stop')?.click();
@@ -120,8 +131,14 @@ def hands_free(env,origin,language='en'):
             out.setnchannels(1);out.setsampwidth(2);out.setframerate(48000)
             out.writeframes(np.concatenate([pad,speech,pad]).tobytes())
         browserenv=env.copy();browserenv.update(WOL_BROWSER_ORIGIN=origin,WOL_BROWSER_FAKE_MEDIA='1',WOL_BROWSER_FAKE_AUDIO=str(wav),
-            WOL_BROWSER_EXPRESSION=HANDS_FREE.replace('LAUNCH_CODE',launch_code(env['WOL_API_KEY'],origin)).replace('SPEECH_LANGUAGE',language))
-        result=subprocess.run(['node','tools/integration/browser_probe.mjs'],env=browserenv,cwd=ROOT,capture_output=True,timeout=240)
+            WOL_BROWSER_EXPRESSION=HANDS_FREE.replace('LAUNCH_CODE',launch_code(env['WOL_API_KEY'],origin)).replace('SPEECH_LANGUAGE',language)
+            .replace('HIDE_PREVIEW','true' if os.environ.get('WOL_HF_HIDE_PREVIEW')=='1' else 'false')
+            .replace('MAX_ANSWERS',os.environ.get('WOL_HF_ANSWERS','3')).replace('MAX_MS',str(int(float(os.environ.get('WOL_HF_SECONDS','150'))*1000))))
+        if os.environ.get('WOL_HF_VIDEO'):
+            # A prerecorded camera file instead of Chrome's synthetic pattern (e.g. faces and objects).
+            browserenv.pop('WOL_BROWSER_FAKE_MEDIA',None);browserenv['WOL_BROWSER_FAKE_VIDEO']=os.environ['WOL_HF_VIDEO']
+        result=subprocess.run(['node','tools/integration/browser_probe.mjs'],env=browserenv,cwd=ROOT,capture_output=True,
+                              timeout=float(os.environ.get('WOL_HF_SECONDS','150'))+150)
         if result.returncode:raise RuntimeError('Installed Chrome hands-free probe failed.')
         text=result.stdout.decode('utf-8',errors='replace');print(text)
         # First JSON object is the sanitized page result; the second is console/network diagnostics.
@@ -199,16 +216,34 @@ BROWSER_MONITOR=r"""(async()=>{
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const wait=async(test,ms)=>{for(let i=0;i<ms/100;i++){if(test())return true;await sleep(100);}return false;};
   const started=performance.now(),at=()=>Math.round(performance.now()-started)/1000;
-  const frames=[],speech=[],statuses={},asks=[],listenerLog=[];
+  const frames=[],speech=[],statuses={},asks=[],listenerLog=[],previewLog=[],maskSamples=[];
+  if(MASK_AUDIT){
+    // Reads the DISPLAYED preview canvas 4x/s: frame barcode, mask-grey cells (160x90 bits) and
+    // the mask sources the preview drew. Masked pixels only; nothing leaves this machine.
+    const grid=document.createElement('canvas');grid.width=160;grid.height=90;
+    const gctx=grid.getContext('2d',{willReadFrequently:true});gctx.imageSmoothingEnabled=false;
+    setInterval(()=>{const c=document.querySelector('canvas.wl-preview');
+      if(!c||c.hidden||!c.width){maskSamples.push({t:at(),live:false});return;}
+      const row=c.getContext('2d').getImageData(0,c.height-8,300,1).data;
+      const bar=[...Array(15)].map((_,b)=>{const x=b*20+10;return Math.round((row[x*4]+row[x*4+1]+row[x*4+2])/3);});
+      gctx.drawImage(c,0,0,160,90);const d=gctx.getImageData(0,0,160,90).data;const bytes=new Uint8Array(1800);
+      for(let i=0;i<14400;i++){if(d[i*4]===110&&d[i*4+1]===110&&d[i*4+2]===110)bytes[i>>3]|=128>>(i&7);}
+      let bin='';bytes.forEach(v=>bin+=String.fromCharCode(v));
+      maskSamples.push({t:at(),live:true,bar,mask:btoa(bin),masks:JSON.parse(c.dataset.masks||'[]'),motion:JSON.parse(c.dataset.motion||'null'),fps:Number(c.dataset.fps||0)});},250);
+  }
+  const previewSampler=setInterval(()=>{const d=[...document.querySelectorAll('.wl-diag dt')].find(x=>x.textContent==='Camera preview')?.nextElementSibling?.textContent;if(d)previewLog.push({t:at(),text:d.slice(0,400)});},1000);
   const sampler=setInterval(()=>{const l=[...document.querySelectorAll('.wl-diag dt')].find(d=>d.textContent==='Listener')?.nextElementSibling?.textContent;
     const p=document.querySelector('.wl-phase strong')?.textContent;const key=(l||'?')+'/'+(p||'?');if(!listenerLog.length||listenerLog.at(-1).key!==key)listenerLog.push({t:at(),key});},200);
   const original=window.fetch;
   window.fetch=async(input,init)=>{const sent=performance.now();const r=await original(input,init);const path=String(input);const ms=Math.round(performance.now()-sent);
-    if(path.endsWith('/assistant/ask'))asks.push({t:at(),status:r.status,ms});
+    if(path.endsWith('/assistant/ask')){const row={t:at(),status:r.status,ms};asks.push(row);
+      if(r.ok)r.clone().json().then(a=>Object.assign(row,{stt:a.transcription_seconds,retrieval:a.retrieval_seconds,answer:a.answering_seconds,
+        total:a.total_seconds,device:a.speech_device,stt_parts:a.speech_breakdown,source:a.answer_source,frame:a.frame_sequence,age:a.evidence_age_seconds})).catch(()=>{});}
     if(path.endsWith('/frames')){statuses[r.status]=(statuses[r.status]||0)+1;
       if(r.ok){r.clone().json().then(a=>frames.push({t:at(),ms,detector:a.awareness?.detector_ms??null,stored:a.stored,issue:a.quality?.issue??null,sharpness:a.quality?.sharpness,brightness:a.quality?.brightness,
         status:a.awareness?.status,reason:a.awareness?.reason,alerts:(a.awareness?.alerts||[]).map(x=>x.text),
-        candidates:(a.awareness?.candidates||[]).map(c=>[c.label,c.confidence,c.decision,c.position])})).catch(()=>{});}}
+        candidates:(a.awareness?.candidates||[]).map(c=>[c.label,c.confidence,c.decision,c.position]),
+        privacy:(a.privacy?.masks||[]).map(m=>m.source+'|'+m.reason)})).catch(()=>{});}}
     return r;};
   const play=HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play=function(){if(this.tagName==='AUDIO'&&String(this.src).startsWith('blob:'))speech.push({t:at(),text:'[offline Piper audio]'});return play.call(this);};
@@ -227,7 +262,8 @@ BROWSER_MONITOR=r"""(async()=>{
     brightness_median:frames.map(f=>f.brightness).filter(x=>x!=null).sort((a,b)=>a-b)[Math.floor(frames.length/2)]??null,
     alerts:frames.flatMap(f=>f.alerts.map(a=>({t:f.t,text:a}))),spoken:speech,
     candidates:Object.entries(frames.flatMap(f=>f.candidates).reduce((m,[l,c,d])=>{const k=l+' | '+d;m[k]=Math.max(m[k]||0,c);return m;},{})),
-    asks,listenerLog:listenerLog.slice(0,40),notes:[...document.querySelectorAll('.wl-note,.wl-error')].map(e=>e.textContent.slice(0,140)),
+    asks,listenerLog:listenerLog.slice(0,40),maskSamples,
+    serverMasks:Object.entries(frames.flatMap(f=>f.privacy||[]).reduce((m,k)=>(m[k]=(m[k]||0)+1,m),{})),previewLog:previewLog.slice(-60),notes:[...document.querySelectorAll('.wl-note,.wl-error')].map(e=>e.textContent.slice(0,140)),
     turns:[...document.querySelectorAll('.wl-turn')].map(t=>t.innerText.replace(/\s+/g,' ').slice(0,240)),meta:document.querySelector('.wl-meta')?.textContent??null,
     timing:{interval_median:(()=>{const d=frames.slice(1).map((f,i)=>f.t-frames[i].t).sort((a,b)=>a-b);return d.length?Math.round(d[Math.floor(d.length/2)]*1000):null;})(),
       upload_ms_median:frames.map(f=>f.ms).sort((a,b)=>a-b)[Math.floor(frames.length/2)]??null,upload_ms_max:Math.max(0,...frames.map(f=>f.ms)),slow:frames.filter(f=>f.ms>500).map(f=>[Math.round(f.t*10)/10,f.ms,f.stored]),
@@ -279,7 +315,8 @@ def browser_monitor(env,origin,seconds,real_camera=False,video=None):
     browserenv=env.copy()
     browserenv.update(WOL_BROWSER_ORIGIN=origin,WOL_BROWSER_EXPRESSION=BROWSER_MONITOR
         .replace('LAUNCH_CODE',launch_code(env['WOL_API_KEY'],origin)).replace('DURATION_MS',str(int(seconds*1000)))
-        .replace('SOURCE','real camera' if real_camera else f'prerecorded video {Path(video).name}').replace('MON_LANG',os.environ.get('WOL_MONITOR_LANGUAGE','en')))
+        .replace('SOURCE','real camera' if real_camera else f'prerecorded video {Path(video).name}').replace('MON_LANG',os.environ.get('WOL_MONITOR_LANGUAGE','en'))
+        .replace('MASK_AUDIT','true' if os.environ.get('WOL_MONITOR_MASKS')=='1' else 'false'))
     if real_camera:browserenv['WOL_BROWSER_REAL_MEDIA']='1'
     else:browserenv['WOL_BROWSER_FAKE_VIDEO']=str(video)
     folder=None
@@ -305,6 +342,85 @@ def browser_monitor(env,origin,seconds,real_camera=False,video=None):
     text=result.stdout.decode('utf-8',errors='replace')
     if result.returncode:raise RuntimeError('Browser monitor failed.')
     return json.loads(text[:text.index('\n}')+2])
+
+
+class StoredFrameAudit:
+    """Reads the JPEG bytes actually saved in PostgreSQL (isolated schema) while a live run streams.
+
+    Bytes stay in memory only and are discarded after the coverage measurement.
+    """
+    def __init__(self,schema):
+        import threading
+        self.schema,self.frames,self.stop,self.error=schema,{},threading.Event(),None
+        self.thread=threading.Thread(target=self.poll,daemon=True);self.thread.start()
+
+    def poll(self):
+        try:
+            db=Database()
+            while not self.stop.is_set():
+                for row in db.connection.execute(sql.SQL('SELECT id,captured_at,image,ocr_text FROM {}.frames').format(sql.Identifier(self.schema))).fetchall():
+                    self.frames[row['id']]={'image':bytes(row['image']),'ocr_text':row['ocr_text'] or self.frames.get(row['id'],{}).get('ocr_text','')}
+                self.stop.wait(1.0)
+            self.remaining=db.connection.execute(sql.SQL('SELECT count(*) AS n FROM {}.frames').format(sql.Identifier(self.schema))).fetchone()['n']
+            db.close()
+        except Exception as error:self.error=type(error).__name__
+
+    def residual(self):
+        """Real camera (no ground truth): faces still detectable in the saved bytes by YuNet at a
+        LOWER threshold (0.2) than production, plus the pose head check. Expected 0."""
+        import cv2
+        self.stop.set();self.thread.join(15)
+        from backend.integration.privacy import FaceRedactor
+        detector=FaceRedactor();detector.yunet.setScoreThreshold(0.2)
+        found=[];people=0
+        for item in self.frames.values():
+            image=cv2.imdecode(np.frombuffer(item['image'],np.uint8),cv2.IMREAD_COLOR)
+            if image is None:continue
+            faces=detector.faces(image);poses=detector.poses(image)
+            people+=bool(poses)
+            found.append(len(faces))
+        report={'stored_frames_checked':len(found),'frames_with_people_detected':people,
+                'frames_with_a_still_detectable_face':sum(1 for n in found if n),'faces_still_detectable':sum(found),
+                'frames_left_after_stop':getattr(self,'remaining',None),'poll_error':self.error}
+        self.frames.clear()
+        return report
+
+    def finish(self,truth):
+        import cv2
+        self.stop.set();self.thread.join(15)
+        segments=truth['segments'];thumbs=[np.array(t,np.float32) for t in truth['thumbs']]
+        rows=[];sign_frames=[]
+        for frame_id,item in sorted(self.frames.items()):
+            image=cv2.imdecode(np.frombuffer(item['image'],np.uint8),cv2.IMREAD_COLOR)
+            if image is None:continue
+            if image.shape[1]!=1280:image=cv2.resize(image,(1280,720))
+            thumb=cv2.resize(cv2.cvtColor(image,cv2.COLOR_BGR2GRAY),(64,36)).astype(np.float32)
+            index=int(np.argmin([np.abs(thumb-t).mean() for t in thumbs]))
+            segment=segments[index]
+            # Masked = the solid grey, or a flat region: Mira's low-light CLAHE enhancement of dark
+            # frames (after redaction) shifts the mask's grey level but keeps it uniform.
+            gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY).astype(np.float32)
+            mean=cv2.blur(gray,(7,7));std=np.sqrt(np.maximum(cv2.blur(gray*gray,(7,7))-mean*mean,0))
+            masked=(np.abs(image.astype(np.int16)-110)<=14).all(axis=2)|(std<2.5)
+            for face in segment['faces']:
+                x1,y1,x2,y2=face['box']
+                area=masked[max(0,y1):y2,max(0,x1):x2]
+                rows.append({'category':segment['category'],'height':y2-y1,'pose':face['pose'],'occl':face['occl'],
+                             'coverage':float(area.mean()) if area.size else 0.0})
+            if segment['sign']:sign_frames.append(item['ocr_text'])
+        def rate(selected):
+            hits=sum(r['coverage']>=0.7 for r in selected)
+            return f'{hits}/{len(selected)}'
+        sized=[r for r in rows if r['height']>=32]
+        report={'stored_frames_checked':len(self.frames),'face_instances_checked':len(rows),
+                'protected_faces_ge_32px':rate(sized),'protected_faces_lt_32px':rate([r for r in rows if r['height']<32]),
+                'by_category_ge_32px':{c:rate([r for r in sized if r['category']==c]) for c in sorted({r['category'] for r in rows})},
+                'missed_faces_ge_32px':[{k:(round(v,2) if isinstance(v,float) else v) for k,v in r.items()} for r in sized if r['coverage']<0.7][:20],
+                'sign_next_to_face_ocr':sign_frames[:4],
+                'sign_read_after_redaction':any('204' in t and 'COMPUTER' in t.upper() for t in sign_frames),
+                'frames_left_after_stop':getattr(self,'remaining',None),'poll_error':self.error}
+        self.frames.clear()
+        return report
 
 
 def awareness_live(client,require,prefix,auth,camera_index,seconds):
@@ -437,6 +553,8 @@ def main():
     parser.add_argument('--monitor-seconds',type=float,default=0,help='Drive the real frontend this long and report per-frame awareness evidence')
     parser.add_argument('--real-camera',action='store_true',help='With --monitor-seconds: the real webcam through Chrome (supervised)')
     parser.add_argument('--fake-video',type=Path,default=None,help='With --monitor-seconds: prerecorded MJPEG/Y4M as the camera')
+    parser.add_argument('--privacy-audit',type=Path,default=None,help='With --monitor-seconds/--fake-video: ground-truth JSON of make_privacy_video; measures face coverage in the bytes saved in PostgreSQL')
+    parser.add_argument('--mask-audit',action='store_true',help='With --monitor-seconds: data/audit/video/mask-audit.mjpeg as camera; scores the displayed preview and stored images (evaluate_preview_masks)')
     parser.add_argument('--live-seconds',type=float,default=40,help='With --awareness --webcam N: real-camera duration')
     parser.add_argument('--awareness',action='store_true',help='Proactive obstacle alert scenarios (real models, COCO photos as live frames)')
     parser.add_argument('--retrieval',action='store_true',help='Search-quality check: distinct synthetic signs, then spoken en/fr/ar memory questions')
@@ -478,7 +596,7 @@ def main():
             if args.screenshots:
                 # Start screen (desktop, phone, Arabic) and live screens with a real warning and answer.
                 import av,wave
-                video=ROOT/'data/audit/video/obstacle-scenario.y4m'
+                video=Path(os.environ.get('WOL_SHOT_VIDEO',str(ROOT/'data/audit/video/obstacle-scenario.y4m')))
                 folder=Path(tempfile.mkdtemp(prefix='wol-shot-mic-'));mic=folder/'microphone.wav'
                 try:
                     samples=[]
@@ -496,7 +614,7 @@ def main():
                     plan=[('ui-start-desktop.png',1366,1,'en',False,False),('ui-start-phone.png',390,1,'en',False,False),
                           ('ui-start-arabic-phone.png',390,1,'ar',False,False),('ui-live-desktop.png',1366,24,'en',True,False),
                           ('ui-live-phone.png',390,24,'en',True,False),('ui-live-arabic-desktop.png',1366,12,'ar',True,False),
-                          ('ui-live-diagnostics-phone.png',390,16,'en',True,True)]
+                          ('ui-live-diagnostics-phone.png',390,16,'en',True,True),('ui-live-diagnostics-desktop.png',1366,20,'en',True,True),('ui-preview-moving.png',1366,14,'en',True,False)]
                     only=os.environ.get('WOL_SHOTS')
                     for name,width,seconds,language,live,panels in plan:
                         if only and name not in only.split(','):continue
@@ -506,7 +624,30 @@ def main():
                     folder.rmdir()
                 print(json.dumps({'screenshots':shots},indent=2,ensure_ascii=False));return
             if args.monitor_seconds:
+                if args.mask_audit:
+                    # Real preview + stored images vs ground truth (evaluate_preview_masks make).
+                    from tools.integration import evaluate_preview_masks as masks
+                    os.environ['WOL_MONITOR_MASKS']='1';env['WOL_MONITOR_MASKS']='1'
+                    audit=StoredFrameAudit(schema)
+                    result=browser_monitor(env,origin,args.monitor_seconds,video=masks.VIDEO)
+                    time.sleep(3);audit.stop.set();audit.thread.join(15)
+                    truth=masks.Truth()
+                    samples=result.pop('maskSamples',[])
+                    if os.environ.get('WOL_MASK_SAMPLES'):
+                        # Optional raw samples for offline policy comparison (mask bits and box positions only).
+                        Path(os.environ['WOL_MASK_SAMPLES']).write_text(json.dumps(samples),encoding='utf-8')
+                    report={'browser_preview':masks.analyse_browser(truth,samples),
+                            'stored_images':masks.analyse_stored(truth,[item['image'] for item in audit.frames.values()]),
+                            'server_masks_per_reason':result.get('serverMasks'),
+                            'browser':{k:result.get(k) for k in ('timing','frames','notes','errors','issues','previewLog') if k in result}}
+                    audit.frames.clear()
+                    print(json.dumps({'mask_audit':report},indent=2,ensure_ascii=False));return
+                audit=StoredFrameAudit(schema) if args.privacy_audit else None
                 result=browser_monitor(env,origin,args.monitor_seconds,real_camera=args.real_camera,video=args.fake_video)
+                if audit:
+                    time.sleep(3)
+                    summary=audit.residual() if args.privacy_audit.name=='residual' else audit.finish(json.loads(args.privacy_audit.read_text()))
+                    result={'privacy_audit':summary,'browser':{k:result.get(k) for k in ('timing','meta','alerts','candidates','frames','notes','errors','issues') if k in result}}
                 print(json.dumps({'browser_monitor':result},indent=2,ensure_ascii=False));return
             if args.browser_only:
                 # One server for the whole sequence: its single Whisper slot switches
@@ -514,13 +655,15 @@ def main():
                 runs=[]
                 for language in (args.speech_sequence.split(',') if args.speech_sequence else [speech_language]):
                     result=hands_free(env,origin,language)
-                    if result.get('answers')!=3 or result.get('maxConcurrentAsks')!=1 or not result.get('thirdPlaybackFinished') or result.get('statuses')!=[200,200,200]:
+                    wanted=int(os.environ.get('WOL_HF_ANSWERS','3'))
+                    if os.environ.get('WOL_HF_LENIENT')=='1':pass  # long-session runs report what happened instead of asserting
+                    elif result.get('answers')!=wanted or result.get('maxConcurrentAsks')!=1 or not result.get('thirdPlaybackFinished') or result.get('statuses')!=[200]*wanted:
                         raise RuntimeError(f'Three complete browser speech cycles were not verified for {language}; inspect sanitized browser output.')
                     want='Whisper Small' if language=='ar' else 'Whisper Base'
                     details=result.get('answerDetails') or []
                     # Arabic may fall back to Base only with the visible low-memory/missing notice.
                     ok=[d.get('model')==want or (language=='ar' and d.get('model')=='Whisper Base' and d.get('notice')) for d in details]
-                    if args.speech_sequence and (len(ok)!=3 or not all(ok) or any(d.get('hint')!=language for d in details)):
+                    if args.speech_sequence and os.environ.get('WOL_HF_LENIENT')!='1' and (len(ok)!=wanted or not all(ok) or any(d.get('hint')!=language for d in details)):
                         raise RuntimeError(f"{language}: UI reported {result.get('speechModels')}, expected {want}.")
                     result['arabicFallbacks']=sum(1 for d in details if d.get('notice'))
                     runs.append(result)

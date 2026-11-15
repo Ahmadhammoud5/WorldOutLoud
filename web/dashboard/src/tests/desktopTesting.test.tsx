@@ -124,7 +124,8 @@ it('has one frame in flight, drops 429 samples and never retries old JPEGs',asyn
   expect(f.controller.state.dropped).toBe(1);expect(f.frames()).toHaveLength(2);
   await vi.advanceTimersByTimeAsync(1000);
   const last=f.frames()[2][1]!.body as FormData;
-  expect(last.get('sequence')).toBe('9');expect(Number(last.get('sampled_at'))).toBe(Date.now()/1000);
+  // A fresh sample (new sequence, sampled within the last interval), never a retried old JPEG.
+  expect(last.get('sequence')).toBe('9');expect(Number(last.get('sampled_at'))).toBeGreaterThan(Date.now()/1000-1);
   expect(f.controller.state.stored).toBe(1);f.controller.dispose();
 });
 

@@ -7,7 +7,7 @@ from io import BytesIO
 from itertools import chain
 from pathlib import Path
 from threading import Lock
-from time import perf_counter
+from time import monotonic, perf_counter
 
 import av
 import numpy as np
@@ -95,6 +95,74 @@ def available_memory() -> int | None:
         return None
 
 
+_GPU_STATE = {"usable": None}
+
+
+def whisper_device() -> tuple[str, str]:
+    """(device, compute type) for CTranslate2. ``WOL_WHISPER_DEVICE``: auto (default), cpu, cuda.
+
+    auto uses the GPU only when CTranslate2 sees a CUDA device and the CUDA 12 cuBLAS library is
+    loadable: from PATH, ``WOL_CUDA_LIBS``, or the copy installed with the local Ollama runtime
+    (no download). int8_float16 keeps the same int8 weights as the CPU path (measured identical
+    transcript; Whisper Base 0.11 s vs 1.4 s CPU on the RTX 3060). Any GPU failure falls back to
+    the same model on CPU and is reported per answer.
+    """
+    choice = os.environ.get("WOL_WHISPER_DEVICE", "auto")
+    if choice not in ("auto", "cpu", "cuda"):
+        raise ValueError("WOL_WHISPER_DEVICE must be auto, cpu or cuda")
+    if choice == "cpu" or _GPU_STATE["usable"] is False:
+        return "cpu", "int8"
+    if _GPU_STATE["usable"] is None:
+        _GPU_STATE["usable"] = _cuda_ready()
+    return ("cuda", "int8_float16") if _GPU_STATE["usable"] else ("cpu", "int8")
+
+
+def _device(model) -> str:
+    inner = getattr(model, "model", None)
+    return str(getattr(inner, "device", None) or getattr(model, "device", None) or "cpu")
+
+
+def _cuda_ready() -> bool:
+    try:
+        import ctranslate2
+        if ctranslate2.get_cuda_device_count() < 1:
+            return False
+        if os.name == "nt":
+            import ctypes
+            candidates = [os.environ.get("WOL_CUDA_LIBS", ""),
+                          os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama", "lib", "ollama", "cuda_v12")]
+            for folder in candidates:
+                if folder and os.path.isfile(os.path.join(folder, "cublas64_12.dll")):
+                    os.add_dll_directory(folder)
+                    os.environ["PATH"] = folder + os.pathsep + os.environ.get("PATH", "")
+                    break
+            ctypes.WinDLL("cublas64_12.dll")
+        return True
+    except Exception:  # no CUDA runtime: CPU is used and reported
+        return False
+
+
+ARABIC_MIN_VRAM = 900 * 1024 * 1024
+WHISPER_MIN_VRAM = 600 * 1024 * 1024  # free video memory required to put Whisper on the GPU
+# Video memory the resident Base model would give back if unloaded (int8_float16 weights + buffers).
+BASE_RESIDENT_VRAM = 250 * 1024 * 1024
+# After "Small does not fit", Arabic questions use Base without re-checking for this long: each check
+# unloaded and reloaded Base and ran nvidia-smi, measured ~1 s added to EVERY Arabic question.
+ARABIC_RECHECK_SECONDS = 30.0
+
+
+def free_gpu_memory() -> int | None:
+    """Free memory of GPU 0 in bytes via nvidia-smi, or None if unknown."""
+    try:
+        import subprocess
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.split()
+        return int(float(out[0])) * 1024 * 1024 if out else None
+    except Exception:
+        return None
+
+
 REQUIRED_FILES = ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt")
 # Measured on the target laptop for Whisper Small int8: working set peaks
 # +923 MB while loading (settles ~+360 MB), and process commit rises ~2.4 GB.
@@ -162,6 +230,7 @@ class SpeechTranscriber:
         self._model = None
         self._loaded: Path | None = None
         self._lock = Lock()
+        self._arabic_low_until = 0.0
 
     @staticmethod
     def _files_ready(path: Path) -> bool:
@@ -183,6 +252,20 @@ class SpeechTranscriber:
 
     @staticmethod
     def _load(path: Path) -> WhisperModel:
+        device, compute = whisper_device()
+        if device == "cuda":
+            free = free_gpu_memory()
+            if free is not None and free < WHISPER_MIN_VRAM:
+                # Qwen (loaded first) must stay fully on the GPU: a split Qwen answer took 15 s.
+                logger.warning("Whisper on CPU: only %d MB of video memory free", free // 2**20)
+                device = "cpu"
+        if device == "cuda":
+            try:
+                return WhisperModel(str(path), device="cuda", compute_type=compute,
+                                    num_workers=1, local_files_only=True)
+            except Exception as exc:  # e.g. missing CUDA library or out of GPU memory
+                logger.warning("Whisper GPU load failed (%s); using CPU", type(exc).__name__)
+                _GPU_STATE["usable"] = False
         return WhisperModel(str(path), device="cpu", compute_type="int8", cpu_threads=4,
                             num_workers=1, local_files_only=True)
 
@@ -225,12 +308,24 @@ class SpeechTranscriber:
             return self._model, name, None
         if not self._files_ready(path):
             note = "arabic_model_missing"
+        elif monotonic() < self._arabic_low_until:
+            note = "arabic_model_skipped_low_memory"  # decided moments ago; keep Base resident
+        elif (early := self._gpu_too_full_for_arabic()) is not None:
+            note = early
         else:
             self._release()  # free the primary model before measuring/allocating
             available, commit = available_memory(), available_commit()
             required = (path / "model.bin").stat().st_size + ARABIC_MEMORY_MARGIN
-            if (available is not None and available < required) or (commit is not None and commit < ARABIC_MIN_COMMIT):
+            vram = free_gpu_memory() if whisper_device()[0] == "cuda" else None
+            if vram is not None:
+                # GPU: the weights live in VRAM; host RAM need is small (measured). Next to the
+                # resident Qwen (~4.7 GB of 6 GB) Small must still fit in free video memory.
+                low = vram < ARABIC_MIN_VRAM or (available is not None and available < ARABIC_MEMORY_MARGIN)
+            else:
+                low = (available is not None and available < required) or (commit is not None and commit < ARABIC_MIN_COMMIT)
+            if low:
                 note = "arabic_model_skipped_low_memory"
+                self._arabic_low_until = monotonic() + ARABIC_RECHECK_SECONDS
             else:
                 try:
                     return self._activate(path), name, None
@@ -240,6 +335,20 @@ class SpeechTranscriber:
                     note = "arabic_model_load_failed"
         logger.warning("Arabic speech model unavailable (%s); using %s", note, self.model_name)
         return self._get_model(), self.model_name, note
+
+    def _gpu_too_full_for_arabic(self) -> str | None:
+        """On the GPU, decide BEFORE unloading Base: if Small cannot fit even with Base's share
+        freed, return the low-memory note (Base stays resident); otherwise None."""
+        if whisper_device()[0] != "cuda":
+            return None
+        vram = free_gpu_memory()
+        if vram is None:
+            return None
+        resident = BASE_RESIDENT_VRAM if self._model is not None and _device(self._model) == "cuda" else 0
+        if vram + resident < ARABIC_MIN_VRAM:
+            self._arabic_low_until = monotonic() + ARABIC_RECHECK_SECONDS
+            return "arabic_model_skipped_low_memory"
+        return None
 
     def transcribe(self, data: bytes, *, language: str | None = None) -> TranscriptionResponse:
         if language not in {None,'en','fr','ar'}:
@@ -251,8 +360,12 @@ class SpeechTranscriber:
 
         started = perf_counter()
         # One transcription at a time per process; also prevents duplicate model loads.
+        waited = monotonic()
         with self._lock:
+            locked = monotonic()
+            before = self._loaded
             audio = decode_audio(data)
+            decoded = monotonic()
             text = ""
             hint=language
             language = None
@@ -262,8 +375,8 @@ class SpeechTranscriber:
                     model, used, note = self._get_arabic_model()
                 else:
                     model, used = self._get_model(), self.model_name
-                try:
-                    segments, info = model.transcribe(
+                def run(current):
+                    segments, info = current.transcribe(
                         audio,
                         task="transcribe",
                         language=hint,
@@ -274,16 +387,89 @@ class SpeechTranscriber:
                         vad_filter=False,
                     )
                     # Whisper returns a generator: inference finishes during iteration.
-                    text = " ".join(segment.text.strip() for segment in segments).strip()
-                    language = info.language if text else None
+                    found = " ".join(segment.text.strip() for segment in segments).strip()
+                    return found, (info.language if found else None)
+                try:
+                    text, language = run(model)
                 except Exception as exc:
-                    logger.exception("Whisper transcription failed")
-                    raise TranscriptionError(500, "Transcription failed. Check server logs and retry.") from exc
+                    if _device(model) != "cuda":
+                        logger.exception("Whisper transcription failed")
+                        raise TranscriptionError(500, "Transcription failed. Check server logs and retry.") from exc
+                    # GPU runtime failure: same model and audio once more on CPU (reported).
+                    logger.warning("Whisper GPU transcription failed (%s); retrying on CPU", type(exc).__name__)
+                    _GPU_STATE["usable"] = False
+                    path = self._loaded
+                    self._release(); self._wrappers.pop(path, None)
+                    try:
+                        model = self._activate(path)
+                        text, language = run(model)
+                    except Exception as retry:
+                        logger.exception("Whisper transcription failed")
+                        raise TranscriptionError(500, "Transcription failed. Check server logs and retry.") from retry
 
+        loaded_now = self._loaded is not None and self._loaded != before
         return TranscriptionResponse(
             text=text,
             language=language,
             transcription_seconds=round(perf_counter() - started, 3),
             model=used,
             model_note=note,
+            device=None if used is None else ("gpu" if _device(self._model) == "cuda" else "cpu"),
+            # Where the time went: waiting for another transcription/warm-up, audio decoding, model.
+            breakdown={"wait": round(locked - waited, 3), "decode": round(decoded - locked, 3), "model_loaded_now": loaded_now,
+                       "model": round(monotonic() - decoded, 3), "audio_seconds": round(len(audio) / SAMPLE_RATE, 2)},
         )
+
+    def on_gpu(self) -> bool:
+        return self._model is not None and _device(self._model) == "cuda"
+
+    def move_to_cpu(self) -> None:
+        """Free the GPU for Qwen: later loads use the CPU (same model, about 1 s per question)."""
+        with self._lock:
+            _GPU_STATE["usable"] = False
+            path = self._loaded
+            self._release()
+            self._wrappers.clear()
+            if path is not None:
+                try:
+                    self._activate(path)
+                except Exception as exc:
+                    logger.warning("Whisper CPU reload failed: %s", type(exc).__name__)
+
+    def status(self) -> dict:
+        return {"model": None if self._loaded is None else self._loaded.name,
+                "device": None if self._model is None else ("gpu" if _device(self._model) == "cuda" else "cpu"),
+                "gpu_allowed": _GPU_STATE["usable"]}
+
+    def nudge(self) -> None:
+        """Run the resident model once on 0.5 s of silence if it is idle (wakes the GPU clocks).
+
+        Never loads or swaps a model and never waits for a real transcription.
+        """
+        if self._model is None or not self._lock.acquire(blocking=False):
+            return
+        try:
+            list(self._model.transcribe(np.zeros(SAMPLE_RATE // 2, dtype=np.float32), beam_size=1, best_of=1,
+                                        temperature=0.0, condition_on_previous_text=False, vad_filter=False)[0])
+        except Exception as exc:
+            logger.warning("Whisper nudge failed: %s", type(exc).__name__)
+        finally:
+            self._lock.release()
+
+    def warm(self, language: str | None = None) -> None:
+        """Load the model the session will use and run it once on silence (first call is slower).
+
+        Called when a live session starts, so the first question does not pay the load. An
+        Arabic session warms the Arabic model (measured first load 5.1 s on the GPU).
+        """
+        silence = np.zeros(SAMPLE_RATE, dtype=np.float32)
+        self.wanted = language  # the newest request wins, whatever order concurrent warm-ups run in
+        with self._lock:
+            language = getattr(self, "wanted", language)
+            try:
+                model = (self._get_arabic_model()[0] if language == "ar" and self.arabic is not None
+                         else self._get_model())
+                list(model.transcribe(silence, beam_size=1, best_of=1, temperature=0.0,
+                                      condition_on_previous_text=False, vad_filter=False)[0])
+            except Exception as exc:  # the first real question reports any error itself
+                logger.warning("Whisper warm-up failed: %s", type(exc).__name__)

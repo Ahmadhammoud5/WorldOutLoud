@@ -141,3 +141,19 @@
   .wl-big { min-width: 100%; }
   .wl-diag { grid-template-columns: 1fr; }
 }
+
+/* Privacy: the raw camera element is sampled but never shown; the server's redacted copy is. */
+.wl-video .wl-raw-video { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.wl-video .wl-preview { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+.wl-video .wl-preview-wait { color: #fff; display: grid; place-items: center; height: 100%; margin: 0; padding: 12px; text-align: center; }
+/* Long device labels / diagnostics must never widen the page on phones. */
+.wl-toggles select { max-width: 100%; min-width: 0; }
+.wl-toggles label { min-width: 0; flex-wrap: wrap; }
+.wl-panel { overflow-wrap: anywhere; min-width: 0; }
+.wl-evidence { display: block; max-width: 100%; overflow-x: auto; }
+/* Exact frame an answer used (verifies preview and answer correspond). */
+.wl-evidence-frame { margin: 8px 0 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.wl-evidence-frame img { width: 160px; max-width: 45%; height: auto; border-radius: 8px; border: 1px solid var(--border); }
+.wl-evidence-frame figcaption { font-size: 0.9rem; color: var(--muted); flex: 1 1 160px; min-width: 0; }
+
+.wl-diag .wl-inline { display: flex; gap: .4rem; align-items: center; margin-top: .3rem; }

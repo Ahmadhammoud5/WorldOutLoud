@@ -20,7 +20,7 @@ export interface VadOptions {
   continueRatio: number;  // lower hysteresis threshold while speaking
 }
 export const defaultVad: VadOptions = {
-  frameMs: 20, calibrationMs: 600, startMs: 200, endSilenceMs: 1000, minSpeechMs: 400,
+  frameMs: 20, calibrationMs: 600, startMs: 200, endSilenceMs: 800, minSpeechMs: 400,
   maxUtteranceMs: 25000, preRollMs: 400, minRms: 0.01, startRatio: 3, continueRatio: 1.8,
 };
 export type VadEvent =

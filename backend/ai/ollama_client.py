@@ -32,10 +32,51 @@ class AssistantError(Exception):
         self.status_code = status_code
 
 
+KEEP_ALIVE = "30m"
+
+
 class VisualAssistant:
     def __init__(self, client: AsyncClient, model: str) -> None:
         self.client = client
         self.model = model
+
+    async def placement(self) -> dict:
+        """Where Ollama holds this model now: {"loaded", "gpu_fraction"} (None when unknown).
+
+        Measured on the RTX 3060: fully on the GPU an answer took 1.07 s; loaded while other
+        programs held video memory, Ollama put 22% of the layers on the CPU and the same answer
+        took 15.3 s. The split is decided at load time and kept for the keep-alive period.
+        """
+        try:
+            listing = await self.client.ps()
+        except Exception:
+            return {"loaded": None, "gpu_fraction": None}
+        for model in getattr(listing, "models", []) or []:
+            if model.model == self.model or model.name == self.model:
+                size = float(model.size or 0)
+                return {"loaded": True, "gpu_fraction": round(float(model.size_vram or 0) / size, 3) if size else None}
+        return {"loaded": False, "gpu_fraction": None}
+
+    async def reload(self) -> None:
+        """Unload and load again, so Ollama places the model with the video memory free now."""
+        try:
+            await self.client.generate(model=self.model, prompt="", keep_alive=0)
+        except Exception:
+            pass
+        await self.warm()
+
+    async def warm(self) -> None:
+        """Load the model and its vision encoder before the first question (no answer kept)."""
+        from io import BytesIO
+        from PIL import Image
+        buffer = BytesIO()
+        Image.new("RGB", (64, 64), (128, 128, 128)).save(buffer, "JPEG")
+        tiny = buffer.getvalue()
+        try:
+            await self.client.chat(model=self.model, messages=[{"role": "user", "content": "Hi", "images": [tiny]}],
+                                   stream=False, options={"num_predict": 1, "num_ctx": 4096}, keep_alive=KEEP_ALIVE)
+        except Exception:  # warm-up only; a real question reports its own error
+            pass
 
     async def answer(self, image: bytes, question: str, max_tokens: int = 160) -> str:
         try:
@@ -47,7 +88,9 @@ class VisualAssistant:
                 ],
                 stream=False,
                 options={"temperature": 0.2, "num_predict": max_tokens, "num_ctx": 4096},
-                keep_alive="5m",
+                # 30 min (was 5): a question after a quiet spell no longer reloads the model
+                # (measured cold call 6-9 s vs 1.1-1.2 s warm on the RTX 3060).
+                keep_alive=KEEP_ALIVE,
             )
         except httpx.TimeoutException as exc:
             raise AssistantError(

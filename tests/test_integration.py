@@ -122,6 +122,15 @@ class FixtureDetector:
         return [Detection("chair", .8, [1., 2., 20., 30.])]
 
 
+class FixturePrivacy:
+    """Masks a known 'face' region so stored/served bytes can be checked (no model weights)."""
+    pose = None
+    def redact(self, bgr, persons=()):
+        from backend.integration.privacy import MASK_COLOUR, Redaction
+        output = bgr.copy(); output[20:60, 30:90] = MASK_COLOUR
+        return Redaction(output, [(30, 20, 90, 60, "face")], faces=1)
+
+
 class FixtureOCR:
     def __init__(self, language): self.language = language
     def initialize(self): pass
@@ -139,7 +148,8 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 self.connection.execute(Path("backend/integration/schema.sql").read_text())
         self.clock = time.time()
         self.worker_factory = lambda settings: SessionWorker(settings, database_factory=IsolatedDatabase,
-                detector_factory=FixtureDetector, extractor_factory=FixtureOCR, clock=lambda:self.clock)
+                detector_factory=FixtureDetector, extractor_factory=FixtureOCR, clock=lambda:self.clock,
+                privacy_factory=FixturePrivacy)
         original = IntegrationService
         self.enterContext(patch.dict(os.environ, {"WOL_INTEGRATION_ENABLED":"1", "WOL_API_KEY":"k"*32,
                                                  "WOL_DETECTOR":"yolo26n", "WOL_OCR_ENABLED":"1"}))
@@ -160,16 +170,28 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         self.assertEqual(response.status_code,201,response.text)
         return response.json()
 
+    def saved(self, sequence=1):
+        """Ingest one frame, let background OCR finish, return the frame id it was saved under.
+
+        Frames are no longer written on arrival: a new scene is saved once OCR read text on it
+        (the fixture OCR always reads "Room 204") or as a periodic keyframe.
+        """
+        reply = self.ingest(sequence)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        for _, _, future in self.client.app.state.integration.worker.ocr_pending:
+            future.result(timeout=10)
+        rows = self.client.get(self.prefix+"/frames",headers=self.auth).json()
+        self.assertTrue(rows, "the candidate with readable text must have been saved")
+        return reply, rows[0]["id"]
+
     def ingest(self, sequence=1):
         return self.client.post(self.prefix+"/frames", headers=self.auth,
                files={"image":("frame.jpg",self.jpeg,"image/jpeg")},
                data={"sequence":sequence,"sampled_at":self.clock})
 
     def test_actual_pipeline_persistence_ocr_coordinates_and_scoped_search(self):
-        reply = self.ingest()
-        self.assertEqual(reply.status_code,200,reply.text)
-        self.assertTrue(reply.json()["stored"])
-        fid = reply.json()["id"]
+        reply, fid = self.saved()
+        self.assertEqual(reply.json()["reason"],"candidate_reading_text")  # not written on arrival
         rows = self.client.get(self.prefix+"/frames?text=room&objects=chair",headers=self.auth).json()
         self.assertEqual([r["id"] for r in rows],[fid])
         self.assertEqual(rows[0]["ocr_evidence"]["lines"][0]["coordinates"][0],[1.,2.])
@@ -179,6 +201,13 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         self.assertEqual(preview.headers["cache-control"],"no-store")
         with Image.open(BytesIO(preview.content)) as image:
             self.assertEqual(image.size,(240,160))
+            # The bytes actually saved in PostgreSQL and served are the redacted copy.
+            masked = np.asarray(image.convert("RGB"))[25:55, 35:85].astype(int)
+            self.assertLess(np.abs(masked - 110).mean(), 6)
+        stored = self.client.get(self.prefix+"/live",headers=self.auth)
+        with Image.open(BytesIO(stored.content)) as image:
+            self.assertLess(np.abs(np.asarray(image.convert("RGB"))[25:55, 35:85].astype(int) - 110).mean(), 6)
+        self.assertEqual(reply.json()["privacy"]["status"],"redacted")
 
     def test_ownership_and_tls_consent_limits_and_duplicate_sequences(self):
         self.assertEqual(self.client.get("http://testserver"+self.prefix,headers=self.auth).status_code,400)
@@ -193,7 +222,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         self.assertEqual(self.client.post(self.prefix+"/frames",headers={**self.auth,"Content-Length":str(22*1024*1024)}).status_code,413)
 
     def test_current_and_historical_provider_use_existing_speech_vision_workflow(self):
-        fid = self.ingest().json()["id"]
+        _, fid = self.saved()
         transcript = TranscriptionResponse(text="What did the sign say?",language="en",transcription_seconds=.1)
         with patch("backend.speech.transcriber.SpeechTranscriber.transcribe",return_value=transcript):
             with patch("backend.ai.ollama_client.VisualAssistant.answer",new_callable=AsyncMock,return_value="Fixture answer") as answer:
@@ -229,15 +258,35 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         worker = self.client.app.state.integration.worker
         # Pipeline.add has already inserted frame/objects and advanced its selector;
         # a later OCR-evidence write must roll back SQL and discard that selector.
-        with patch.object(worker.db, 'save_evidence', side_effect=RuntimeError('PRIVATE recording details')):
+        # Saving now happens after OCR, off the live path: a failing write is rolled back and
+        # logged by type only; live frames, warnings and later saves continue.
+        with patch.object(worker.db, 'add', side_effect=RuntimeError('PRIVATE recording details')):
             failed = self.ingest()
-        self.assertEqual(failed.status_code,503)
+            for _, _, future in worker.ocr_pending:
+                future.result(timeout=10)
+            self.assertEqual(self.client.get(self.prefix+'/frames',headers=self.auth).json(),[])
+        self.assertEqual(failed.status_code,200)
         self.assertNotIn('PRIVATE',failed.text)
-        self.assertEqual(self.client.get(self.prefix+'/frames',headers=self.auth).json(),[])
-        self.assertEqual(self.client.get(self.prefix+'/live',headers=self.auth).status_code,404)
-        retried = self.ingest()
+        self.assertEqual(self.client.get(self.prefix+'/live',headers=self.auth).status_code,200)
+        self.clock += 2
+        retried = self.ingest(2)  # same pixels: a duplicate for memory, but live processing continues
         self.assertEqual(retried.status_code,200,retried.text)
-        self.assertTrue(retried.json()['stored'])
+        self.assertEqual(retried.json()["awareness"]["status"],"active")
+
+    def test_failed_background_ocr_storage_rolls_back_without_blocking_ingestion(self):
+        worker = self.client.app.state.integration.worker
+        self.ingest()
+        for _, _, future in worker.ocr_pending:
+            future.result(timeout=10)
+        # The candidate is saved together with its OCR evidence. A failing evidence write rolls
+        # back the whole save (no frame without its evidence) and must not block later frames.
+        with patch.object(worker.db, 'save_evidence', side_effect=RuntimeError('PRIVATE recording details')):
+            rows = self.client.get(self.prefix+'/frames',headers=self.auth)
+        self.assertEqual(rows.status_code,200)
+        self.assertEqual(rows.json(),[])
+        self.assertEqual(worker.ocr_pending,[])
+        self.clock += 2
+        self.assertEqual(self.ingest(2).status_code,200)
 
     def test_invalid_timestamp_encoding_and_chunked_body_are_bounded(self):
         response = self.client.post(self.prefix+'/frames',headers=self.auth,
@@ -252,7 +301,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         self.assertEqual(response.status_code,413)
 
     def test_expiry_abstains_and_sweep_deletes_only_integration_owned_data(self):
-        self.ingest()
+        self.saved()
         worker = self.client.app.state.integration.worker
         # A standalone teammate observation must survive session cleanup.
         worker.db.connection.execute("UPDATE frames SET stream='standalone' WHERE stream=%s",(self.sid,))

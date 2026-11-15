@@ -12,10 +12,264 @@ build passed. The user reports real obstacle alerts at approximately 1–2 metre
 this is an observed test result, not calibrated distance measurement. Model/device
 benchmarks and PostgreSQL integration tests were not rerun for publication.
 
-Remaining review finding: the backend can deliver two distinct obstacle alerts in
-one frame, but `LiveAssistant.onAwareness` currently consumes only `alerts[0]`.
+Remaining review finding (fixed in session 4 below): the backend can deliver two distinct obstacle alerts in
+one frame, but `LiveAssistant.onAwareness` consumed only `alerts[0]`.
 The second simultaneous warning can therefore be omitted. This is recorded for
 the user's next improvements discussion; publication preserves the tested code.
+
+## Claude Code session 7: preview false masks and slow spoken replies (2026-11-15, late)
+
+Still uncommitted on `integration/full-system`. No new downloads, no cloud services.
+
+### Face masks in the preview (details: PRIVACY.md §8)
+
+- **Causes:**
+  - BlazeFace false positives at 0.4;
+  - BlazeFace read stale camera frames from `<video>`, so boxes were misplaced;
+  - server regions stayed at stale positions and grew up to 2.3× while the
+    camera moved;
+  - after fast turns, regions from the old view were drawn on the new one.
+- **Fix** (`smoothPreview.ts`):
+  - motion and detection run on the canvas pixels actually displayed;
+  - camera-motion following via 80×45 thumbnails (browser only);
+  - the last masked frame is held when the view changed;
+  - BlazeFace ≥ 0.75 on alternate frames;
+  - a whole-step main-thread budget;
+  - fail closed by restoring the last masked frame or plain grey.
+- **Backend:** only diagnostics (`privacy.masks` with a reason per region).
+- **Result** (real GPU Chrome and backend, frame-numbered test video):
+  - false masking in views without faces 7.96% → 1.29%;
+  - faces ≥ 32 px covered 59% → 85%;
+  - preview median 19 fps;
+  - AI analysis 2.6 /s.
+
+### Spoken replies (details: PERFORMANCE.md §7)
+
+- **`gpu_budget.py`:** Qwen is kept fully on the GPU. A split Qwen was measured
+  at 15.3 s per answer vs 1.07 s. `GET /sessions/{id}/runtime` and
+  `vision_gpu_fraction` were added.
+- **Arabic:** no Whisper unload/reload per question (about 1 s saved).
+- **OCR subprocess:** below-normal priority. 10-minute p95 request time
+  4.5 → 2.7 s.
+- **Diagnostics:** per-stage voice timing, warning waits, and Qwen/Whisper
+  placement.
+- **Perceived wait** (end of speech → sound): 2.5–3.3 s median. The 1.4 s target
+  is not reached without accuracy trade-offs, which await a decision.
+
+### Tests
+
+- **Python:** 322 OK (19 skipped).
+- **Frontend:** 90/90, TypeScript, build.
+- **Other checks:** `pip check`, `git diff --check`, `node --check`.
+- **PostgreSQL container suite:** not rerun; storage code was unchanged this
+  session.
+
+### Blocked
+
+- Physical camera (C270), real faces in a room, a physical microphone and
+  speakers.
+- iPhone/Xcode.
+- Arabic latency after the fix, in the browser: the synthetic camera failed to
+  start in that run.
+
+## Claude Code session 6: precise face masks, smooth preview, event-driven storage (2026-11-15, night)
+
+Still uncommitted on `integration/full-system`.
+
+### Downloads (all pinned and verified)
+
+- `@mediapipe/tasks-vision@1.1.1` (Apache-2.0): its npm integrity was verified.
+  `package.json` and `package-lock.json` gain one dependency each (minimal diff).
+- `blaze_face_short_range.tflite` (sha256 `b4578f35…`) and the WebAssembly runtime,
+  under ignored `web/dashboard/public/models/mediapipe`. Re-create them with
+  `provision_assistive_models`.
+- Evaluation photos, all local and ignored:
+  - 166 Commons hard negatives (`data/audit/negatives`);
+  - a 30 fps moving-faces video.
+
+### Implemented
+
+- **Face masks** (`privacy.select_faces`, `plausible_head`):
+  - weak YuNet detections need person corroboration unless they are small;
+  - per-mask diagnostics (`privacy.candidates`).
+- **Smooth preview** (`smoothPreview.ts`):
+  - on-device BlazeFace plus server regions, drawn and masked in one step;
+  - runs once per camera frame with a main-thread budget;
+  - CPU fallback;
+  - falls back to server frames.
+- **Diagnostics:** preview/camera/AI rates and proposed masks.
+- **Event-driven memory:** candidates are saved after OCR only with text, or as
+  20 s keyframes; JPEG quality 85; failed saves roll back.
+- **Tools:**
+  - `evaluate_face_precision`;
+  - `benchmark_image_storage`;
+  - `evaluate_capture_settings`;
+  - `WOL_KEYFRAME_INTERVAL` for audits;
+  - a moving-preview screenshot.
+
+### Verified
+
+- **Python:** see the final counts below.
+- **PostgreSQL suite:** passing, with tests adapted to save-after-OCR.
+- **Frontend:** 86/86, build.
+- **Face precision:** false-mask images 47 → 30, masked object area 3.85% → 1.21%,
+  face coverage 96.1% → 96.0%.
+- **Privacy end to end:** 62/64.
+- **Preview:** 19–20 fps.
+- **Storage:** 567 → 71–77 images, about 111 MiB → about 7 MB.
+- **Memory:** 38/39.
+
+### Blocked
+
+- Real camera (C270 unplugged).
+- iPhone/Xcode.
+- Physical tests with people and round objects.
+
+## Claude Code session 5: real-time performance (2026-11-15, evening)
+
+Still uncommitted on `integration/full-system`. Nothing was downloaded; GPU
+Whisper uses the CUDA 12 cuBLAS that Ollama already installs. The details are in
+`PERFORMANCE.md`.
+
+### Implemented
+
+- **Parallel fast path** (`SessionWorker.analyse`): object detection, YuNet and
+  pose run concurrently.
+- **Timing.** `timings_ms` is returned per frame and shown in Diagnostics.
+- **Startup.** Models warm up when the worker starts.
+- **Decoding.** OpenCV decoding, with PIL kept for EXIF rotation.
+- **Browser pacing.** Frames are paced from the start of each sample, every
+  400 ms while alerts are on. The full interval applies after a busy sample.
+  One frame is in flight at a time.
+- **Whisper on GPU** (`WOL_WHISPER_DEVICE`):
+  - automatic CPU fallback;
+  - the VRAM rule for Arabic Small;
+  - a warm-up for the session language (newest wins);
+  - the `/prepare` nudge when speech starts;
+  - `speech_device` and `speech_breakdown` in each answer.
+- **Qwen.** Warm-up at Live start, and `keep_alive` of 30 min.
+- **Piper** synthesis runs off the frame worker.
+- **End of speech** is now 0.8 s.
+- **Grounding.**
+  - A current frame is at most 3 s old (was 5 s).
+  - Each answer shows a thumbnail of the exact frame used, with its sequence
+    number, capture time and age.
+  - No detector-hint bias was found on door and stairs photos.
+- **Memory.** An exact-OCR-word bonus in ranking (post hoc, documented).
+- **Tools.** `benchmark_pipeline.py`, which also has a `--sequential`
+  before-mode.
+
+### Verified
+
+- **Python:** 311 tests OK, 19 skipped.
+- **Frontend:** 83/83, TypeScript, build.
+- **Before/after:** see the table in `PERFORMANCE.md`.
+- **Privacy end to end:** 63/65.
+- **Awareness benchmark:** 0 false person, 0 false "closer".
+- **Memory:** re-run; held-out 20/23.
+
+### Blocked
+
+- **Real camera:** the C270 was unplugged and the Integrated Camera is
+  unavailable. No real-camera, speaker or iPhone timing.
+
+## Claude Code session 4: privacy, smarter detection, event memory (2026-11-15)
+
+**Branch.** `integration/full-system` was fast-forwarded to the merged `develop`
+(216962f, PR #2; identical tree, no new commit). Everything below is
+**uncommitted**. No push, merge, branch, reset or history rewrite. The user's
+server on 8443 was left running; verification used port 8447 and disposable
+PostgreSQL schemas.
+
+**The `alerts[0]` finding above is fixed**: every alert of a frame is spoken.
+
+### Models downloaded (explicitly authorized; pinned with SHA-256)
+
+Re-verify with `python -m tools.integration.provision_assistive_models`.
+
+| Model | Size | Use |
+| --- | --- | --- |
+| OpenCV YuNet 2023mar (MIT) | 0.23 MB | Face privacy (required) |
+| YOLO26n-pose (Ultralytics v8.4.0) | 7.9 MB | Head masks and person verification (required) |
+| YOLOE-26n-seg-pf (Ultralytics v8.4.0) | 16 MB | Door relation for memory only (optional) |
+| multilingual-E5-small int8 ONNX (intfloat, MIT, rev 614241f6) | 118 MB + tokenizer | Memory search (optional) |
+| RF-DETR Nano ONNX (Apache-2.0) | 108 MB | **Benchmark only, rejected.** Not used at runtime. |
+
+Evaluation data, local only and never committed:
+- WIDER FACE val (363 MB, CC BY-NC-ND);
+- 166 openly licensed Wikimedia Commons photos, with sources in
+  `data/audit/commons/sources.json`.
+
+### Implemented
+
+- **Face privacy** (`privacy.py`, worker, routes, legacy `/ask` in session mode,
+  dashboard preview). Fail closed. Raw pixels exist only on the camera client,
+  in the TLS upload and briefly in worker memory. See `PRIVACY.md`.
+- **Awareness v3** (`awareness.py`, `motion.py`):
+  - pose-verified persons;
+  - "something is very close" for unverified or large close-ups, as an 8 s
+    state;
+  - camera-motion-aware "getting closer", which needs growth within steady
+    frames and is never triggered by a scene cut;
+  - pan-following tracks;
+  - containment matching for fast approach.
+
+  See `OBSTACLE_AWARENESS.md` §7.
+- **Event memory** (`events.py`, `memory.py`, `doors.py`, `embeddings.py`,
+  `wol_events`):
+  - sightings, door-likeness, hybrid ranking and ambiguity lists;
+  - grounded quotes, and spoken "not recorded" answers;
+  - event frames protected from pruning.
+
+  See `VISUAL_MEMORY.md`.
+- **Frontend:**
+  - every warning spoken;
+  - redacted preview, raw `<video>` never shown;
+  - Face privacy status;
+  - memory citation under answers;
+  - diagnostics for pose checks and camera motion;
+  - phone overflow fix.
+- **Fixed while verifying:**
+  - **OCR evidence.** A failing evidence write retried forever and blocked all
+    ingestion. It now rolls back once and continues.
+  - **Pose gating.** It missed a large profile face; pose now runs on every
+    frame.
+  - **Masks clipping text.** Duplicate head masks clipped an adjacent sign; they
+    are now skipped.
+  - **Scene cuts.** A cut produced a false "getting closer".
+- **Performance:**
+  - YuNet at 960 px (94.8% vs 94.9% coverage at webcam scale);
+  - same-frame detections reused for stored frames (saves one YOLO pass).
+- **Tools:**
+  - `evaluate_privacy`, `make_privacy_video` and `verify_local
+    --privacy-audit`;
+  - `evaluate_awareness` (also replays a real clip with `--video`);
+  - `evaluate_open_vocabulary`;
+  - `evaluate_memory` (with `--rerank`);
+  - `provision_assistive_models`;
+  - launcher check for the privacy models.
+
+### Verified
+
+Results are in `PRODUCT_ACCEPTANCE.md` (2026-11-15 afternoon).
+
+- **Python:** 303 tests OK, 19 skipped.
+- **Disposable PostgreSQL suite:** 303 tests OK, including the database tests (`test_postgres --image postgres:17-alpine`).
+
+- **Frontend:** 83/83 tests, TypeScript, build, `node --check`.
+
+### Blocked or pending
+
+- **Real camera.** The C270 is unplugged and the Integrated Camera is
+  unavailable, so there was no real-camera run.
+- **Physical tests.** No supervised physical test with people, held objects or
+  printed signs.
+- **Audible check** on your speakers.
+- **iPhone / Xcode.**
+- **Mixed-script signs.** OCR reads one script per session.
+- **Not detected:** doors, stairs, curbs and drop-offs for warnings.
+- **Warning queue.** When several warnings arrive together, the two-item queue
+  can drop stale ones (shown on screen, not spoken).
 
 ## Claude Code session 3d: real-alert diagnosis + voice-first redesign (2026-11-15)
 

@@ -9,8 +9,14 @@ What it can and cannot say:
   the image, confirmed in >=2 of the last 3 usable frames of this stream.
 * "Ahead" only when the user declared the camera faces the walking direction;
   otherwise positions are relative to the camera view.
-* "Getting closer" = the same tracked box grew markedly over successive frames.
-  It is NOT a distance; monocular boxes give no calibrated metres.
+* A "person" is named only when the pose model finds a body structure in the
+  same box (head + shoulders, shoulders + hips, ...). Hands, arms and objects
+  held near the camera are often labelled "person" by the detector; they are
+  never announced as a person. A large unverified box in the centre becomes the
+  factual "something is very close to the camera" instead.
+* "Getting closer" = the same verified, uncut box grew steadily over three
+  frames while the measured camera motion was steady (motion.py). It is NOT a
+  distance and never claims who moved (user or object).
 * It never says a path is clear or safe. Nothing detected means nothing detected.
 * Stalled streams and unusable (black/dark/blurred) frames never reuse earlier
   detections; they report limited awareness instead.
@@ -69,6 +75,13 @@ REID_IOU = 0.2
 REID_SHIFT = 0.25         # max centre movement (image fraction) for a re-found, similar-sized box
 CLOSER_RATIO = 1.4        # box area growth since announcement that suggests approach
 MATCH_IOU = 0.3
+NEAR_FIELD = 0.6          # any obstacle box covering this much of the image: "something very close"
+NEAR_UNVERIFIED = 0.25    # an unverified "person" this large in the centre: "something very close"
+NEAR_COOLDOWN = 8.0       # s: "something very close" is a state; not repeated while it persists
+EDGE = 0.01               # a box this close to the left/right/top border is cut off (growth unreliable)
+KEYPOINT_VISIBLE = 0.5
+# Body-part groups used to verify a detected person (COCO keypoint indices).
+BODY_GROUPS = {'head': (0, 1, 2, 3, 4), 'shoulders': (5, 6), 'hips': (11, 12), 'legs': (13, 14, 15, 16)}
 
 PHRASES = {
     'en': {'forward': {'center': 'Careful, {a} is in the center ahead.', 'left': 'Careful, {a} is ahead on the left.',
@@ -85,6 +98,10 @@ PHRASES = {
            'view': {'center': 'انتبه، في {a} بنص الصورة.', 'left': 'انتبه، في {a} عيسار الصورة.', 'right': 'انتبه، في {a} عيمين الصورة.'},
            'closer': {False: 'انتبه، ال{a} عم يقرب على ما يبدو.', True: 'انتبه، ال{a} عم تقرب على ما يبدو.'}},
 }
+# Large unidentified/unverified box: factual, no class name, no movement claim.
+NEAR_PHRASES = {'en': 'Careful, something is very close to the camera.',
+                'fr': 'Attention, quelque chose est très près de la caméra.',
+                'ar': 'انتبه، في شي كتير قريب من الكاميرا.'}
 
 
 def normalized_box(box, width, height):
@@ -115,8 +132,46 @@ def direction(box):
     return 'left' if centre < 0.40 else 'right' if centre > 0.60 else 'center'
 
 
+def verify_person(box, poses):
+    """'verified' when a pose in the same box shows >= 2 body-part groups and >= 4 keypoints.
+
+    ``box``: pixel xyxy. ``poses``: objects with ``box`` (pixel xyxy) and ``keypoints``
+    (17 x [x, y, confidence]). A hand/arm close to the camera yields at most wrist/elbow
+    keypoints (no groups) and is reported 'no_body_structure'.
+    """
+    best = None
+    for pose in poses:
+        overlap = _overlap_smaller(box, pose.box)
+        if overlap >= 0.6 and (best is None or overlap > best[0]):
+            best = (overlap, pose)
+    if best is None:
+        return 'no_pose'
+    visible = [float(c) >= KEYPOINT_VISIBLE for c in best[1].keypoints[:, 2]]
+    groups = sum(any(visible[i] for i in members) for members in BODY_GROUPS.values())
+    return 'verified' if groups >= 2 and sum(visible) >= 4 else 'no_body_structure'
+
+
+def _overlap_smaller(a, b):
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return ix * iy / smaller if smaller > 0 else 0.0
+
+
+def truncated(box):
+    """Cut off by the left, right or top border (the bottom is normal for floor objects)."""
+    return box[0] <= EDGE or box[2] >= 1 - EDGE or box[1] <= EDGE
+
+
+def central(box):
+    x1, _, x2, _ = box
+    return BAND[0] <= (x1 + x2) / 2 <= BAND[1] or max(0.0, min(x2, BAND[1]) - max(x1, BAND[0])) >= 0.08
+
+
 def phrase(label, where, language, forward, closer=False):
     language = language if language in PHRASES else 'en'
+    if label == 'near':
+        return NEAR_PHRASES[language]
     noun = LABELS[label][LANG_INDEX[language]]
     words = PHRASES[language]
     if language == 'en':
@@ -144,6 +199,8 @@ class Track:
     areas: deque = field(default_factory=lambda: deque(maxlen=4))
     announced_area: float | None = None
     approach_announced: bool = False
+    # (area, camera steady, box cut off) per matched frame, for the "getting closer" decision
+    history: deque = field(default_factory=lambda: deque(maxlen=4))
 
 
 def area(box):
@@ -160,11 +217,14 @@ class AwarenessTracker:
         self.next_alert = 1
         self.last_frame: float | None = None
         self.stats = {'usable': 0, 'unusable': 0, 'alerts': 0}
+        self.near_seen: float | None = None   # last frame with a near-field candidate
+        self.near_announced: float | None = None
 
     def reset(self):
         self.tracks.clear()
         self.lost.clear()
         self.last_frame = None
+        self.near_seen = self.near_announced = None
 
     def unusable(self, captured_at, issue):
         """Black/dark/blurred frame: no observation; tracks age out instead of persisting."""
@@ -200,34 +260,66 @@ class AwarenessTracker:
                 return old
         return None
 
-    def update(self, detections, width, height, captured_at, language='en', forward=False):
+    def update(self, detections, width, height, captured_at, language='en', forward=False, poses=None, motion=None):
+        """One usable frame. ``poses``: pose-model people for this frame (None = pose unavailable,
+        persons are then accepted on detector confidence alone). ``motion``: CameraMotion.update()
+        for this frame (None = unknown: no "getting closer" claims)."""
+        from backend.integration.motion import steady as camera_steady
         if self.last_frame is not None and captured_at - self.last_frame > STALE_GAP:
             self.reset()  # stalled stream: earlier detections describe an old scene
         self.last_frame = captured_at
         self.stats['usable'] += 1
         self._expire(captured_at)
+        steady = camera_steady(motion)
+        # A frame whose camera motion could not be measured may be a cut/fast turn: only strict
+        # overlap continues a track then (a containment match would join two different scenes).
+        containment = motion is None or bool(motion.get('reliable'))
+        if motion and motion.get('reliable'):
+            # Follow a camera pan: expected track positions move with the background.
+            dx, dy = motion.get('dx', 0.0), motion.get('dy', 0.0)
+            for track in self.tracks:
+                x1, y1, x2, y2 = track.box
+                track.box = (x1 + dx, y1 + dy, x2 + dx, y2 + dy)
         candidates, relevant = [], []
         for detection in sorted(detections, key=lambda d: -float(d.confidence)):
             box = normalized_box(detection.box, width, height)
             confidence = float(detection.confidence)
+            size = area(box)
             entry = {'label': detection.label, 'confidence': round(confidence, 2), 'position': direction(box),
                      'box': [round(v, 3) for v in box]}
+            kind = detection.label
             if detection.label not in LABELS:
                 entry['decision'] = 'not_obstacle_class'
             elif confidence < MIN_CONFIDENCE.get(detection.label, DEFAULT_CONFIDENCE):
                 entry['decision'] = 'low_confidence'
-            elif not in_path(box):
-                entry['decision'] = 'outside_forward_area'
             else:
-                entry['decision'] = 'candidate'
-                relevant.append((detection.label, box, confidence, entry))
+                verified = False
+                if detection.label == 'person' and poses is not None:
+                    entry['verification'] = verify_person(detection.box, poses)
+                    verified = entry['verification'] == 'verified'
+                    if not verified:
+                        kind = 'near' if size >= NEAR_UNVERIFIED and central(box) else None
+                if kind is not None and kind != 'near' and not verified and size >= NEAR_FIELD and central(box):
+                    kind = 'near'  # fills the view: close-up classification is unreliable (a verified person keeps its name)
+                if kind is None:
+                    entry['decision'] = 'person_not_verified'
+                    self.stats['person_not_verified'] = self.stats.get('person_not_verified', 0) + 1
+                elif kind != 'near' and not in_path(box):
+                    entry['decision'] = 'outside_forward_area'
+                else:
+                    entry['decision'] = 'candidate'
+                    entry['kind'] = 'near_field' if kind == 'near' else 'named'
+                    relevant.append((kind, box, confidence, entry))
             candidates.append(entry)
         matched = set()
         for track in self.tracks:
             track.hits.append(False)
         for label, box, confidence, entry in relevant:
-            options = [t for t in self.tracks if t.label == label and t.id not in matched and iou(t.box, box) >= MATCH_IOU]
-            track = max(options, key=lambda t: iou(t.box, box), default=None)
+            threshold = 0.2 if label == 'near' else MATCH_IOU
+            # IoU, or one box mostly inside the other: a quickly growing (approaching) box keeps its track.
+            options = [t for t in self.tracks if t.label == label and t.id not in matched and
+                       (iou(t.box, box) >= threshold or (containment and _overlap_smaller(t.box, box) >= 0.7))]
+            track = max(options, key=lambda t: (iou(t.box, box), _overlap_smaller(t.box, box)), default=None)
             if track is None:
                 track = Track(self.next_track, label, box, captured_at)
                 self.next_track += 1
@@ -240,6 +332,7 @@ class AwarenessTracker:
             track.box, track.last_seen = box, captured_at
             track.hits[-1] = True
             track.areas.append(area(box))
+            track.history.append((area(box), steady, truncated(box)))
             matched.add(track.id)
             entry['track'] = track.id
         obstacles, due = [], []
@@ -251,18 +344,24 @@ class AwarenessTracker:
                 entry['decision'] = f'confirming {sum(track.hits)}/{CONFIRM_HITS}'
                 continue
             where = direction(track.box)
-            obstacles.append({'label': track.label, 'direction': where, 'track': track.id})
-            # Sustained growth (last two frames both well above the announced size).
-            closer = (track.announced_area is not None and not track.approach_announced and len(track.areas) >= 2
-                      and min(list(track.areas)[-2:]) >= CLOSER_RATIO * track.announced_area)
-            if track.announced_area is None or closer:
-                due.append((track, where, bool(closer), entry))
+            obstacles.append({'label': track.label, 'direction': where, 'track': track.id,
+                              'kind': 'near_field' if track.label == 'near' else 'named'})
+            closer, why = self._closer(track)
+            if why:
+                entry['growth'] = why
+            if track.label == 'near' and track.announced_area is None and self.near_announced is not None \
+                    and self.near_seen is not None and captured_at - self.near_announced <= NEAR_COOLDOWN:
+                # Same close-up situation continuing (its box grows and jumps, so tracks are unstable).
+                track.announced_area = area(track.box)
+                entry['decision'] = 'already_announced'
+            elif track.announced_area is None or closer:
+                due.append((track, where, closer, entry))
             else:
                 entry['decision'] = 'already_announced'
-        # Important first: approaching, then centre, then larger boxes. At most two are
-        # delivered per frame; the rest stay unannounced and are delivered on later frames
+        # Important first: approaching, then very close, then centre, then larger boxes. At most
+        # two are delivered per frame; the rest stay unannounced and are delivered on later frames
         # (a warning is never marked announced unless it was actually sent).
-        due.sort(key=lambda item: (not item[2], item[1] != 'center', -area(item[0].box)))
+        due.sort(key=lambda item: (not item[2], item[0].label != 'near', item[1] != 'center', -area(item[0].box)))
         alerts, texts = [], set()
         for track, where, closer, entry in due:
             text = phrase(track.label, where, language, forward, closer)
@@ -277,13 +376,47 @@ class AwarenessTracker:
             track.approach_announced |= closer
             track.announced_area = area(track.box)
             entry['decision'] = 'alert_closer' if closer else 'alert'
+            if track.label == 'near':
+                self.near_announced = captured_at
             alerts.append({'id': self.next_alert, 'label': track.label, 'direction': where,
                            'facing': 'forward' if forward else 'unknown', 'closer': closer,
+                           'kind': 'near_field' if track.label == 'near' else 'named',
                            'text': text, 'language': language})
             self.next_alert += 1
             self.stats['alerts'] += 1
+        if any(t.label == 'near' for t in self.tracks if t.id in matched):
+            self.near_seen = captured_at
+        elif self.near_seen is not None and captured_at - self.near_seen > NEAR_COOLDOWN:
+            self.near_announced = None  # the close-up situation ended: a new one is announced again
+        camera = None
+        if motion is not None:
+            camera = {'steady': steady, 'reliable': bool(motion.get('reliable')), 'reason': motion.get('reason'),
+                      **{key: motion[key] for key in ('shift', 'scale', 'rotation_deg') if key in motion}}
         return {'status': 'active', 'reason': None, 'facing': 'forward' if forward else 'unknown',
-                'obstacles': obstacles, 'alerts': alerts, 'candidates': candidates[:8], 'stats': dict(self.stats)}
+                'obstacles': obstacles, 'alerts': alerts, 'candidates': candidates[:8], 'stats': dict(self.stats),
+                'camera': camera, 'person_check': 'pose' if poses is not None else 'detector_only'}
+
+    def _closer(self, track):
+        """(closer?, why growth was not interpreted). Never for near-field boxes.
+
+        Requires an announced, named track whose last three matched frames grew steadily to
+        >= CLOSER_RATIO x the announced size, with the camera measured steady and the box not
+        cut off by the image border (a cut-off box grows as it enters the view).
+        """
+        if track.label == 'near' or track.announced_area is None or track.approach_announced:
+            return False, None
+        recent = list(track.history)[-3:]
+        areas = [item[0] for item in recent]
+        if len(recent) < 3 or min(areas[-2:]) < CLOSER_RATIO * track.announced_area:
+            return False, None
+        if not all(item[1] for item in recent):
+            return False, 'not_interpreted_camera_moving_or_unknown'
+        if any(item[2] for item in recent):
+            return False, 'not_interpreted_box_cut_off'
+        if not (areas[0] <= areas[1] * 1.05 and areas[1] <= areas[2] * 1.05) or areas[2] < 1.2 * areas[0]:
+            # Growth must happen DURING the steady frames (a scene cut makes a box larger at once).
+            return False, 'not_interpreted_inconsistent'
+        return True, None
 
 
 # Fixed, server-owned phrases the client may request by key (never client text).

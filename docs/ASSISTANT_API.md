@@ -343,13 +343,119 @@ design and measurements are in `docs/OBSTACLE_AWARENESS.md`.
   sentence and reports obstacles factually: never "path clear", distance
   unknown. The legacy route response shapes are unchanged.
 
+**Privacy, smarter awareness and event memory (2026-11-15).** Additive; details in
+`docs/PRIVACY.md`, `docs/OBSTACLE_AWARENESS.md` and `docs/VISUAL_MEMORY.md`.
+
+- **Face privacy (all session frames).** Every `POST /sessions/{id}/frames` image is
+  face-redacted (OpenCV YuNet + YOLO26n-pose head keypoints, solid grey masks) on the
+  worker before it is stored, kept as the live/current frame, read by OCR, returned
+  by `/frames/{fid}/image` or `/live`, or sent to Qwen. Snapshot questions
+  (`/sessions/{id}/assistant/ask` with `image`) and, when integration is enabled,
+  legacy `/ask` and `/assistant/ask` images are redacted the same way before the VLM.
+  The acknowledgement adds
+  `privacy: {status: redacted|failed, regions, faces, pose_heads, small_person_bands,
+  milliseconds, boxes (normalized), redacted_frames, refused_frames}` and `preview`:
+  a small base64 JPEG of the **redacted** frame for the supervisor preview (the
+  dashboard never displays raw camera video). **Fail closed:** if redaction fails the
+  frame is not stored or exposed (`stored:false`, `reason:privacy_failed`,
+  `preview:null`, current/live evidence cleared); obstacle warnings still run on the
+  in-memory pixels. Re-encoding also removes upload metadata (EXIF/GPS).
+- **Awareness.** Candidates may add `verification` (`verified`, `no_pose`,
+  `no_body_structure`) for people, `kind` (`named`, `near_field`) and `growth`
+  (`not_interpreted_camera_moving_or_unknown`, `not_interpreted_box_cut_off`,
+  `not_interpreted_inconsistent`). New decision `person_not_verified`. Alerts add
+  `kind`; a `near_field` alert has `label: "near"` and the fixed text "Careful,
+  something is very close to the camera." (fr/ar equivalents). `awareness` adds
+  `camera: {steady, reliable, reason, shift, scale, rotation_deg}` and
+  `person_check: pose|detector_only`.
+- **Event memory.** Sign/text observations become session events (table
+  `wol_events`, deleted with the session or its frame). For sign, door and room
+  questions in `mode=auto|historical`, the response adds
+  `memory: {event_id, text, kind, door, confidence, seen_at, ambiguous,
+  alternatives: [{event_id, text, seen_at}], reasons, semantic, events_considered}`;
+  `answer_source` is `memory` (stored OCR text quoted verbatim, or a clarifying
+  question listing the candidates when `ambiguous`) or `memory_not_recorded`
+  (a normal, spoken answer saying no matching sign was recorded; the current view
+  is never substituted). Other historical questions keep the previous lookup.
+
+**Responsiveness additions (2026-11-15, evening).** Additive. Measurements are in
+`docs/PERFORMANCE.md`.
+
+- **Frames.** The acknowledgement adds `timings_ms`, a per-stage server time for
+  that frame: `decode`, `models` (object detection, face detection and pose in
+  parallel), `redact_encode`, `prepare`, `memory_store`, `awareness`, `preview`,
+  `total`.
+- **Current frames are fresh.** A "current" frame is at most **3 s** old (was
+  5 s); status `current_max_age_seconds` is 3.
+- **Scoped ask.** The response adds:
+  - `evidence_preview`: a 320 px base64 JPEG thumbnail of the exact
+    **redacted** frame the answer used, so preview and answer can be checked
+    against each other;
+  - `speech_device`: `gpu` or `cpu`, where Whisper ran.
+- **Speech.** `/sessions/{id}/speech` behaviour is unchanged. Synthesis now runs
+  outside the frame worker. Access is still re-checked after synthesis.
+- **Warm-up.** Session creation and language changes warm Whisper (the Arabic
+  model for Arabic) and Qwen in the background. Qwen `keep_alive` is 30
+  minutes.
+- **Prepare.** `POST /sessions/{id}/prepare` (bearer, no body, returns 204) is
+  sent by the dashboard when speech starts. It wakes the resident Whisper model
+  and GPU on silence. No audio is sent, and it never loads or swaps a model.
+- **Question timing.** The scoped ask response adds `speech_breakdown`:
+  `{wait, decode, model, model_loaded_now, audio_seconds}`.
+- **Whisper device.** `WOL_WHISPER_DEVICE=auto|cpu|cuda`, default `auto`. It
+  uses the GPU when the CUDA 12 cuBLAS runtime is loadable, for example the copy
+  installed with Ollama, and otherwise the same model on CPU.
+
+**Memory saving and privacy diagnostics (2026-11-15, night).**
+
+- **Frames are no longer written on arrival.** The acknowledgement keeps
+  `stored`/`reason`, but `stored` is usually `false`. Reasons:
+  - `candidate_reading_text`: background OCR decides;
+  - `unchanged_scene`;
+  - `not_saved_no_new_information`;
+  - `keyframe` when saved at once without OCR.
+
+  A candidate is saved after OCR when text was read, or as a keyframe at most
+  every 20 s. Saved frames remain searchable through `GET /frames` as before.
+  Clients must not assume each acknowledged frame is in memory.
+- **`privacy.candidates`:** `[{source: yunet|pose_head, score, kept, box}]` for
+  every proposed mask (positions only).
+- **Smooth preview:** the dashboard uses the existing per-frame
+  `privacy.boxes`. No new endpoint.
+
+**Mask diagnostics and model placement (2026-11-15, late).** Additive fields
+only; existing fields and error forms are unchanged.
+
+- **`privacy.masks`:** one entry per masked region, in the same order as
+  `privacy.boxes`: `{source: face|pose_head|small_person, score, reason}`.
+  `reason` is one of `strong face score`, `small weak face (always masked)`,
+  `weak face corroborated by a person`, `head keypoints of a pose person`,
+  `small pose person: head band` or `small detector person: head band`.
+  Positions and scores only; no pixels.
+- **`GET /sessions/{id}/runtime`** (bearer) returns where the models run now:
+  `{qwen_loaded, qwen_gpu_fraction, whisper: {model, device, gpu_allowed},
+  notes: [{at, text}], checked_at}`. It is read-only (one Ollama `ps`, about
+  5 ms); it never reloads a model.
+- **GPU budget.** At Start Live, Qwen is loaded **first** and must be fully in
+  video memory; Whisper then uses the GPU only with at least 600 MB free.
+  Before each question, if Ollama reports Qwen partly on the CPU, Qwen is
+  reloaded; if it still does not fit and Whisper is on the GPU, Whisper moves to
+  the CPU and Qwen is reloaded again. The actions appear in `runtime.notes`.
+- **Scoped ask** adds `vision_gpu_fraction`: Qwen's share in video memory when
+  the question started (1.0 = fully on the GPU).
+- **Arabic on a full GPU.** When Whisper Small does not fit in free video
+  memory, Arabic uses Base with `speech_model_note:
+  arabic_model_skipped_low_memory` (unchanged), and the decision is now kept
+  for 30 s instead of being re-checked on every question.
+
 Optional `mode=auto` chooses current/historical **after transcription**. Explicit
 past phrases in English, French or Arabic invoke a session-scoped adapter over
 Mira's existing time/text/object search; otherwise current mode applies. The
 adapter examines at most100 rows within900 seconds (120 seconds for “just passed”
 phrases), prioritizes recorded object matches and readable stored OCR, and requires
 requested room numbers/quoted text to match. Numeric minute offsets select within
-45 seconds of that offset. It is a documented heuristic, not embedding search.
+45 seconds of that offset. Sign/door/room questions now use the event memory above
+(hybrid ranking with optional multilingual-E5 embeddings); this frame lookup remains for objects.
 Ambiguous/unsupported phrases may need explicit frame selection. There is never
 a historical fallback when a current question lacks fresh evidence. The initial
 validation seed can be stored pixels, but is not used for a current answer unless

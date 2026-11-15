@@ -21,6 +21,7 @@ from io import BytesIO
 
 from backend.assistant.frames import VisualFrame
 from backend.images import validate_image
+from backend.mira.detectors import Detection
 from backend.mira.pipeline import Pipeline
 from backend.mira.processing import Config, FrameSelector
 
@@ -28,28 +29,67 @@ logger = logging.getLogger(__name__)
 OCR_MAX_PENDING = 2  # stored frames waiting for background OCR; more are kept without text
 
 
-def run_ocr(extractor, image):
-    """Background OCR for one stored frame: (searchable text, full evidence)."""
+def run_ocr(extractor, image, doors=None, embedder=None):
+    """Background memory path for one stored (redacted) frame: (searchable text, evidence, extras).
+
+    Only when OCR found reliable text: door boxes (``None`` = no door detector) and a text
+    embedding for event retrieval. Nothing here blocks the live obstacle loop.
+    """
     from ocr import build_evidence
+    from backend.integration.events import sign_text
     started = time.perf_counter()
     lines = extractor.extract_text(image)
     evidence = build_evidence(lines, language=extractor.language, image_size=(image.shape[1], image.shape[0]),
                               processing_seconds=time.perf_counter() - started)
+    extras = {"doors": None, "vector": None, "vector_model": None}
+    sign, _, _ = sign_text(evidence)
+    if sign:
+        if doors is not None:
+            try:
+                extras["doors"] = doors.detect(image)
+            except Exception as exc:  # optional enrichment: the relation stays "unknown"
+                logger.error("Door detection failed: %s", type(exc).__name__)
+        if embedder is not None:
+            try:
+                from backend.integration.events import classify
+                extras["vector"] = embedder.embed([f"{classify(sign)[0].replace('_', ' ')}: {sign}"])[0]
+                extras["vector_model"] = "multilingual-e5-small-int8"
+            except Exception as exc:
+                logger.error("Text embedding failed: %s", type(exc).__name__)
     # Preserve all raw lines/polygons/confidences in the evidence payload.
     # Low-confidence hypotheses must not become searchable factual text.
-    return ' '.join(line.text for line in lines if line.confidence >= OCR_MIN_CONFIDENCE), evidence
+    return ' '.join(line.text for line in lines if line.confidence >= OCR_MIN_CONFIDENCE), evidence, extras
 from backend.integration.storage import SessionDatabase
 from backend.integration.selection import CalibratedFrameSelector
 
 # Current-view questions use the newest quality-checked live camera frame this old
 # or younger (capture time), whether or not visual memory selected it for storage.
-CURRENT_MAX_AGE = 5.0
+CURRENT_MAX_AGE = 3.0  # s; frames arrive every ~0.5 s, so an older "current" frame means a stalled stream
 # Visual memory: new scenes are stored as Mira selects them; an unchanged scene is
 # re-stored at most this often. Live questions no longer depend on this heartbeat.
 MEMORY_HEARTBEAT = 10.0
 # Rolling per-session memory; oldest frames not referenced by a question are pruned.
 MEMORY_FRAMES = 100
+# Text-free scenes are saved at most this often (object history such as "where was the chair?").
+KEYFRAME_INTERVAL = float(os.environ.get("WOL_KEYFRAME_INTERVAL", "20"))  # audits may lower it
+MEMORY_OBJECT_CONFIDENCE = 0.5  # objects saved with memory frames (Mira's detector threshold)
 OCR_MIN_CONFIDENCE = 0.7  # Summary/search policy, not a calibrated accuracy claim.
+
+
+def decode_jpeg(data):
+    """BGR pixels of an upright JPEG. OpenCV decoding is used unless the file carries an EXIF
+    orientation (phones), which PIL applies physically; browser canvas JPEGs carry none."""
+    with Image.open(BytesIO(data)) as decoded:
+        if decoded.format != "JPEG":
+            raise HTTPException(415, "Streaming requires actual JPEG bytes.")
+        orientation = decoded.getexif().get(0x0112, 1)
+        if orientation not in (None, 1):
+            return np.asarray(ImageOps.exif_transpose(decoded).convert("RGB"))[:, :, ::-1].copy()
+    import cv2
+    bgr = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise HTTPException(415, "Streaming requires actual JPEG bytes.")
+    return bgr
 
 
 def iso(stamp):
@@ -80,14 +120,24 @@ class IntegrationSettings:
 class SessionWorker:
     """All methods, including construction/close, run on the same worker thread."""
     def __init__(self, settings, database_factory=SessionDatabase, detector_factory=None,
-                 extractor_factory=None, clock=time.time):
+                 extractor_factory=None, clock=time.time, privacy_factory=None):
         self.settings, self.clock = settings, clock
         self.db = database_factory()
         self.pipelines, self.latest, self.extractors = {}, {}, {}
         self.current = {}  # sid -> newest quality-checked live frame (memory only)
         self.awareness = {}  # sid -> AwarenessTracker (live obstacle alerts, memory only)
+        self.motion = {}  # sid -> CameraMotion (previous small grayscale frame only, memory only)
+        self.privacy_stats = {}  # sid -> counters of redacted / refused frames (no pixels)
+        self.memory_stats = {}  # sid -> what the memory path saved and why (counts/bytes only)
         self.ocr_pending = []  # (sid, frame_id, future): background OCR for stored frames
         self.ocr_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wol-ocr-background")
+        # Fast path: object detection, face detection and pose are independent and release the
+        # GIL, so they run in parallel (measured 87 -> 59 ms median per frame, docs/PERFORMANCE.md).
+        self.fast_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="wol-fast")
+        threads = os.environ.get("WOL_TORCH_THREADS")
+        if threads:  # optional: fewer PyTorch threads leave CPU for Whisper/OCR (docs/PERFORMANCE.md)
+            import torch
+            torch.set_num_threads(int(threads))
         self.alerts = {}  # sid -> recent server-generated alert texts for speech, bounded
         self.alert_audio = {}  # (text, language) -> synthesized WAV, bounded
         self.synthesizer = None
@@ -108,9 +158,27 @@ class SessionWorker:
                         raise ValueError("Provision local yolo26n.pt before integration startup")
                     detector_factory = lambda: Detector("yolo26n", device="cpu", confidence=0.5)
                 self.detector = detector_factory()
+            # Face privacy is mandatory for live frames (fail closed: missing models stop startup).
+            if privacy_factory is None:
+                from backend.integration.privacy import FaceRedactor
+                privacy_factory = FaceRedactor
+            self.redactor = privacy_factory()
+            self.warm_models()
         except BaseException:
             self.db.close()
             raise
+
+    def warm_models(self):
+        """One dummy frame through detection, face detection and pose at startup: their first call
+        took ~2.4 s (measured), which would otherwise stall the first live frames and warnings."""
+        from backend.integration.privacy import FaceRedactor
+        if not isinstance(self.redactor, FaceRedactor):
+            return  # test fixtures
+        dummy = np.full((720, 1280, 3), 127, np.uint8)
+        try:
+            self.analyse(dummy)
+        except Exception as exc:  # the first real frame reports its own error
+            logger.error("Model warm-up failed: %s", type(exc).__name__)
 
     def sweep(self):
         now = self.clock()
@@ -179,7 +247,7 @@ class SessionWorker:
                 self.synthesizer = LocalSpeech()
             key = (NOTICES['restored'][language], language)
             if key not in self.alert_audio:
-                self.alert_audio[key] = self.synthesizer.synthesize(*key)
+                self.alert_audio[key] = self.synthesize_locked(*key)
         except Exception as exc:  # warm-up only; real requests report their own errors
             logger.error("Speech warm-up failed: %s", type(exc).__name__)
 
@@ -202,6 +270,9 @@ class SessionWorker:
         self.latest.pop(sid, None)
         self.current.pop(sid, None)
         self.awareness.pop(sid, None)
+        self.motion.pop(sid, None)
+        self.privacy_stats.pop(sid, None)
+        self.memory_stats.pop(sid, None)
         self.alerts.pop(sid, None)
         self.ocr_pending = [item for item in getattr(self, "ocr_pending", []) if item[0] != sid]
 
@@ -212,95 +283,237 @@ class SessionWorker:
             raise HTTPException(409, "Sequence and sampling time must increase. Start a new session after capture resets.")
         if not now - 10 <= captured_at <= now + 2:
             raise HTTPException(422, "Sampling time must be within ten seconds past and two seconds future of server time.")
+        timings, mark = {}, time.perf_counter()
+
+        def lap(name):
+            nonlocal mark
+            now_ = time.perf_counter()
+            timings[name] = round((now_ - mark) * 1000, 1)
+            mark = now_
         validate_image(image)
-        # Physically normalize EXIF before CV/OCR; stored boxes refer to prepared pixels.
-        with Image.open(BytesIO(image)) as decoded:
-            if decoded.format != "JPEG":
-                raise HTTPException(415, "Streaming requires actual JPEG bytes.")
-            bgr = np.asarray(ImageOps.exif_transpose(decoded).convert("RGB"))[:, :, ::-1].copy()
-        submitted = None
-
-        def recognize(prepared):
-            nonlocal submitted
-            if getattr(pipeline.selector, "last_reason", None) == "heartbeat":
-                # Unchanged scene re-saved for memory: its first ("new") frame already has the
-                # text; no text is copied, so no evidence is fabricated for this frame.
-                return ''
-            if len(self.ocr_pending) >= OCR_MAX_PENDING:
-                return ''  # OCR busy: never stall obstacle analysis; this frame keeps no text
-            # OCR (1.5-3.7 s CPU, measured) runs beside the worker, not on it: obstacle
-            # analysis of the next frames continues. Text/evidence are applied afterwards.
-            submitted = self.ocr_executor.submit(run_ocr, self.extractors[row["language"]], prepared.copy())
-            return ''
-
-        # Integration-only policy: Mira's selector with webcam-calibrated sharpness
-        # (see selection.py). New scenes are evaluated every second; an unchanged
-        # sharp scene is re-stored for memory every MEMORY_HEARTBEAT seconds.
+        bgr = decode_jpeg(image)
+        del image  # the raw upload is never kept; only redacted pixels leave this method
+        lap("decode")
+        # Raw pixels serve only this frame's obstacle detection (in memory). Everything kept,
+        # shown, searched or sent to the VLM is the redacted copy (privacy.py, fail closed).
+        detections, faces, poses_found = self.analyse(bgr)
+        detector_ms = timings["models"] = round((time.perf_counter() - mark) * 1000, 1)
+        mark = time.perf_counter()
+        safe, safe_jpeg, privacy, poses = self.protect(sid, bgr, detections, faces, poses_found)
+        lap("redact_encode")
+        if safe is None:
+            return self.ingest_unprotected(sid, row, bgr, sequence, captured_at, now, facing, detections, privacy)
+        # Memory path (docs/VISUAL_MEMORY.md "What is saved"): only Mira's selection runs here and
+        # nothing is written to PostgreSQL now. A selected NEW scene becomes an in-memory candidate;
+        # background OCR reads it and drain_ocr() saves it only if text was read, or as a periodic
+        # keyframe for object history. Unchanged scenes are no longer re-saved.
         if sid not in self.pipelines:
             self.pipelines[sid] = Pipeline(self.db, self.detector,
                 selector=CalibratedFrameSelector(Config(max_interval=MEMORY_HEARTBEAT)))
         pipeline = self.pipelines[sid]
         self.drain_ocr()
-        pipeline.ocr = recognize if self.settings.ocr else None
-        try:
-            with self.db.connection.transaction():
-                outcome = pipeline.ingest(bgr, captured_at, stream=sid)
-                if outcome["stored"]:
-                    # Rolling memory instead of refusing frames: keep the newest
-                    # MEMORY_FRAMES; never prune evidence cited by a saved answer.
-                    deleted=self.db.prune_memory(sid,MEMORY_FRAMES)
-                    if outcome['id'] in deleted:
-                        # All slots are cited by retained answers. Current live
-                        # pixels still work; don't acknowledge nonexistent memory.
-                        outcome={'stored':False,'reason':'memory_full'}
-                self.db.connection.execute(
-                    "UPDATE wol_sessions SET last_sequence=%s,last_capture=%s WHERE id=%s",
-                    (sequence, captured_at, sid))
-        except BaseException:
-            self.pipelines.pop(sid, None)  # Outer commit failed: selector must not advance.
-            raise
-        finally:
-            pipeline.ocr = None  # Do not retain frame-specific OCR closure/results.
-        if submitted is not None:
-            if outcome.get("stored"):
-                self.ocr_pending.append((sid, outcome["id"], submitted))
-            else:
-                submitted.cancel()
-        # Retain the bounded original JPEG for preview, even on selection rejection.
-        # Re-encoding a <=10 MiB source at a higher quality could exceed that cap.
-        # Stored CV/OCR pixels are separately normalized/prepared by the pipeline.
+        lap("prepare")
+        outcome = self.select_candidate(sid, row, pipeline.selector, safe, captured_at, detections)
+        self.db.connection.execute("UPDATE wol_sessions SET last_sequence=%s,last_capture=%s WHERE id=%s",
+                                   (sequence, captured_at, sid))
+        lap("memory_store")
+        # Preview and current-view evidence are the REDACTED pixels, re-encoded (which also
+        # drops upload metadata such as EXIF/GPS). Stored pixels are prepared by the pipeline.
         quality = getattr(pipeline.selector, "last_quality", None)
-        self.latest[sid] = {"image": image, "sequence": sequence,
+        self.latest[sid] = {"image": safe_jpeg, "sequence": sequence,
                             "sampled_at": iso(captured_at), "received_at": iso(now),
                             "received_epoch": now, "frame_id": outcome.get("id"),
                             "issue": quality and quality["issue"]}
-        awareness, live_objects = self.observe(sid, row, bgr, captured_at, quality, facing)
+        awareness, live_objects = self.observe(sid, row, bgr, captured_at, quality, facing,
+                                               detections=detections, poses=poses, detector_ms=detector_ms)
+        lap("awareness")
+        preview = self.preview(safe)
+        lap("preview")
+        timings["total"] = round(sum(timings.values()), 1)
         if quality and quality["usable"]:
-            # Real validated pixels for current-view questions, even when memory
+            # Real validated (redacted) pixels for current-view questions, even when memory
             # selection skipped them as a duplicate/interval sample.
-            self.current[sid] = {"image": image, "sequence": sequence, "captured_at": captured_at,
+            self.current[sid] = {"image": safe_jpeg, "sequence": sequence, "captured_at": captured_at,
                                  "sampled_at": iso(captured_at), "frame_id": outcome.get("id"),
                                  "objects": live_objects, "facing": facing}
         return {**outcome, "sequence": sequence, "sampled_at": iso(captured_at),
                 "received_at": iso(now), "acknowledgment": "processed",
                 "quality": quality, "current_ready": bool(quality and quality["usable"]),
-                "awareness": awareness}
+                "awareness": awareness, "privacy": privacy, "preview": preview, "timings_ms": timings}
 
-    def observe(self, sid, row, bgr, captured_at, quality, facing):
-        """Live obstacle awareness for exactly this frame (see awareness.py)."""
+    def analyse(self, bgr):
+        """Object detection, face detection and pose for one frame, in parallel.
+
+        Returns (detections, faces, poses); faces/poses are an exception object when that model
+        failed, so privacy fails closed in protect() while obstacle detection still works.
+        """
+        pool = getattr(self, "fast_pool", None)
+        detect = (lambda: self.awareness_detections(bgr)) if self.detector is not None else (lambda: [])
+        def guarded(function):
+            try:
+                return function(bgr)
+            except Exception as exc:  # reported by protect() as a privacy failure (type only)
+                return exc
+        faces_fn = getattr(self.redactor, "faces", None)
+        poses_fn = getattr(self.redactor, "poses", None) if getattr(self.redactor, "pose", None) is not None else None
+        if pool is None or faces_fn is None:
+            return detect(), None, None
+        jobs = [pool.submit(guarded, faces_fn), pool.submit(guarded, poses_fn) if poses_fn else None]
+        detections = detect()
+        faces = jobs[0].result()
+        poses = jobs[1].result() if jobs[1] is not None else None
+        return detections, faces, poses
+
+    def select_candidate(self, sid, row, selector, safe, captured_at, detections):
+        """Mira's selection only; candidates go to background OCR (or keyframe check)."""
+        image, meta = selector.prepare(safe, captured_at)
+        stats = self.memory_stats.setdefault(sid, {"candidates": 0, "saved_with_text": 0, "saved_keyframes": 0,
+                                                   "not_saved": 0, "bytes_written": 0, "last_keyframe": None,
+                                                   "write_ms": []})
+        if image is None:
+            return {"stored": False, "reason": meta["reason"]}
+        selector.commit(captured_at, meta)
+        if meta["reason"] == "heartbeat":
+            return {"stored": False, "reason": "unchanged_scene"}
+        stats["candidates"] += 1
+        scale_x, scale_y = image.shape[1] / safe.shape[1], image.shape[0] / safe.shape[0]
+        objects = [Detection(d.label, d.confidence, [d.box[0] * scale_x, d.box[1] * scale_y, d.box[2] * scale_x,
+                                                     d.box[3] * scale_y])
+                   for d in detections if float(d.confidence) >= MEMORY_OBJECT_CONFIDENCE]
+        candidate = {"image": image, "meta": meta, "captured_at": captured_at, "objects": objects}
+        if self.settings.ocr and row["language"] in self.extractors and len(self.ocr_pending) < OCR_MAX_PENDING:
+            # OCR (1.5-3.7 s CPU) runs beside the worker; the decision to save waits for it.
+            from backend.integration import doors, embeddings
+            future = self.ocr_executor.submit(run_ocr, self.extractors[row["language"]], image.copy(),
+                                              doors.shared(), embeddings.shared())
+            self.ocr_pending.append((sid, candidate, future))
+            return {"stored": False, "reason": "candidate_reading_text"}
+        frame_id = self.save_candidate(sid, candidate) if self.keyframe_due(sid, captured_at) else None
+        if frame_id is None:
+            stats["not_saved"] += 1
+            return {"stored": False, "reason": "not_saved_no_new_information"}
+        return {"stored": True, "id": frame_id, "reason": "keyframe"}
+
+    def keyframe_due(self, sid, captured_at):
+        last = self.memory_stats.get(sid, {}).get("last_keyframe")
+        return last is None or captured_at - last >= KEYFRAME_INTERVAL
+
+    def save_candidate(self, sid, candidate, text="", evidence=None, extras=None):
+        """Persist one redacted candidate (+ OCR evidence and sign event) and keep memory bounded."""
+        stats = self.memory_stats.setdefault(sid, {"candidates": 0, "saved_with_text": 0, "saved_keyframes": 0,
+                                                   "not_saved": 0, "bytes_written": 0, "last_keyframe": None,
+                                                   "write_ms": []})
+        started = time.perf_counter()
+        name = getattr(self.detector, "name", "none") if self.detector is not None else "none"
+        with self.db.connection.transaction():
+            frame_id = self.db.add(candidate["image"], candidate["captured_at"], sid, candidate["meta"],
+                                   candidate["objects"], name, text)
+            if text and evidence is not None:
+                self.db.save_evidence(frame_id, evidence)
+                self.record_event(sid, frame_id, evidence, extras)
+            deleted = self.db.prune_memory(sid, MEMORY_FRAMES)
+        stats["write_ms"] = (stats["write_ms"] + [round((time.perf_counter() - started) * 1000, 1)])[-200:]
+        stats["bytes_written"] += getattr(self.db, "last_bytes", 0)
+        if text:
+            stats["saved_with_text"] += 1
+        else:
+            stats["saved_keyframes"] += 1
+            stats["last_keyframe"] = candidate["captured_at"]
+        return None if frame_id in deleted else frame_id
+
+    def protect(self, sid, bgr, detections, faces=None, poses_found=None):
+        """(redacted array, redacted JPEG, privacy report, poses) or (None, None, report, None) on failure."""
+        from backend.integration.privacy import PrivacyError, encode_jpeg
+        stats = self.privacy_stats.setdefault(sid, {"redacted_frames": 0, "refused_frames": 0, "regions": 0})
+        height, width = bgr.shape[:2]
+        persons = [(d.box, float(d.confidence)) for d in detections if d.label == "person"]
+        try:
+            if isinstance(faces, Exception) or isinstance(poses_found, Exception):
+                raise PrivacyError(type(faces if isinstance(faces, Exception) else poses_found).__name__)
+            if faces is not None or poses_found is not None:
+                result = self.redactor.redact(bgr, persons, faces=faces, poses=poses_found)
+            else:
+                result = self.redactor.redact(bgr, persons)
+            safe_jpeg = encode_jpeg(result.image)
+        except PrivacyError as exc:
+            stats["refused_frames"] += 1
+            logger.error("Face privacy processing failed: %s", exc)
+            return None, None, {"status": "failed", "stored": False, **stats}, None
+        stats["redacted_frames"] += 1
+        stats["regions"] += len(result.regions)
+        # Persons are verified with the pose pass; without a pose model they fall back to
+        # detector confidence (None). No detector person means no pose was needed ([]).
+        poses = result.poses if (result.pose_ran or not persons) else None
+        if getattr(self.redactor, "pose", None) is None:
+            poses = None
+        return result.image, safe_jpeg, {**result.summary(width, height), **stats}, poses
+
+    def ingest_unprotected(self, sid, row, bgr, sequence, captured_at, now, facing, detections, privacy):
+        """Privacy processing failed: nothing is stored or exposed; warnings still run in memory."""
+        self.db.connection.execute("UPDATE wol_sessions SET last_sequence=%s,last_capture=%s WHERE id=%s",
+                                   (sequence, captured_at, sid))
+        self.latest.pop(sid, None)
+        self.current.pop(sid, None)  # never fall back to an older frame as current evidence
+        from backend.integration.selection import DARK_FLOOR, SHARPNESS_FLOOR, measure
+        sharpness, brightness = measure(bgr)
+        issue = "dark" if brightness < DARK_FLOOR else "blur" if sharpness < SHARPNESS_FLOOR else None
+        quality = {"usable": issue is None, "issue": issue}
+        awareness, _ = self.observe(sid, row, bgr, captured_at, quality, facing, detections=detections, poses=None)
+        return {"stored": False, "reason": "privacy_failed", "sequence": sequence, "sampled_at": iso(captured_at),
+                "received_at": iso(now), "acknowledgment": "processed", "quality": quality,
+                "current_ready": False, "awareness": awareness, "privacy": privacy, "preview": None}
+
+    @staticmethod
+    def preview(safe):
+        """Small redacted JPEG (base64) for the supervisor preview; the dashboard shows no raw video."""
+        import base64
+        import cv2
+        height, width = safe.shape[:2]
+        scale = min(1.0, 480 / width)
+        small = (cv2.resize(safe, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
+                 if scale < 1 else safe)
+        ok, encoded = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        return base64.b64encode(encoded.tobytes()).decode() if ok else None
+
+    def protect_image(self, data):
+        """Redact a supplied snapshot (legacy /ask, snapshot questions) before the VLM sees it."""
+        from backend.integration.privacy import PrivacyError, encode_jpeg
+        validate_image(data)
+        with Image.open(BytesIO(data)) as decoded:
+            bgr = np.asarray(ImageOps.exif_transpose(decoded).convert("RGB"))[:, :, ::-1].copy()
+        detections = self.awareness_detections(bgr) if self.detector is not None else []
+        try:
+            result = self.redactor.redact(bgr, [(d.box, float(d.confidence)) for d in detections if d.label == "person"])
+            return encode_jpeg(result.image)
+        except PrivacyError:
+            raise HTTPException(503, "Face privacy processing failed; the image was not analysed.") from None
+
+    def observe(self, sid, row, bgr, captured_at, quality, facing, detections=None, poses=None, detector_ms=None):
+        """Live obstacle awareness for exactly this frame (see awareness.py).
+
+        ``poses``: pose-model people of this frame (person verification); None = unavailable.
+        """
         from backend.integration.awareness import (AwarenessTracker, DEFAULT_CONFIDENCE, DETECT_CONFIDENCE, LABELS,
                                                    MIN_CONFIDENCE, direction, in_path, normalized_box)
+        from backend.integration.motion import CameraMotion
         tracker = self.awareness.setdefault(sid, AwarenessTracker())
         if self.detector is None:
             return {"status": "unavailable", "reason": "no_detector", "obstacles": [], "alerts": [], "candidates": []}, None
         if not (quality and quality["usable"]):
             return tracker.unusable(captured_at, quality and quality["issue"]), None
-        started = time.perf_counter()
-        detections = self.awareness_detections(bgr)
-        detector_ms = round((time.perf_counter() - started) * 1000, 1)
+        if detections is None:
+            started = time.perf_counter()
+            detections = self.awareness_detections(bgr)
+            detector_ms = round((time.perf_counter() - started) * 1000, 1)
         height, width = bgr.shape[:2]
+        motion = None
+        if isinstance(bgr, np.ndarray):
+            objects = [normalized_box(d.box, width, height) for d in detections if d.label in LABELS]
+            started = time.perf_counter()
+            motion = self.motion.setdefault(sid, CameraMotion()).update(bgr, captured_at, objects)
+            motion["milliseconds"] = round((time.perf_counter() - started) * 1000, 1)
         result = tracker.update(detections, width, height, captured_at,
-                                language=row["language"], forward=facing == "forward")
+                                language=row["language"], forward=facing == "forward", poses=poses, motion=motion)
         result["detector_ms"] = detector_ms
         recent = self.alerts.setdefault(sid, {})
         for alert in result["alerts"]:
@@ -338,19 +551,97 @@ class SessionWorker:
             if not future.done():
                 keep.append((sid, frame_id, future))
                 continue
+            if isinstance(frame_id, dict):  # an in-memory candidate: decide whether to save it now
+                self.finish_candidate(sid, frame_id, future)
+                continue
             try:
-                text, evidence = future.result()
+                text, evidence, *extras = future.result()
             except Exception as exc:  # type only: messages may contain private details
                 logger.error("Background OCR failed: %s", type(exc).__name__)
                 continue
             if sid not in self.pipelines:
                 continue  # session stopped or deleted meanwhile
-            with self.db.connection.transaction():
-                updated = self.db.connection.execute(
-                    "UPDATE frames SET ocr_text=%s WHERE id=%s AND stream=%s", (text, frame_id, sid)).rowcount
-                if updated:  # the frame may have been pruned from rolling memory meanwhile
-                    self.db.save_evidence(frame_id, evidence)
+            try:
+                with self.db.connection.transaction():
+                    updated = self.db.connection.execute(
+                        "UPDATE frames SET ocr_text=%s WHERE id=%s AND stream=%s", (text, frame_id, sid)).rowcount
+                    if updated:  # the frame may have been pruned from rolling memory meanwhile
+                        self.db.save_evidence(frame_id, evidence)
+                        self.record_event(sid, frame_id, evidence, extras[0] if extras else None)
+            except Exception as exc:  # rolled back: this frame keeps no text; ingestion continues
+                logger.error("Storing background OCR failed: %s", type(exc).__name__)
         self.ocr_pending = keep
+
+    def finish_candidate(self, sid, candidate, future):
+        from backend.integration.events import sign_text
+        stats = self.memory_stats.get(sid)
+        try:
+            text, evidence, *extras = future.result()
+        except Exception as exc:  # type only: messages may contain private details
+            logger.error("Background OCR failed: %s", type(exc).__name__)
+            text, evidence, extras = "", None, []
+        if sid not in self.pipelines:
+            return  # session stopped or deleted meanwhile: the candidate is simply dropped
+        try:
+            if evidence is not None and sign_text(evidence)[0]:
+                self.save_candidate(sid, candidate, text, evidence, extras[0] if extras else None)
+            elif self.keyframe_due(sid, candidate["captured_at"]):
+                self.save_candidate(sid, candidate)
+            elif stats is not None:
+                stats["not_saved"] += 1
+        except Exception as exc:  # rolled back: nothing partial is kept; ingestion continues
+            logger.error("Saving a memory candidate failed: %s", type(exc).__name__)
+
+    def record_event(self, sid, frame_id, evidence, extras=None):
+        """Create or merge a sign event from this frame's real OCR evidence (inside drain's transaction)."""
+        from backend.integration.events import EVENT_LIMIT, MERGE_SECONDS, classify, door_relation, sign_text, similar
+        sign, confidence, lines = sign_text(evidence)
+        if not sign:
+            return None
+        extras = extras or {}
+        kind, numbers = classify(sign)
+        relation = door_relation(lines, extras.get("doors"))
+        captured = self.db.connection.execute("SELECT captured_at FROM frames WHERE id=%s", (frame_id,)).fetchone()["captured_at"]
+        details = {"room_numbers": numbers, "door": relation, "kind_basis": "text_pattern",
+                   "lines": [{"text": line["text"], "confidence": round(float(line["confidence"]), 3)} for line in lines][:12]}
+        vector = extras.get("vector")
+        blob = None if vector is None else np.asarray(vector, np.float32).tobytes()
+        language = (evidence or {}).get("language", "en")
+        for event in self.db.connection.execute(
+                "SELECT id,text,confidence,last_seen,details FROM wol_events WHERE session_id=%s "
+                "ORDER BY last_seen DESC LIMIT 3", (sid,)).fetchall():
+            if captured - event["last_seen"] <= MERGE_SECONDS and similar(event["text"], sign):
+                if confidence > event["confidence"]:  # keep the clearer reading and its frame
+                    if relation == "unknown":
+                        details["door"] = event["details"].get("door", "unknown")
+                    self.db.connection.execute(
+                        "UPDATE wol_events SET text=%s,confidence=%s,frame_id=%s,kind=%s,details=%s::jsonb,"
+                        "vector=COALESCE(%s,vector),vector_model=COALESCE(%s,vector_model),"
+                        "last_seen=GREATEST(last_seen,%s) WHERE id=%s",
+                        (sign, confidence, frame_id, kind, json.dumps(details, ensure_ascii=False), blob,
+                         extras.get("vector_model"), captured, event["id"]))
+                else:
+                    self.db.connection.execute("UPDATE wol_events SET last_seen=GREATEST(last_seen,%s) WHERE id=%s",
+                                               (captured, event["id"]))
+                return event["id"]
+        event_id = self.db.connection.execute(
+            "INSERT INTO wol_events (session_id,frame_id,first_seen,last_seen,kind,text,confidence,language,details,"
+            "vector,vector_model) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s) RETURNING id",
+            (sid, frame_id, captured, captured, kind, sign, confidence, language,
+             json.dumps(details, ensure_ascii=False), blob, extras.get("vector_model"))).fetchone()["id"]
+        self.db.trim_events(sid, EVENT_LIMIT)
+        return event_id
+
+    def events(self, sid, token, since=None):
+        """This session's sign events (newest first), with vectors decoded; never another session's."""
+        self.authorize(sid, token)
+        self.drain_ocr()
+        rows = self.db.connection.execute(
+            "SELECT id,frame_id,first_seen,last_seen,kind,text,confidence,language,details,vector "
+            "FROM wol_events WHERE session_id=%s AND last_seen>=%s ORDER BY last_seen DESC LIMIT 100",
+            (sid, since if since is not None else 0.0)).fetchall()
+        return [{**row, "vector": None if row["vector"] is None else np.frombuffer(bytes(row["vector"]), np.float32)}
+                for row in rows]
 
     def frames(self, sid, token, text="", objects=(), start=None, end=None, limit=100):
         self.authorize(sid, token)
@@ -395,7 +686,7 @@ class SessionWorker:
                                "motion_blur": "blurred by motion"}.get(latest["issue"], "unusable")
                     raise HTTPException(404, f"The current camera view is {problem}. Hold the camera steady "
                                              "on the scene with enough light, then ask again.")
-                raise HTTPException(404, "No usable camera frame from the last five seconds. "
+                raise HTTPException(404, "No usable camera frame from the last three seconds. "
                                          "Check that the camera is running, then ask again.")
             provenance = {"source": "live", "sequence": item["sequence"],
                           "age_seconds": round(max(0.0, now - item["captured_at"]), 3), "perception": None,
@@ -428,8 +719,36 @@ class SessionWorker:
         if not rows:raise HTTPException(404,'No camera or visual memory evidence is available.')
         return self.select(sid,token,'historical',rows[0]['id'])
 
-    def recall(self,sid,token,question):
-        from backend.integration.memory import choose
+    def recall(self,sid,token,question,anchor=None):
+        """Historical evidence: sign events first (hybrid ranking), else Mira's frame lookup."""
+        from backend.integration.memory import choose, rank_events, specific_terms, text_question, _folded_question
+        now=self.clock()
+        if text_question(question):
+            events=self.events(sid,token,since=now-900)
+            if anchor is None:
+                cited=self.db.connection.execute(
+                    "SELECT response->'memory'->>'event_id' AS event FROM wol_questions WHERE session_id=%s "
+                    "AND response->'memory'->>'event_id' IS NOT NULL ORDER BY id DESC LIMIT 1",(sid,)).fetchone()
+                anchor=int(cited['event']) if cited else None
+            vector=None
+            from backend.integration import embeddings
+            embedder=embeddings.shared()
+            if events and embedder is not None and specific_terms(_folded_question(question)):
+                started=time.perf_counter()
+                vector=embedder.embed([question],'query')[0]
+                embed_ms=round((time.perf_counter()-started)*1000,1)
+            else:embed_ms=None
+            ranked=rank_events(events,question,now,anchor=anchor,query_vector=vector)
+            event=ranked['choice']
+            if event is None:
+                raise HTTPException(404,'No matching sign was recorded in this session.')
+            result=self.select(sid,token,'historical',event['frame_id'])
+            public=lambda e:{**{k:e[k] for k in ('id','frame_id','first_seen','last_seen','kind','text','confidence','language','details')},'others':e.get('others',[])}
+            result[3]['memory']={'event':public(event),'alternatives':[public(e) for e in ranked['alternatives']],
+                                 'ambiguous':ranked['ambiguous'],'reasons':ranked['reasons'],'semantic':ranked['semantic'],
+                                 'embedding_ms':embed_ms,'events_considered':len(events)}
+            result[3]['retrieval_method']='event memory: time/exact text/type/semantic/sequence'
+            return result
         rows=self.frames(sid,token,start=self.clock()-900,end=self.clock()+2,limit=100)
         row=choose(rows,question,self.clock())
         if row is None:raise HTTPException(404,'No matching historical evidence in this session. Browse visual memory or ask about a specific saved frame.')
@@ -479,6 +798,48 @@ class SessionWorker:
         self.authorize(sid,token)
         return audio,voice
 
+    def speech_plan(self, sid, token, question_id, alert_id=None, phrase=None):
+        """Worker part of /speech: authorize and resolve the text (never client text); cached audio if any."""
+        row_session = self.authorize(sid, token)
+        if phrase is not None:
+            from backend.integration.awareness import NOTICES
+            if phrase not in NOTICES:
+                raise HTTPException(422, 'Unknown phrase.')
+            language = row_session['language'] if row_session['language'] in NOTICES[phrase] else 'en'
+            text, cache = NOTICES[phrase][language], True
+        elif alert_id is not None:
+            alert = self.alerts.get(sid, {}).get(alert_id)
+            if alert is None or self.clock() - alert['at'] > 30:
+                raise HTTPException(404, 'Alert unavailable in this session.')
+            text, language, cache = alert['text'], alert['language'], True
+        else:
+            row = self.db.connection.execute('SELECT response FROM wol_questions WHERE session_id=%s AND id=%s',
+                                              (sid, question_id)).fetchone()
+            if row is None:
+                raise HTTPException(404, 'Answer unavailable in this session.')
+            text, language, cache = row['response']['answer'], row['response']['language'], False
+        cached = self.alert_audio.get((text, language)) if cache else None
+        return {"text": text, "language": language, "cache": cache, "audio": cached}
+
+    def synthesize_locked(self, text, language):
+        """Piper synthesis outside the worker thread (one synthesis at a time)."""
+        import threading
+        from backend.integration.speech import LocalSpeech
+        lock = self.__dict__.setdefault("speech_lock", threading.Lock())
+        with lock:
+            if self.synthesizer is None:
+                self.synthesizer = LocalSpeech()
+            return self.synthesizer.synthesize(text, language)
+
+    def speech_deliver(self, sid, token, plan):
+        """Recheck access after synthesis (expiry/revocation), cache server phrases, return audio."""
+        self.authorize(sid, token)
+        if plan["cache"]:
+            self.alert_audio[(plan["text"], plan["language"])] = plan["audio"]
+            while len(self.alert_audio) > 32:
+                self.alert_audio.pop(next(iter(self.alert_audio)))
+        return plan["audio"]
+
     def questions(self, sid, token):
         self.authorize(sid, token)
         return self.db.connection.execute(
@@ -498,12 +859,29 @@ class SessionWorker:
             self.latest.clear()
             self.current.clear()
             self.awareness.clear()
+            self.motion.clear()
+            self.privacy_stats.clear()
             self.alerts.clear()
             self.ocr_pending = []
             self.ocr_executor.shutdown(wait=False, cancel_futures=True)
+            if getattr(self, "fast_pool", None):
+                self.fast_pool.shutdown(wait=False, cancel_futures=True)
             self.pipelines.clear()
             self.synthesizer=None
             self.db.close()
+
+
+class SameFrameDetections:
+    """Detector stand-in for Mira's pipeline: this frame's awareness detections at 0.5."""
+    def __init__(self, detector, detections, shape):
+        self.detector, self.detections, self.shape = detector, detections, shape[:2]
+        self.name = detector.name
+        self.confidence = getattr(detector, "confidence", 0.5)
+
+    def predict(self, image):
+        if image.shape[:2] != self.shape:  # resized by the selector: run the real detector
+            return self.detector.predict(image)
+        return [d for d in self.detections if float(d.confidence) >= self.confidence]
 
 
 class IntegrationService:

@@ -1,6 +1,8 @@
 # Assistive awareness: proactive obstacle warnings and concise answers
 
-Updated 2026-11-15 on `integration/full-system` (uncommitted).
+Updated 2026-11-15 on `integration/full-system` (uncommitted). §7 describes the v3
+upgrade (person verification, camera motion, near-field wording, both simultaneous
+warnings spoken) and the detector benchmarks.
 
 **This is not a certified mobility or collision-avoidance aid.** It reports what
 a camera detector sees. It never says a path is clear or safe, and it does not
@@ -32,7 +34,7 @@ quality-checked live frame, at about 1.6–2 analysed frames per second on this
 laptop. It reuses the loaded YOLO26n (~30–100 ms per frame depending on load).
 Qwen is never in this loop.
 
-- **Classes.** Obstacle-like COCO classes: person, chair, couch, bench, table,
+- **Classes** (people are named only after pose verification, §7). Obstacle-like COCO classes: person, chair, couch, bench, table,
   bed, plant, suitcase, bag, bicycle, motorcycle, car, bus, truck, dog, cat,
   toilet, refrigerator, fire hydrant. TV, laptop, cups and similar are
   background.
@@ -48,8 +50,8 @@ Qwen is never in this loop.
   - Each object is announced once; up to 2 per frame, the rest on the next
     frames.
   - Approaching first, then centre, then larger boxes.
-  - "Appears to be getting closer" requires sustained box growth (≥ 1.4×) over
-    two frames. It is not a distance.
+  - "Appears to be getting closer" requires steady growth (≥ 1.4×) over three
+    frames, a steady camera and an uncut box (§7). It is not a distance.
 - **Wording.** "Ahead" only after *Camera faces where I walk*; otherwise "center
   / left / right of the camera view".
 
@@ -153,3 +155,122 @@ Xcode and a physical LiDAR iPhone before any claim.
 walking distance in front of the real camera (detected / missed / latency);
 audible output on your speakers; a moving camera; the Integrated Camera after
 re-enabling it; the iPhone.
+
+## 7. Smarter detection (v3, 2026-11-15 afternoon)
+
+**Reported failure.** You held an object near the camera and heard "Careful, a
+person … getting closer". Two mechanisms cause this:
+1. YOLO labels a hand or arm close to the lens as `person`, often at 0.35–0.6
+   confidence.
+2. The old rule read any sustained box growth as approach, and growth also
+   happens when an object is brought toward the lens, when the camera shakes or
+   pans, or when a box is cut off by the image border.
+
+**What changed:**
+- **Person verification.** A `person` is named only when the YOLO26n-pose
+  person in the same box shows a body structure: at least 2 of the groups
+  head / shoulders / hips / legs, and at least 4 keypoints with confidence
+  ≥ 0.5. The pose pass is shared with face privacy, so it adds no model. A hand
+  or arm gives at most wrist and elbow keypoints, which is decision
+  `person_not_verified`. Without the pose model the old detector-only rule
+  applies (`person_check: detector_only`).
+- **"Something is very close".** A large central box is announced as
+  "Careful, something is very close to the camera." instead of a class name
+  when it is either:
+  - an unverified "person" covering ≥ 25% of the image, or
+  - any obstacle class covering ≥ 60%.
+
+  Close-up classification is unreliable. A verified person keeps its name. This
+  is a state, repeated at most every 8 s while it continues. French and Arabic
+  wording is fixed server text.
+- **Camera motion** (`motion.py`). Sparse optical flow on the background
+  (objects excluded) at 320 px, 2–4 ms per frame, gives shift, scale and
+  rotation. Track positions follow a pan.
+- **"Getting closer" only when the evidence holds:**
+  - an announced, named object;
+  - three consecutive matched frames growing steadily to ≥ 1.4× the announced
+    size;
+  - camera measured steady (shift ≤ 4%, rotation ≤ 3°, scale 0.95–1.15);
+  - box not cut off by the left, right or top border.
+
+  Otherwise the growth is shown in Diagnostics as "growth ignored: camera
+  moving / cut off / inconsistent", and nothing is said. The wording never
+  claims who moved; monocular images cannot separate the user's walking from
+  the object's motion.
+- **Fast approach keeps its track.** Matching now also accepts a same-class box
+  that mostly contains the previous one, so a quickly growing box is not
+  announced again as a new object.
+- **Both simultaneous warnings are spoken.** The dashboard used only
+  `alerts[0]`, so a second warning in the same frame was shown but never
+  spoken. Every alert of a frame is now delivered, in priority order, through
+  the existing queue. A warning held while the user speaks is no longer
+  overwritten by a second one.
+
+**Benchmark** (`tools/integration/evaluate_awareness.py`). Ten deterministic
+sequences built from real COCO photos at 2 frames/s, browser-like JPEG q80,
+1280×720, using the same frames for every pipeline. **Synthetic**: they
+reproduce the mechanisms, not your room.
+
+| Scenario | Expected | v2 (before) | **v3** | v3 with RF-DETR Nano |
+| --- | --- | --- | --- | --- |
+| Hands holding a camera brought to the lens | no person, no "closer" | 3 warnings, **1 false person** ×3 directions | 1 × "something very close" | 4 (incl. chair/table) |
+| Hand + bottle brought to the lens | no person | **false person** | 1 × "something very close" | 1 × "very close" |
+| Forearm close to the lens | no person | nothing | nothing | 2 false chairs |
+| Plate held close | no person | nothing | nothing | nothing |
+| Walking toward a person (camera zoom) | person | person ×2, "getting closer" | person ×2 | 6 warnings |
+| Static people | person once each | 2 | 2 | 2 |
+| Shaking camera, chair + couch | no "closer", no repeats | bed + couch | bed + couch | couch |
+| Panning a living room | no repeats | 5 (couch, 2 chairs, table, plant) | 5 | 4 |
+| Empty kitchen | no person | refrigerator | refrigerator | refrigerator |
+| Person seen from behind, close | person | 3 | 3 | 4 |
+| **Totals** | | **2 false person, 0 false closer, 0 missed person** | **0 false person, 0 false closer, 0 missed person** | 0 / 0 / 0 |
+| Per-frame CPU (median / p95), final configuration, same run | | 61 / 139 ms (no privacy) | 196 / 274 ms (incl. face privacy: YuNet at 960 px and pose on every frame, motion) | 281 / 363 ms |
+
+Notes on the totals:
+- The "chair" in the shaking scene was missed by every pipeline. That is a
+  detector-level miss, not an awareness regression.
+- "Bed" for the plaid couch is a YOLO26n misclassification.
+
+This run was on a busier machine: YOLO26n alone took 47 ms, against 34 ms in a
+quieter run. Through the real browser and backend, the scenario video had a
+median upload of 144 ms with frames about every 0.65 s, and all 60 returned 200.
+
+**Raw detector comparison**, on the same frames: frames with a ≥ 0.35 "person".
+
+| | Hands + camera | Hand + bottle | Latency (1280×720, CPU) |
+| --- | --- | --- | --- |
+| YOLO26n | 12/12 | 3/12 | 34–37 ms |
+| RF-DETR Nano (ONNX, Apache-2.0) | 12/12 | 11/12 | 89–92 ms |
+
+**RF-DETR Nano is rejected.** It labelled more close-up hands as people, raised
+more spurious chair warnings, and is about 2.5× slower on this CPU. It was
+benchmarked from the official ONNX export (`onnx-community/rfdetr_nano-ONNX`,
+108 MB, not used at runtime). YOLO26n stays the detector.
+
+**Open-vocabulary detection: doors, stairs, boxes**
+(`tools/integration/evaluate_open_vocabulary.py`):
+- **Model.** YOLOE-26n-seg prompt-free (official Ultralytics v8.4.0, 4,585
+  classes).
+- **Material.** 62 openly licensed Wikimedia Commons photos, labelled at image
+  level by visual inspection.
+
+| | Found | Notes |
+| --- | --- | --- |
+| Door photos | 7/20 (conf 0.25), 5/20 (0.4) | 0/12 false doors on photos without doors |
+| Stairs photos | **1/17** | 0/10 on corridors without stairs |
+| Box photos | 2/3 | |
+| Time | 159–166 ms per frame, CPU | It also produced labels such as "orangutan" and "dragon" on indoor photos |
+
+**Decision.** YOLOE is **not used for warnings**. It is far too unreliable for
+stairs, a fall hazard, and too slow for every frame. It runs only in the
+background memory path, on stored frames that contain readable text, to record
+"text on a detected door". Stairs, curbs, drop-offs, walls, closed doors and
+boxes remain **not detected**, as the Settings text says.
+
+**Next steps, not implemented:**
+- a text-prompted open-vocabulary detector (needs a CLIP text encoder of
+  several hundred MB);
+- monocular relative depth (Depth Anything V2 Small);
+- iPhone LiDAR (§5).
+
+All of these need supervised evaluation before any fall-hazard claim.

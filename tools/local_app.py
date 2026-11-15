@@ -74,6 +74,14 @@ def preflight(port):
         ready = all((arabic[0]/name).is_file() and (arabic[0]/name).stat().st_size for name in REQUIRED_FILES)
         print(f"Arabic speech (explicit Arabic selection only): {arabic[1] if ready else 'MISSING ' + arabic[0].name + '; Arabic uses the primary model and reports it'}. Loaded on demand, one Whisper model in RAM.")
     print(f"Object detection: {'YOLO26n CPU' if detection else 'UNAVAILABLE (local YOLO26n weights/runtime missing)'}. OCR: {'enabled; language checked at session start' if ocr else 'UNAVAILABLE (local PaddleOCR models/runtime missing)' }.")
+    # Face privacy is mandatory for live frames: the backend refuses to start without it.
+    for path in (ROOT/"models/privacy/face_detection_yunet_2023mar.onnx", ROOT/"models/detection/yolo26n-pose.pt"):
+        if not path.is_file() or not path.stat().st_size:
+            raise RuntimeError(f"Face privacy model missing: {path.relative_to(ROOT)}. Run python -m tools.integration.provision_assistive_models.")
+    optional = {"door association": ROOT/"models/detection/yoloe-26n-seg-pf.pt",
+                "multilingual memory search": ROOT/"models/embeddings/multilingual-e5-small/model_qint8_avx512_vnni.onnx"}
+    print("Face privacy: YuNet + YOLO26n-pose ready (faces masked before any image is kept or shown). "
+          + " ".join(f"{name}: {'ready' if path.is_file() else 'not provisioned (feature reports unknown)'}." for name, path in optional.items()))
     print("Model files/configuration checks are not inference or accuracy verification.")
     from backend.integration.speech import available_voices
     print('Offline speech voices: '+(', '.join(available_voices().values()) or 'not provisioned; matching native Windows voices required.'))

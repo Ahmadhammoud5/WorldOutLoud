@@ -20,6 +20,8 @@ class TranscriptionResponse(BaseModel):
     # no inference ran) and why a requested Arabic model was not used.
     model: str | None = Field(default=None, exclude=True)
     model_note: str | None = Field(default=None, exclude=True)
+    device: str | None = Field(default=None, exclude=True)  # "gpu" or "cpu"
+    breakdown: dict | None = Field(default=None, exclude=True)  # wait/decode/model seconds
 
 
 class AssistantResponse(BaseModel):

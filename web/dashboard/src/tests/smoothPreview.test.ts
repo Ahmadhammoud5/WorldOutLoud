@@ -1,0 +1,90 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { SmoothPreview, estimateShift, THUMB_W, THUMB_H } from '../services/smoothPreview';
+
+vi.mock('@mediapipe/tasks-vision', () => ({ FilesetResolver: { forVisionTasks: () => Promise.reject(new Error('missing wasm')) }, FaceDetector: {} }));
+
+// Fixture canvas context recording draw calls: no real camera, detector or model.
+function setup(detect: () => unknown) {
+  const calls: string[] = [];
+  const context = { drawImage: () => calls.push('frame'), fillRect: (...a: number[]) => calls.push(`mask ${a.map(Math.round).join(',')}`), fillStyle: '', clearRect: () => {} };
+  const canvas = { width: 0, height: 0, getContext: () => context } as unknown as HTMLCanvasElement;
+  const video = { readyState: 4, videoWidth: 1280, videoHeight: 720 } as unknown as HTMLVideoElement;
+  const preview = new SmoothPreview(video, canvas);
+  Object.assign(preview, { detector: { detectForVideo: detect, close() {} }, running: true });
+  return { preview, calls, tick: () => (preview as unknown as { loop: () => void }).loop() };
+}
+
+beforeEach(() => { vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {}); });
+afterEach(() => vi.unstubAllGlobals());
+
+it('draws each frame only together with masks for on-device faces and recent server regions', () => {
+  const { preview, calls, tick } = setup(() => ({ detections: [{ boundingBox: { originX: 100, originY: 100, width: 80, height: 80 } }] }));
+  preview.server = { boxes: [[0.5, 0.1, 0.6, 0.3]], at: Date.now() };
+  tick();
+  expect(calls[0]).toBe('frame');
+  expect(calls.filter(c => c.startsWith('mask'))).toHaveLength(2);   // device face + server region
+  expect(preview.stats.state).toBe('live');
+});
+
+it('fails closed: no unmasked frame when the detector throws or server regions are stale', () => {
+  const failing = setup(() => { throw new Error('gpu lost'); });
+  failing.preview.server = { boxes: [], at: Date.now() };
+  failing.tick();
+  // The unmasked frame is replaced before the browser can paint it (no earlier frame: plain grey).
+  expect(failing.calls).toEqual(['frame', 'mask 0,0,1280,720']);
+  expect(failing.preview.stats.state).toBe('detector error');
+  const stale = setup(() => ({ detections: [] }));
+  stale.preview.server = { boxes: [], at: Date.now() - 5000 };
+  stale.tick();
+  expect(stale.calls).toEqual([]);
+  expect(stale.preview.stats.state).toBe('waiting for server regions');
+});
+
+it('reports unavailable (server preview kept) when the on-device model cannot load', async () => {
+  const canvas = { getContext: () => null } as unknown as HTMLCanvasElement;
+  const preview = new SmoothPreview({} as HTMLVideoElement, canvas, '/missing');
+  expect(await preview.start()).toBe(false);
+  expect(preview.stats.state).toBe('unavailable');
+});
+
+it('measures a camera pan between the analysed frame and the current one, and tells a different view apart', () => {
+  let seed = 7; const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const texture = (w: number, h: number) => Array.from({ length: w * h }, () => Math.floor(random() * 255));
+  const wide = texture(THUMB_W + 20, THUMB_H + 10);
+  const crop = (ox: number, oy: number) => Uint8Array.from({ length: THUMB_W * THUMB_H }, (_, i) => wide[(Math.floor(i / THUMB_W) + oy) * (THUMB_W + 20) + (i % THUMB_W) + ox]);
+  // The camera turned: content moved 6 px left and 2 px down in the thumbnail.
+  const shift = estimateShift(crop(10, 5), crop(16, 3));
+  expect([shift.dx, shift.dy, shift.error]).toEqual([-6, 2, 0]);
+  expect(shift.still).toBeGreaterThan(30);
+  const other = estimateShift(crop(10, 5), Uint8Array.from(texture(THUMB_W, THUMB_H)));
+  expect(other.error).toBeGreaterThan(30);
+});
+
+it('moves server regions with the camera, and holds the last masked frame when the view changed', () => {
+  const moving = setup(() => ({ detections: [] }));
+  moving.preview.server = { boxes: [[0.5, 0.1, 0.6, 0.3]], at: Date.now(), thumb: new Uint8Array(THUMB_W * THUMB_H) };
+  Object.assign(moving.preview, { measureMotion: () => ({ dx: 8, dy: 0, error: 3, still: 45 }) });
+  moving.tick();
+  const [x] = moving.calls[1].replace('mask ', '').split(',').map(Number);
+  expect(x).toBeGreaterThan(0.6 * 1280 - 20);           // followed: drawn about 10% further right, barely widened
+  expect(moving.preview.stats.motion).toContain('followed');
+  const turned = setup(() => ({ detections: [] }));
+  turned.preview.server = { boxes: [[0.5, 0.1, 0.6, 0.3]], at: Date.now(), thumb: new Uint8Array(THUMB_W * THUMB_H) };
+  Object.assign(turned.preview, { measureMotion: () => ({ dx: 0, dy: 0, error: 62, still: 64 }) });
+  turned.tick();
+  expect(turned.calls).toEqual(['frame', 'mask 0,0,1280,720']);  // replaced by the last masked frame (here: none, so grey)
+  expect(turned.preview.stats.held).toBe(1);
+});
+
+it('ignores weak on-device detections (hard negatives scored at most 0.64)', () => {
+  expect(new SmoothPreview({} as HTMLVideoElement, {} as HTMLCanvasElement).minConfidence).toBeGreaterThanOrEqual(0.7);
+});
+
+it('runs the on-device detector on alternate frames and keeps masking its last faces in between', () => {
+  let calls = 0;
+  const { preview, calls: drawn, tick } = setup(() => { calls++; return { detections: [{ boundingBox: { originX: 100, originY: 100, width: 80, height: 80 } }] }; });
+  preview.server = { boxes: [], at: Date.now() };
+  tick(); (preview as unknown as { nextAllowed: number }).nextAllowed = 0; tick();
+  expect(calls).toBe(1);
+  expect(drawn.filter(c => c.startsWith('mask'))).toHaveLength(2);   // the face is masked on both frames
+});

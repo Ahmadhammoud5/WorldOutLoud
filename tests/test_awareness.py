@@ -21,6 +21,7 @@ def det(label, x1, y1, x2, y2, confidence=0.8):
 
 
 CHAIR = det('chair', 0.40, 0.45, 0.62, 0.95)
+STEADY = {'reliable': True, 'shift': 0.0, 'dx': 0.0, 'dy': 0.0, 'scale': 1.0, 'rotation_deg': 0.0}
 
 
 class TrackerTests(unittest.TestCase):
@@ -96,8 +97,12 @@ class TrackerTests(unittest.TestCase):
 
     def test_sustained_growth_warns_once_that_it_appears_closer(self):
         frames = [[det('person', 0.42, 0.35, 0.56, 0.80)]] * 2 + [[det('person', 0.36, 0.20, 0.62, 0.98)]] * 3
-        alerts = [a['text'] for r in self.feed(AwarenessTracker(), frames, forward=True) for a in r['alerts']]
+        alerts = [a['text'] for r in self.feed(AwarenessTracker(), frames, forward=True, motion=STEADY) for a in r['alerts']]
         self.assertEqual(alerts, ['Careful, a person is in the center ahead.', 'Careful, the person appears to be getting closer.'])
+        # Without a camera-motion measurement, growth is never interpreted as approach.
+        unknown = self.feed(AwarenessTracker(), frames, forward=True)
+        self.assertEqual([a['text'] for r in unknown for a in r['alerts']], ['Careful, a person is in the center ahead.'])
+        self.assertEqual(unknown[-1]['candidates'][0]['growth'], 'not_interpreted_camera_moving_or_unknown')
         self.assertEqual(phrase('dining table', 'center', 'ar', True, closer=True), 'انتبه، الطاولة عم تقرب على ما يبدو.')
         self.assertEqual(phrase('chair', 'center', 'fr', True, closer=True), 'Attention, la chaise semble se rapprocher.')
 
@@ -252,3 +257,105 @@ class ReidentificationTests(unittest.TestCase):
 
     def test_french_plural_and_warm_up_language_phrases(self):
         self.assertEqual(phrase('toilet', 'center', 'fr', False, closer=True), 'Attention, les toilettes semblent se rapprocher.')
+
+
+class Pose:
+    """Pose-model person: pixel box plus 17 COCO keypoints (x, y, confidence)."""
+    def __init__(self, box, visible):
+        import numpy as np
+        self.box = [box[0] * W, box[1] * H, box[2] * W, box[3] * H]
+        self.keypoints = np.zeros((17, 3))
+        for index in visible:
+            self.keypoints[index] = (self.box[0] + 5, self.box[1] + 5, 0.9)
+
+
+BODY = (0, 1, 2, 5, 6, 11, 12)   # face, shoulders, hips
+ARM = (7, 9)                     # elbow + wrist only: a hand held near the camera
+
+
+class VerificationTests(unittest.TestCase):
+    def run_frames(self, frames, poses, motion=None, step=0.5):
+        tracker = AwarenessTracker()
+        return [tracker.update(d, W, H, i * step, poses=poses, motion=motion) for i, d in enumerate(frames)]
+
+    def texts(self, results):
+        return [a['text'] for r in results for a in r['alerts']]
+
+    def test_person_is_named_only_with_a_body_structure(self):
+        person = det('person', 0.42, 0.30, 0.58, 0.95, 0.45)
+        verified = self.run_frames([[person]] * 3, [Pose((0.42, 0.30, 0.58, 0.95), BODY)])
+        self.assertEqual(self.texts(verified), ['Careful, a person is in the center of the camera view.'])
+        for poses in ([], [Pose((0.42, 0.30, 0.58, 0.95), ARM)]):
+            results = self.run_frames([[person]] * 3, poses)
+            self.assertEqual(self.texts(results), [])
+            self.assertEqual(results[-1]['candidates'][0]['decision'], 'person_not_verified')
+
+    def test_object_held_near_the_camera_is_never_a_person_or_approaching(self):
+        # The reported failure: an object held close to the camera labelled "person" and growing.
+        frames = [[det('person', 0.25, 0.15, 0.75, 0.99, 0.5 + 0.05 * i)] for i in range(2)] + \
+                 [[det('person', 0.15, 0.05, 0.85, 1.0, 0.6)]] * 3
+        results = self.run_frames(frames, [Pose((0.2, 0.1, 0.8, 1.0), ARM)], motion=STEADY)
+        texts = self.texts(results)
+        self.assertEqual(texts, ['Careful, something is very close to the camera.'])
+        self.assertFalse(any('person' in t or 'closer' in t for t in texts))
+        self.assertEqual(results[1]['alerts'][0]['kind'], 'near_field')
+
+    def test_near_field_wording_in_three_languages(self):
+        for language, text in (('fr', 'Attention, quelque chose est très près de la caméra.'),
+                               ('ar', 'انتبه، في شي كتير قريب من الكاميرا.')):
+            tracker = AwarenessTracker()
+            frame = [det('chair', 0.05, 0.05, 0.95, 0.99)]
+            alerts = [a['text'] for i in range(3) for a in tracker.update(frame, W, H, i * 0.5, language=language)['alerts']]
+            self.assertEqual(alerts, [text])
+
+    def test_growth_is_not_interpreted_while_the_camera_shakes_or_the_box_is_cut_off(self):
+        shaking = {**STEADY, 'shift': 0.09}
+        frames = [[det('chair', 0.42, 0.45, 0.56, 0.80)]] * 2 + [[det('chair', 0.36, 0.30, 0.62, 0.98)]] * 3
+        results = self.run_frames(frames, None, motion=shaking)
+        self.assertEqual(len(self.texts(results)), 1)
+        self.assertEqual(results[-1]['candidates'][0]['growth'], 'not_interpreted_camera_moving_or_unknown')
+        cut = [[det('chair', 0.30, 0.45, 0.56, 0.80)]] * 2 + [[det('chair', 0.0, 0.30, 0.62, 0.98)]] * 3
+        results = self.run_frames(cut, None, motion=STEADY)
+        self.assertEqual(len(self.texts(results)), 1)
+        self.assertEqual(results[-1]['candidates'][0]['growth'], 'not_interpreted_box_cut_off')
+
+    def test_camera_pan_is_followed_without_a_second_warning(self):
+        tracker = AwarenessTracker()
+        pan = {**STEADY, 'dx': -0.12, 'shift': 0.12}
+        texts = []
+        for i, x in enumerate((0.55, 0.55, 0.43, 0.31)):
+            result = tracker.update([det('couch', x, 0.5, x + 0.3, 0.98)], W, H, i * 0.5,
+                                    motion=STEADY if i < 2 else pan)
+            texts += [a['text'] for a in result['alerts']]
+        self.assertEqual(len(texts), 1)
+
+
+class NearFieldTests(unittest.TestCase):
+    def test_something_very_close_is_one_state_not_repeated_while_it_persists(self):
+        tracker = AwarenessTracker()
+        boxes = [(0.2, 0.1, 0.8, 0.95), (0.05, 0.0, 0.95, 1.0), (0.3, 0.2, 0.9, 1.0), (0.0, 0.0, 0.7, 1.0)] * 3
+        texts = [a['text'] for i, b in enumerate(boxes)
+                 for a in tracker.update([det('person', *b, 0.5)], W, H, i * 0.5, poses=[])['alerts']]
+        self.assertEqual(texts, ['Careful, something is very close to the camera.'])
+        # After the view has been clear for longer than the cooldown, a new close-up is announced again.
+        for i in range(20):
+            tracker.update([], W, H, 6.0 + i * 0.5, poses=[])
+        again = [a['text'] for i in range(3) for a in tracker.update([det('chair', 0.05, 0.05, 0.95, 0.99)], W, H, 17 + i * 0.5)['alerts']]
+        self.assertEqual(again, ['Careful, something is very close to the camera.'])
+
+    def test_a_verified_person_close_to_the_camera_keeps_its_name(self):
+        tracker = AwarenessTracker()
+        box = (0.1, 0.0, 0.9, 1.0)
+        texts = [a['text'] for i in range(3) for a in tracker.update([det('person', *box, 0.8)], W, H, i * 0.5,
+                                                                       poses=[Pose(box, BODY)])['alerts']]
+        self.assertEqual(texts, ['Careful, a person is in the center of the camera view.'])
+
+
+class SceneCutTests(unittest.TestCase):
+    def test_a_larger_box_after_a_cut_is_not_getting_closer(self):
+        tracker = AwarenessTracker()
+        small, large = det('chair', 0.42, 0.45, 0.56, 0.80), det('chair', 0.36, 0.30, 0.62, 0.98)
+        cut = {'reliable': False, 'reason': 'inconsistent_motion'}
+        frames = [([small], STEADY), ([small], STEADY), ([large], cut), ([large], STEADY), ([large], STEADY), ([large], STEADY)]
+        texts = [a['text'] for i, (d, m) in enumerate(frames) for a in tracker.update(d, W, H, i * 0.5, motion=m)['alerts']]
+        self.assertFalse(any('closer' in t for t in texts))

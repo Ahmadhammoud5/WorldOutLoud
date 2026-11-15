@@ -33,6 +33,8 @@ async def lifespan(app: FastAPI):
     )
     app.state.assistant = VisualAssistant(client, settings.model)
     app.state.transcriber = SpeechTranscriber(*whisper_selection(), arabic=arabic_selection())
+    from backend.integration.gpu_budget import GpuBudget
+    app.state.gpu_budget = GpuBudget(app.state.assistant, app.state.transcriber)
     app.state.frame_provider = SuppliedImageProvider()
     app.state.integration = None
     app.state.local_access = None
@@ -159,6 +161,7 @@ async def health() -> HealthResponse:
 
 @app.post("/ask", response_model=AnswerResponse)
 async def ask(
+    request: Request,
     image: Annotated[UploadFile, File(description="JPEG, PNG, or WebP; at most 10 MiB / 20 MP")],
     question: Annotated[str, Form(min_length=1, max_length=2000)],
     assistant: Annotated[VisualAssistant, Depends(get_assistant)],
@@ -175,6 +178,10 @@ async def ask(
     finally:
         await image.close()
     await run_in_threadpool(validate_image, image_bytes)
+    integration = getattr(request.app.state, "integration", None)
+    if integration:
+        # Session mode: the VLM only sees face-redacted pixels (fails closed with 503).
+        image_bytes = await integration.control("protect_image", image_bytes)
 
     try:
         answer = await assistant.answer(image_bytes, question)
@@ -201,6 +208,7 @@ async def transcribe(
 
 @app.post("/assistant/ask", response_model=AssistantResponse)
 async def assistant_ask(
+    request: Request,
     audio: Annotated[UploadFile, File(description="Question recording; at most 10 MiB and 60 seconds")],
     image: Annotated[UploadFile, File(description="Visual evidence: JPEG, PNG, or WebP; at most 10 MiB / 20 MP")],
     workflow: Annotated[AssistantWorkflow, Depends(get_assistant_workflow)],
@@ -212,7 +220,12 @@ async def assistant_ask(
         await image.close()
         await audio.close()
 
+    content_type = image.content_type or ""
+    integration = getattr(request.app.state, "integration", None)
+    if integration and content_type in SUPPORTED_CONTENT_TYPES and 0 < len(image_bytes) <= MAX_IMAGE_BYTES:
+        # Session mode: the VLM only sees face-redacted pixels (fails closed with 503).
+        image_bytes, content_type = await integration.control("protect_image", image_bytes), "image/jpeg"
     try:
-        return await workflow.ask(audio_bytes, VisualFrame(image_bytes, image.content_type or ""))
+        return await workflow.ask(audio_bytes, VisualFrame(image_bytes, content_type))
     except (TranscriptionError, AssistantError, WorkflowError) as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

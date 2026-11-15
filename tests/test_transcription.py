@@ -31,6 +31,8 @@ def make_audio(seconds=0.25, sample_rate=16000, channels=1, silent=False):
 
 class TranscriptionTests(unittest.TestCase):
     def setUp(self):
+        # CPU path pinned here; GPU selection/fallback is tested in WhisperDeviceTests.
+        self.enterContext(patch.dict("os.environ", {"WOL_WHISPER_DEVICE": "cpu"}))
         self.model_path = Path(self.enterContext(TemporaryDirectory()))
         for name in ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt"):
             (self.model_path / name).write_bytes(b"mock model fixture")
@@ -195,3 +197,27 @@ class TranscriptionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WhisperDeviceTests(unittest.TestCase):
+    def test_gpu_is_used_when_available_and_cpu_otherwise(self):
+        from backend.speech import transcriber as module
+        with patch.dict("os.environ", {"WOL_WHISPER_DEVICE": "auto"}), patch.dict(module._GPU_STATE, {"usable": True}):
+            self.assertEqual(module.whisper_device(), ("cuda", "int8_float16"))
+        with patch.dict("os.environ", {"WOL_WHISPER_DEVICE": "auto"}), patch.dict(module._GPU_STATE, {"usable": False}):
+            self.assertEqual(module.whisper_device(), ("cpu", "int8"))
+        with patch.dict("os.environ", {"WOL_WHISPER_DEVICE": "cpu"}), patch.dict(module._GPU_STATE, {"usable": True}):
+            self.assertEqual(module.whisper_device(), ("cpu", "int8"))
+
+    def test_gpu_load_failure_falls_back_to_the_same_model_on_cpu(self):
+        from backend.speech import transcriber as module
+        calls = []
+        def factory(path, device, **options):
+            calls.append(device)
+            if device == "cuda":
+                raise RuntimeError("cublas64_12.dll not found")
+            return Mock()
+        with patch.dict("os.environ", {"WOL_WHISPER_DEVICE": "auto"}), patch.dict(module._GPU_STATE, {"usable": True}),                 patch("backend.speech.transcriber.WhisperModel", side_effect=factory):
+            SpeechTranscriber._load(Path("models/whisper-base"))
+            self.assertEqual(calls, ["cuda", "cpu"])
+            self.assertFalse(module._GPU_STATE["usable"])

@@ -114,6 +114,8 @@ async def local_session(request: Request, body: Consent):
         grant["session"] = None
     result = await integration.control("create", body.language)
     grant["session"] = result
+    from backend.integration.routes import warm_question_models
+    warm_question_models(request, body.language)  # Whisper + Qwen ready before the first question
     return result
 
 

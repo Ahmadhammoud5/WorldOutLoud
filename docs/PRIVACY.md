@@ -1,0 +1,327 @@
+# Face privacy and safe frame storage
+
+Updated 2026-11-15 on `integration/full-system` (uncommitted).
+
+WorldOutLoud covers faces in every live frame **before** the frame is stored,
+shown, searched, read by OCR or sent to Qwen. Automated face detection cannot
+guarantee that every face is found; the measured miss rates are below.
+
+## 1. Where raw pixels exist, and where they do not
+
+| Place | Raw pixels? | Notes |
+| --- | --- | --- |
+| Camera inside the browser or the iPhone app | **Yes** | The raw camera stream is never displayed by the dashboard. Its `<video>` element is sampled for uploads but hidden (1 px, transparent, `aria-hidden`). |
+| HTTPS upload to this computer (`/sessions/{id}/frames`) | **Yes** | TLS to `localhost`. Uploads under 1 MB stay in memory; Starlette spools larger uploads to a temporary file. Normal 1280×720 frames are ~100–250 KB. |
+| Backend worker, during one frame | **Yes, in memory, a few ms** | Decoded once. Used only for this frame's obstacle detection and face detection, then dropped (`del image`; the array goes out of scope). |
+| PostgreSQL `frames.image` | **No, redacted** | Mira's pipeline receives the redacted array. |
+| Live / current frame (questions, `/live`) | **No, redacted** | Redacted pixels re-encoded as JPEG. This also removes EXIF/GPS metadata from the upload. |
+| Dashboard preview | **No, redacted** | A 480 px JPEG of the redacted frame, returned with each frame acknowledgement. |
+| OCR, door detection, embeddings | **No, redacted** | They read the stored (redacted) frame. |
+| Qwen (current, historical, snapshot and legacy `/ask` when integration is enabled) | **No, redacted** | Snapshot images are redacted by the worker first. The prompt says faces are deliberately covered and must never be identified. |
+| Frame API `/frames/{id}/image` | **No, redacted** | Returns the stored bytes. |
+| Logs | **No pixels** | Errors are logged by exception type only. |
+
+Not covered:
+- **Client-side redaction.** It is not implemented, because the browser has no
+  dependable local face detector. Raw frames therefore leave the camera device,
+  over TLS, to this computer.
+- **The legacy `/ask` with integration disabled.** It is a stateless,
+  local-only path that never stores images, and it is not redacted.
+- **Karim's iPhone app.** It sends raw JPEG to the same backend, which redacts
+  it. On-device redaction (Apple Vision `VNDetectFaceRectanglesRequest`) is a
+  suggested next step for Karim. It is not implemented or tested.
+
+## 2. How faces are found and covered (`backend/integration/privacy.py`)
+
+1. **Faces.** OpenCV **YuNet 2023mar** (MIT, 0.23 MB), threshold **0.3**, at up
+   to 1280 px. Each box is widened by 25% before masking.
+2. **Heads.** **YOLO26n-pose** head keypoints (nose, eyes, ears) cover profiles,
+   partly hidden and blurred faces. Pose runs on **every** frame, with its own
+   person threshold of 0.2. When YuNet already covers a head's face, YuNet's
+   tighter box is used. The same pass verifies people for obstacle warnings, so
+   no extra model is needed.
+3. **Small people.** For a person under 100 px tall without head keypoints, the
+   top of the box (the head area) is masked.
+4. **Masking.** Solid grey (110,110,110) rectangles; no cosmetic blur. Only face
+   and head regions are masked, so nearby signs stay readable. A face next to a
+   door sign was verified end to end (§4).
+5. **Fail closed.** Any detector or encoding error raises `PrivacyError`. That
+   frame is then:
+   - not stored and not sent to OCR;
+   - not kept as current or live evidence (older current frames are cleared);
+   - not previewed (`privacy.status = failed`, `stored:false`,
+     `reason:privacy_failed`).
+
+   Obstacle warnings still run on the in-memory pixels. The dashboard's "Face
+   privacy" status shows "Check failed: image not kept".
+6. **Startup.** The integration backend refuses to start without both privacy
+   models. There is no switch to turn face privacy off.
+
+No face recognition, identification, embeddings or attributes are computed.
+Only box positions are kept, in the response's `privacy.boxes`.
+
+## 3. Choosing the detector (measured)
+
+**Benchmark.** WIDER FACE validation: 3,226 public images with per-face size,
+pose, occlusion, illumination and blur labels (CC BY-NC-ND 4.0). It was used
+locally, kept under ignored `data/audit/wider`, and never committed.
+
+**Protected** means at least 70% of the annotated face box is masked. The
+script is `tools/integration/evaluate_privacy.py`. Columns are faces ≥ 32 px
+tall unless stated.
+
+| Variant | Faces ≥ 32 px | Profile / atypical pose | Heavy occlusion | Extreme light | 16–31 px | < 16 px | Non-face pixels masked |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| YuNet 0.5 | 90.9% | 69.7% | 67.4% | 90.8% | 79.1% | 45.3% | 6.2% |
+| YuNet 0.3 | 94.4% | 81.0% | 78.9% | 93.7% | 88.0% | 65.1% | 8.8% |
+| YuNet 0.5 + pose (first design: pose only when a person was detected; full set) | 94.7% | 86.9% | 78.5% | 94.6% | 83.4% | 47.8% | 16.4% |
+| **Final: YuNet 0.3 + pose on every frame + small-person bands; head box skipped when YuNet already covers that face (full set)** | **96.2%** | **90.4%** | **84.0%** | **95.5%** | **89.6%** | **66.0%** | **9.6%** |
+
+**CPU time**, final configuration (i7-12650H, WIDER images about 1024×700):
+- YuNet: 58 ms median.
+- Detector + YuNet + pose: 95 ms median, 142 ms p95.
+
+**Gating fix.** Pose now runs on every frame. Gating it on the obstacle
+detector's person boxes missed a large profile face end to end (§4).
+
+**Interpretation.** About 4 in 100 identifiable-size faces in hard, crowded
+public photos are not fully covered. Most misses are heavily occluded or turned
+away. Tiny faces under 16 px are covered only about two times in three, but at
+that size a face is rarely identifiable. The 18.7% "non-face" figure includes
+heads, hair and necks around faces. It reduces what Qwen sees of people, not of
+signs or objects.
+
+**Alternatives considered:**
+- **SCRFD (InsightFace).** Strong on small faces, but its pretrained weights are
+  licensed for non-commercial research only.
+- **RetinaFace-MobileNet.** Similar accuracy to YuNet at a higher CPU cost.
+- **MediaPipe BlazeFace.** Short-range only, and needs another runtime.
+- **Ultra-Light-Fast.** Weak on small faces.
+
+YuNet is already built into OpenCV, so it adds no package. Adding pose was the
+measured improvement for profiles and occlusion.
+
+## 4. End-to-end verification (real browser, backend and models)
+
+**Run.** `tools/integration/make_privacy_video.py` builds
+`data/audit/video/privacy-faces.y4m` (ignored). It has 12 WIDER scenes and 73
+annotated faces:
+- frontal faces;
+- crowds;
+- profiles;
+- heavy occlusion;
+- extreme light;
+- small faces;
+- one large face next to a rendered "ROOM 204 COMPUTER LAB" door sign.
+
+It ran as Chrome's camera through the real dashboard into the real backend:
+YOLO26n, privacy models, PaddleOCR, and PostgreSQL in a disposable schema.
+`verify_local.py --privacy-audit` read the **JPEG bytes actually saved in
+PostgreSQL** during the run (in memory only). It counts a face as masked when
+≥ 70% of its annotated box is the solid grey, or flat after Mira's low-light
+enhancement of dark frames.
+
+| Run (75 s, 24 stored frames) | Result |
+| --- | --- |
+| Face instances ≥ 32 px in saved bytes | **64/66 masked (97%)** |
+| By scene, ≥ 32 px | frontal 10/10 · crowd 22/22 · profile 6/6 · extreme light 6/6 · small faces 12/12 · face beside sign 2/2 · heavy occlusion **6/8** |
+| The 2 misses | The same 59 px face of a cyclist, behind the bicycle wheel, in two stored frames (coverage 9%). |
+| Faces < 32 px | 70/80 |
+| Sign beside the masked face | OCR read **"RO0M 204 COMPUTER LAB"**: masking did not hide the text (O read as 0). |
+| After Stop Live | 0 frames left in the schema |
+
+**Fixed during this verification:**
+1. **Profile face missed.** The first run (50 s) masked 36/39. A large profile
+   face was missed because pose ran only when the obstacle detector reported a
+   person at ≥ 0.25. Pose now runs on every frame.
+2. **Sign clipped.** The large pose head box clipped the first letter of the
+   sign ("OMPUTER"). The head box is now skipped when YuNet already covers that
+   face.
+
+**Screenshots.** The dashboard shows only the redacted preview; see
+`data/audit/ui-*.png` from `verify_local --screenshots`.
+
+Unit tests (`tests/test_privacy.py`) cover:
+- solid masks;
+- unchanged input;
+- pose-only profiles;
+- small people;
+- detector failure (fail closed, no stale frame);
+- that stored, current, live and preview copies are redacted;
+- snapshot redaction before the VLM.
+
+The PostgreSQL suite also checks the masked pixels in the bytes served from the
+database.
+
+## 5. Retention
+
+Unchanged:
+- Frames, OCR, events and answers are deleted on Stop Live, on session expiry
+  (15 minutes) and at server start.
+- Sign events (`wol_events`) cascade with their session and frame.
+- Debug artefacts never contain raw frames. The evaluation tools keep stored
+  bytes in memory only.
+- Screenshots of the real UI show only the redacted preview.
+
+## 6. Fewer false masks on round objects (2026-11-15, night)
+
+**Diagnosis.** On 166 openly licensed photos of clocks, plates, wheels, balls,
+manholes, sockets, lamps, fans, door knobs, pizza and pareidolia, the previous
+rules put masks on 71 images:
+- **156** regions came from YuNet;
+- **18** from pose heads;
+- **1** from a small-person band.
+
+Almost all false masks were YuNet detections between 0.3 and 0.6 on round,
+face-like textures. The threshold had been lowered to 0.3 for recall.
+
+**Fix** (`privacy.select_faces`, `privacy.plausible_head`):
+- A YuNet face scoring **≥ 0.6** is masked on its own.
+- A **weaker** detection is masked if it is small (mask under 96 px tall,
+  typical of crowds), or if a person corroborates it: its centre lies in the
+  upper part of a pose or detector person, or near pose head keypoints.
+- A pose head needs ≥ 2 facial keypoints, or one facial keypoint and a shoulder.
+
+Every proposed mask is listed in Diagnostics → "Proposed face masks", with its
+source, score and whether it was used. Positions only; no crops are made.
+
+**Measured** with `tools/integration/evaluate_face_precision.py`, all rules on
+the same cached model outputs:
+- **Real faces:** 1,200 WIDER validation images, including the earlier misses.
+- **Hard negatives:** 135 photos without people.
+- **Face-like objects:** 20 (masks, pareidolia, a smiley), reported separately.
+
+| Rule | Faces ≥ 32 px | Profile | Heavy occlusion | 16–31 px | Object photos with a false mask | False regions | Object area masked | Face-like objects masked |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Previous (YuNet ≥ 0.3 alone) | 96.1% | 88.7% | 85.4% | 86.2% | 47 / 135 | 93 | 3.85% | 15 / 20 |
+| YuNet ≥ 0.6, weaker only with a person | 95.3% | 87.4% | 83.1% | **78.8%** | 20 | 36 | 1.19% | 9 / 20 |
+| **Chosen: + weaker masks < 96 px always kept** | **96.0%** | **88.4%** | **85.4%** | **86.2%** | **30** | **58** | **1.21%** | 10 / 20 |
+
+**The chosen rule:**
+- removes 36% of the images with false masks and 69% of the wrongly covered
+  area;
+- loses 4 of 4,372 faces of 32 px and larger, and 1 profile face;
+- keeps small-face coverage unchanged.
+
+The stricter rule would have exposed 7% of small faces, so it was rejected.
+
+**Remaining:** false masks are YuNet scores ≥ 0.6 on sockets and pizza. Masking a
+carnival mask or a drawn face is acceptable.
+
+**End to end** (real browser and backend, saved JPEG bytes in PostgreSQL):
+- **Faces 32 px and larger:** 62 of 64 masked; the miss is the same heavily
+  occluded face as before.
+- **Faces under 32 px:** 70 of 80.
+- **The sign beside a face:** read exactly.
+- **After Stop Live:** nothing remains.
+
+**Alternatives.**
+- **SCRFD:** rejected on paper. The only ONNX copies are unofficial mirrors, and
+  InsightFace weights are for non-commercial research.
+- **MediaPipe BlazeFace short-range** (Apache-2.0): misses distant faces, so it
+  is not used for stored images. It *is* used for the on-device preview (§7).
+
+## 7. Smooth on-device preview (no unmasked frame is shown)
+
+The supervisor preview is drawn locally at camera rate (`smoothPreview.ts`).
+
+**Each frame:**
+- MediaPipe BlazeFace (on-device, WebAssembly) finds faces in that exact frame.
+- Masks are drawn for those faces and for the server's latest full redaction
+  regions (YuNet + pose), enlarged by their age.
+- Drawing and masking happen in the same browser task, so an unmasked frame is
+  never painted.
+
+**Fail closed:**
+- **Detector missing or failing:** the dashboard falls back to the
+  server-redacted frames.
+- **Server regions older than 1.5 s:** the same fallback.
+- **Server redaction fails:** the preview stops at once.
+
+**Measured** in Chrome with a 30 fps moving-faces video:
+- **19–20 fps** preview, BlazeFace 17–21 ms per frame;
+- AI analysis unchanged at 2.6 frames/s;
+- server regions 6–315 ms old.
+
+**Limit:** in the fraction of a second between server analyses, a small or
+profile face that BlazeFace misses is covered only by the enlarged previous
+server region. This is a display aid; stored, served and VLM images always use
+the full server redaction.
+
+**Raw pixels:** the browser canvas receives raw camera pixels and overwrites them
+with masks in the same synchronous step before anything is shown.
+
+## 8. Unrelated objects were masked in the preview: diagnosis and fix (2026-11-15, late)
+
+**Measured in the real preview.**
+
+Material: `tools/integration/evaluate_preview_masks.py` builds a 136 s camera file (1280×720, 30 fps). It contains:
+- 15 WIDER pictures with real faces: frontal, profile, occluded, small and crowds;
+- 65 hard negatives without people, from §6;
+- 6 face-like artworks.
+
+Each picture is held still, then panned like a turning head. A frame number is printed in a strip of 16 rows at the bottom of the frame.
+
+`verify_local --monitor-seconds 140 --mask-audit` plays this file as the camera in Chrome. The real backend, models and an isolated PostgreSQL schema are behind it. The tool:
+- reads the displayed preview canvas 4 times per second (mask cells and frame number);
+- reads the redacted JPEGs saved in PostgreSQL;
+- scores both against the ground-truth face boxes.
+
+"False mask" means masked area farther than about 60% of a face's size from any real face.
+
+**Where the false masks came from.** Baseline recording, current code at the time:
+
+| Source | Share of a no-face view masked |
+| --- | --- |
+| BlazeFace (browser, threshold 0.4) | **6.4%** |
+| Server YuNet regions | 2.2% |
+| Server pose heads | 0.04% |
+
+Root causes:
+1. **BlazeFace short-range false positives.** On negatives every detection scored 0.41–0.64.
+2. **BlazeFace read stale camera frames, so its boxes were misplaced.** It ran on the `<video>` element, and other readers of that element could receive an older camera frame than the one drawn. Boxes of about 330 px appeared beside the real faces, sometimes copied from the previous picture.
+3. **Server regions stayed where they were and grew.** Each region stayed at its old position for up to 1.5 s while the camera moved, and grew to 2.3× its size. Large faces left big grey blocks on unrelated things.
+4. **After a fast turn, regions from the previous view were drawn on the new one.**
+
+**Fix** (`web/dashboard/src/services/smoothPreview.ts`). The backend detector is unchanged.
+- **Everything is measured on the displayed pixels.** The frame is drawn into the preview canvas, then motion and BlazeFace use that canvas, then the masks are drawn. All of this happens before the browser paints.
+- **The preview follows camera motion.** Each uploaded frame keeps an 80×45 grey thumbnail in the browser; it is never sent or stored. The preview matches it against the current frame (about 1–3 ms) and moves the server regions by the measured shift. Followed regions grow little, by 10–30% depending on age; the old 15–65% growth is used only when motion cannot be measured.
+- **The view changed (fast turn).** If the frames no longer match, the server has not checked these pixels yet. The last masked frame is shown until fresh regions arrive; the hold count appears in Diagnostics.
+- **BlazeFace threshold 0.75** (was 0.4). It runs on alternate frames and reuses its last faces, widened, in between.
+- **The whole preview step** (draw, motion, detection, masks) may use at most half of the main thread, so face analysis keeps 2.6 frames/s.
+- **Fail closed.** A detector error or a changed view replaces the not-yet-painted frame with the last masked one, or with plain grey.
+
+**Results.** Real Chrome on the GPU, the same video and backend:
+
+| | Before | After |
+| --- | --- | --- |
+| No-face views: share falsely masked | **7.96%** | **1.29%** |
+| No-face views with more than 1% masked | 109 / 383 | 38 / 397 |
+| Pictures with frontal faces: false area | 23.6% | 8.6% |
+| Faces ≥ 32 px covered (≥ 70% of the face) | 220 / 372 (59%) | **305 / 359 (85%)** |
+| Faces < 32 px covered | 121 / 348 (35%) | 178 / 364 (49%) |
+| Profile faces ≥ 32 px | 18 / 30 | 20 / 28 |
+| Heavily occluded faces ≥ 32 px | 72 / 120 | 103 / 121 |
+| Preview frame rate (median) | 16 fps* | **19 fps** (p10 11) |
+| AI analysis rate | 2.6 /s | 2.6 /s |
+
+\* The baseline frame rate was measured in software-rendered Chrome. After the fix, software rendering gives 13 fps.
+
+**Remaining false masks** come from server YuNet detections on objects: about 1.3% of a no-face view. Face-like artworks are also masked, which is acceptable. Changing the backend rule would trade away small-face recall (§6), so it was left as is.
+
+**Stored images (PostgreSQL).** The backend is unchanged. In the audits:
+- **No-face frames:** 0.2–0.3% falsely masked.
+- **Faces:** 26/30 (≥ 32 px) and 15/20 (< 32 px) in one run. The misses were confirmed against the exact redaction regions: a 44 px profile face and a half-hidden 68 px face, both hard WIDER cases (§3–6).
+
+Only 23–25 frames are saved per run, so these counts vary between runs.
+
+**Diagnostics** (dashboard → Diagnostics):
+- **"Preview masks (this frame)":** each mask's detector, score, position, age and reason; the share of the view covered on-device and by server regions; an option to outline each mask's source on the preview. Outlines are drawn over pixels that are already masked.
+- **"Camera preview":** whether camera motion was followed, the shift and residual, and frames held.
+- **Server responses:** `privacy.masks` gives the reason for each region (API doc).
+
+**Limits.**
+- Synthetic camera files, not a physical camera; the C270 was not available.
+- A face entering the view between server analyses, 0.4–0.8 s apart, is covered only if BlazeFace (≥ 0.75, close faces) finds it, or after the next analysis.
+- The edge newly revealed during a pan is covered only by BlazeFace until the next analysis.
+- This is a display aid. Stored, served and VLM images always use the full server redaction.

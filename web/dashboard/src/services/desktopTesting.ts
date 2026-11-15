@@ -1,4 +1,9 @@
 import { BackendSessionClient, SessionRequestError } from './backendServices';
+import { defaultVad } from './voiceActivity';
+import { greyThumb, makeThumbContext } from './smoothPreview';
+
+/** Trailing silence the listener waits for before it treats speech as finished (part of the perceived wait). */
+const END_SILENCE_MS = defaultVad.endSilenceMs;
 
 const MAX_BYTES = 10 * 1024 * 1024;
 export interface Perception { objects: {label:string;confidence:number}[]; ocr_text: string; detector?: string | null }
@@ -12,6 +17,45 @@ export interface DesktopAnswer {
   transcription_seconds?: number; retrieval_seconds?: number; answering_seconds?: number; total_seconds?: number;
   /** Whisper model that actually transcribed this question, and why the Arabic model was skipped (if it was). */
   speech_model?: string; speech_model_note?: string | null;
+  /** 'memory': quoted from a stored sign event; 'memory_not_recorded': no matching sign; 'detector'; 'vlm'. */
+  answer_source?: string;
+  memory?: MemoryCitation | null;
+  /** Thumbnail (base64 JPEG, redacted) of the exact frame given to the model; frame_sequence identifies it. */
+  evidence_preview?: string | null; frame_sequence?: number | null;
+  /** Where the models ran: Whisper "gpu"/"cpu", its stage split, and Qwen's share in video memory (1 = all). */
+  speech_device?: string | null; speech_breakdown?: Record<string, number | string | boolean | null> | null;
+  vision_gpu_fraction?: number | null;
+}
+/** Browser-measured stages of the latest spoken reply (ms). */
+export interface VoiceTiming {
+  endSilenceMs: number; waitUploadMs: number; requestMs: number; serverMs?: number;
+  speechStartMs?: number; perceivedMs?: number; voice?: string;
+  /** Part of answer-to-audio spent waiting for an obstacle warning to finish (warnings go first). */
+  warningWaitMs?: number;
+}
+/** GET /runtime: where Qwen and Whisper run now, and recent automatic placement actions. */
+export interface RuntimeInfo {
+  qwen_loaded: boolean | null; qwen_gpu_fraction: number | null;
+  whisper: { model?: string | null; device?: string | null; gpu_allowed?: boolean };
+  notes: { at: number; text: string }[];
+}
+/** Sign event cited by a memory answer (backend/integration/events.py). */
+export interface MemoryCitation {
+  event_id: number; text: string; kind: string; door: string; confidence: number; seen_at: string; ambiguous: boolean;
+  alternatives: {event_id: number; text: string; seen_at: string}[]; reasons: string[]; semantic: boolean; events_considered: number;
+}
+/** Face-privacy report for the latest frame (backend/integration/privacy.py): positions/counts only. */
+export interface PrivacyState {
+  status: 'redacted' | 'failed'; regions?: number; faces?: number; pose_heads?: number; small_person_bands?: number;
+  /** Normalized boxes masked on the server for this frame (feeds the smooth preview's masks). */
+  boxes?: number[][];
+  /** Diagnostics: every proposed mask, its source/score and whether it was used. */
+  candidates?: { source: string; score: number | null; kept: boolean; box: number[] }[];
+  /** Per masked region (same order as boxes): detector, score and why it was accepted. */
+  masks?: { source: string; score: number | null; reason: string | null }[];
+  /** Browser-side only: grey thumbnail of the analysed frame (never sent or stored). */
+  thumb?: Uint8Array;
+  milliseconds?: number; redacted_frames?: number; refused_frames?: number;
 }
 /** Backend frame-quality report for the latest sample (see backend/integration/selection.py). */
 export interface FrameQuality {
@@ -19,13 +63,17 @@ export interface FrameQuality {
   sharpness: number; baseline: number | null; brightness: number; sharpness_floor: number;
 }
 /** Server-generated obstacle alert for exactly one live frame (backend/integration/awareness.py). */
-export interface AwarenessAlert { id: number; label: string; direction: 'left'|'center'|'right'; facing: 'forward'|'unknown'; closer: boolean; text: string; language: string; }
-export interface AwarenessCandidate { label: string; confidence: number; position: string; decision: string; box?: number[]; }
+export interface AwarenessAlert { id: number; label: string; direction: 'left'|'center'|'right'; facing: 'forward'|'unknown'; closer: boolean; text: string; language: string; kind?: 'named'|'near_field'; }
+export interface AwarenessCandidate { label: string; confidence: number; position: string; decision: string; box?: number[];
+  /** Pose check for detected people; why box growth was not read as "getting closer". */
+  verification?: string; growth?: string; kind?: string; }
+export interface CameraMotionState { steady: boolean; reliable: boolean; reason?: string | null; shift?: number; scale?: number; rotation_deg?: number; }
 export type PriorityOutcome = 'spoken' | 'no-voice' | 'failed' | 'skipped';
 export interface AwarenessState {
   status: 'active'|'unavailable'; reason: string|null; facing?: string;
   obstacles: {label: string; direction: string}[]; alerts: AwarenessAlert[]; detector_ms?: number;
-  candidates?: AwarenessCandidate[]; stats?: {usable: number; unusable: number; alerts: number};
+  candidates?: AwarenessCandidate[]; stats?: {usable: number; unusable: number; alerts: number; person_not_verified?: number};
+  camera?: CameraMotionState | null; person_check?: 'pose' | 'detector_only';
   /** Capture time of the frame this describes; awareness is never older than that frame. */
   at: string;
 }
@@ -40,9 +88,14 @@ export interface DesktopState {
   detector?: string; ocrEnabled?: boolean;
   speechVoices?: Record<string,string>; speechVoice?: string;
   awareness?: AwarenessState;
+  /** Privacy report and server-redacted preview (data URL) of the latest frame; raw video is never shown. */
+  privacy?: PrivacyState; preview?: string;
+  /** Server time per stage for the latest frame (ms) and the browser-measured round trip. */
+  timings?: Record<string, number>; roundTripMs?: number;
   /** Camera actually in use, and the cameras the browser exposes (labels after permission). */
   cameraLabel?: string; cameras?: {id: string; label: string}[]; cameraNote?: string;
   processed: number; stored: number; dropped: number;
+  voiceTiming?: VoiceTiming;
 }
 export const initialDesktopState: DesktopState = {
   camera:'stopped', voice:'idle', backend:'Not checked', processing:'Idle', speech:'Idle', error:'',
@@ -148,8 +201,14 @@ export class DesktopTestingController {
   private schedule(generation: number, delay=this.sampleIntervalMs) {
     if(!this.isActive(generation)) return;
     this.sampleTimer=setTimeout(()=>{
+      const startedAt=Date.now(),dropped=this.state.dropped;
       const upload=this.sample(generation);this.upload=upload;
-      void upload.finally(()=>{if(this.upload===upload)this.upload=undefined;this.schedule(generation);});
+      // Pace from the START of this sample (one upload in flight, never a backlog): previously the
+      // interval was added after the upload finished, so 500 ms + processing gave ~1.4 frames/s.
+      // After a dropped/busy sample the full interval applies, so a busy server is not hammered.
+      void upload.finally(()=>{if(this.upload===upload)this.upload=undefined;
+        const busy=this.state.dropped>dropped;
+        this.schedule(generation,busy?this.sampleIntervalMs:Math.max(50,this.sampleIntervalMs-(Date.now()-startedAt)));});
     },delay);
   }
   private async sample(generation: number) {
@@ -164,6 +223,9 @@ export class DesktopTestingController {
       canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
       const context=canvas.getContext('2d');if(!context)throw new Error('Camera sampling is unavailable.');
       context.drawImage(this.video,0,0,canvas.width,canvas.height);
+      // 80x45 grey thumbnail of this exact frame: the preview uses it to follow camera motion.
+      this.thumbContext??=makeThumbContext();
+      const thumb=this.thumbContext?greyThumb(canvas,this.thumbContext):undefined;
       this.lastVideoTime=mediaTime;
       const sampledAt=Date.now()/1000;
       const jpeg=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/jpeg',.8));
@@ -176,6 +238,7 @@ export class DesktopTestingController {
       body.append('image',jpeg,'desktop.jpg');body.append('sequence',String(sequence));body.append('sampled_at',String(sampledAt));
       body.append('camera_facing',this.cameraFacing);
       this.update({processing:`Uploading sample ${sequence}`});
+      const uploadStarted=performance.now();
       const reply=await this.client.request('/frames',this.active!.signal,{method:'POST',body},120000);
       const ack=await reply.json();
       if(!this.isActive(generation))return;
@@ -191,6 +254,11 @@ export class DesktopTestingController {
         ...(ready && Number.isFinite(Date.parse(ack.sampled_at)) ? {currentAt:ack.sampled_at} : {}),
         quality,lastReason:reason,
         processing:ack.stored ? `Stored frame ${ack.id}` : ready ? `Current view ready; memory skipped ${reason} sample` : `Sample rejected: ${reason}`});
+      const privacy=ack.privacy && typeof ack.privacy==='object' && ['redacted','failed'].includes(ack.privacy.status) ? {...ack.privacy,thumb} as PrivacyState : undefined;
+      // Only a server-redacted preview is ever shown; a failed privacy check clears it (no stale image).
+      const preview=typeof ack.preview==='string' && ack.preview.length<600000 && /^[A-Za-z0-9+/=]+$/.test(ack.preview.slice(0,64)) ? `data:image/jpeg;base64,${ack.preview}` : undefined;
+      const timings=ack.timings_ms && typeof ack.timings_ms==='object' ? ack.timings_ms as Record<string,number> : undefined;
+      this.update({privacy,preview,timings,roundTripMs:Math.round(performance.now()-uploadStarted)});
       const awareness=ack.awareness;
       if(awareness && typeof awareness==='object' && ['active','unavailable'].includes(awareness.status) && Array.isArray(awareness.alerts)) {
         const current:AwarenessState={...awareness,at:ack.sampled_at,obstacles:Array.isArray(awareness.obstacles)?awareness.obstacles:[],
@@ -271,14 +339,14 @@ export class DesktopTestingController {
   /** Hands-free entry: ask with an utterance captured elsewhere (never retried). */
   async submitAudio(audio: Blob): Promise<AskOutcome> {
     if(this.state.camera!=='running' || !['idle','ready'].includes(this.state.voice) || !audio.size || audio.size>MAX_BYTES) return 'failed';
-    this.cancelQuestion();this.audio=audio;this.update({voice:'ready'});
+    this.cancelQuestion();this.audio=audio;this.utteranceAt=performance.now();this.update({voice:'ready'});
     return this.ask();
   }
   async ask(): Promise<AskOutcome> {
     if(this.state.camera!=='running' || this.state.voice!=='ready' || !this.audio)return 'failed';
     const historicalFrame=this.historicalFrame;
     const age=this.currentEvidenceAge();
-    if(!this.automaticMemory && historicalFrame===undefined && (age===undefined || age>5)) {
+    if(!this.automaticMemory && historicalFrame===undefined && (age===undefined || age>3)) {
       this.update({error:'No recently checked camera view. Point the camera at the scene and hold it steady until the view shows Ready, then ask again.'});return 'not-ready';
     }
     const generation=this.generation, voice=this.voiceGeneration, question=new AbortController();this.question=question;
@@ -286,6 +354,7 @@ export class DesktopTestingController {
     try {
       // Let an existing upload finish before submitting; never queue audio retries.
       await this.upload;
+      const sentAt=performance.now();
       question.signal.throwIfAborted();
       if(!this.isActive(generation)||voice!==this.voiceGeneration)return 'cancelled';
       const body=new FormData(),type=this.audio.type.split(';')[0];
@@ -296,13 +365,17 @@ export class DesktopTestingController {
       if(historicalFrame!==undefined)body.append('frame_id',String(historicalFrame));
       const reply=await this.client.request('/assistant/ask',question.signal,{method:'POST',body},300000);
       const answer=await reply.json();
+      const answeredAt=performance.now(),utteranceAt=this.utteranceAt??sentAt;this.utteranceAt=undefined;
+      this.timingFrom=answeredAt;
       if(!this.isActive(generation)||voice!==this.voiceGeneration)return 'cancelled';
       // A live current frame may be answered from without being kept in memory (frame_id null).
       const frameOk=Number.isSafeInteger(answer.frame_id) || (answer.frame_id===null && answer.evidence_mode==='current' && answer.evidence_source==='live');
       if(typeof answer.question!=='string'||!answer.question.trim()||typeof answer.answer!=='string'||!answer.answer.trim()||
          (mode==='auto'?!['current','historical'].includes(answer.evidence_mode):answer.evidence_mode!==mode)||!frameOk||!Number.isFinite(Date.parse(answer.sampled_at))||
          (historicalFrame!==undefined && answer.frame_id!==historicalFrame))throw new Error('Invalid answer provenance.');
-      this.audio=undefined;this.update({voice:'idle',answer,backend:'Assistant responded'});
+      this.audio=undefined;
+      this.update({voice:'idle',answer,backend:'Assistant responded',voiceTiming:{endSilenceMs:END_SILENCE_MS,waitUploadMs:Math.round(sentAt-utteranceAt),
+        requestMs:Math.round(answeredAt-sentAt),serverMs:typeof answer.total_seconds==='number'?Math.round(answer.total_seconds*1000):undefined}});
       if(this.autoSpeak)void this.speak();
       return 'answered';
     } catch(error) {
@@ -317,6 +390,33 @@ export class DesktopTestingController {
       this.update({voice:'ready',error:message});
       return status===404 ? 'no-evidence' : status===429 ? 'busy' : status===422 ? 'no-speech' : 'failed';
     } finally {if(this.question===question)this.question=undefined;}
+  }
+  /** The user started speaking: let the server wake the speech model/GPU now (no audio is sent). */
+  prepareQuestion() {
+    if(this.state.camera!=='running' || Date.now()-this.preparedAt<5000) return;
+    this.preparedAt=Date.now();
+    if(!this.active)return;
+    void this.client.request('/prepare',this.active.signal,{method:'POST'},10000).catch(()=>undefined);
+  }
+  private preparedAt=0;
+  private thumbContext?: CanvasRenderingContext2D|null;
+  private utteranceAt?: number;
+  private timingFrom?: number;
+  /** Audio of the answer started: completes the perceived-wait measurement (end of speech -> sound). */
+  private markSpeechStart(voice:string) {
+    const from=this.timingFrom,timing=this.state.voiceTiming;this.timingFrom=undefined;
+    if(from===undefined||!timing)return;
+    const speechStartMs=Math.round(performance.now()-from);
+    this.update({voiceTiming:{...timing,speechStartMs,voice,perceivedMs:timing.endSilenceMs+timing.waitUploadMs+timing.requestMs+speechStartMs}});
+  }
+  /** The answer waited this long for a warning that was being spoken (shown in Diagnostics). */
+  noteWarningWait(ms:number) {
+    if(this.state.voiceTiming&&ms>=20)this.update({voiceTiming:{...this.state.voiceTiming,warningWaitMs:Math.round(ms)}});
+  }
+  /** Where Qwen and Whisper run now (no reload is triggered by this check). */
+  async runtime(): Promise<RuntimeInfo|undefined> {
+    if(!this.active)return undefined;
+    try {return await (await this.client.request('/runtime',this.active.signal,{},5000)).json() as RuntimeInfo;}catch {return undefined;}
   }
   stopSpeech() {
     this.speechGeneration++;this.speechRequest?.abort();this.speechRequest=undefined;
@@ -344,6 +444,7 @@ export class DesktopTestingController {
       const done=(message?:string)=>{clearTimeout(guard);if(this.finishSpeech===finish)this.finishSpeech=undefined;
         if(message&&generation===this.speechGeneration)this.update({speech:message});resolve();};
       const finish=()=>done();this.finishSpeech=finish;
+      utterance.onstart=()=>this.markSpeechStart('local');
       utterance.onend=()=>done('Finished speaking');
       utterance.onerror=()=>done('Speech interrupted. Press Speak answer to retry.');
       try {synthesis.speak(utterance);this.update({speech:'Speaking answer',speechVoice:`${voice.name} (${voice.lang}, local)`});}
@@ -429,7 +530,7 @@ export class DesktopTestingController {
         const finish=()=>done();this.finishSpeech=finish;
         const timer=setTimeout(()=>{audio.pause();done('Speech playback timed out. Press Speak again.');},120000);
         audio.onended=()=>done('Finished speaking');audio.onerror=()=>done('Local audio playback failed. Press Speak again.');
-        void audio.play().then(()=>{played=true;if(current())this.update({speech:label,speechVoice:`${response.headers.get('X-WOL-Speech-Voice')??'Piper'} (offline CPU)`});else done();})
+        void audio.play().then(()=>{played=true;if(body.question_id!==undefined)this.markSpeechStart('piper');if(current())this.update({speech:label,speechVoice:`${response.headers.get('X-WOL-Speech-Voice')??'Piper'} (offline CPU)`});else done();})
           .catch(()=>done('Browser blocked audio. Press Speak again to enable playback.'));
       });
     }catch(error){if(current())this.update({speech:error instanceof SessionRequestError?`Local speech failed (HTTP ${error.status}). Check voice provisioning or session expiry.`:'Local speech failed. Check the backend and try Speak again.'});}
@@ -450,7 +551,7 @@ export class DesktopTestingController {
     stopTracks(this.camera);this.camera=undefined;this.video.pause();this.video.srcObject=null;
     this.analysisFailures=0;
     this.update({awareness:undefined});
-    this.update({camera:'stopped',processing:'Stopped; no uploads',storedAt:undefined,currentAt:undefined,quality:undefined,answer:undefined,error:''});
+    this.update({camera:'stopped',processing:'Stopped; no uploads',storedAt:undefined,currentAt:undefined,quality:undefined,answer:undefined,error:'',privacy:undefined,preview:undefined});
   }
   dispose() {this.disposed=true;this.stop();clearTimeout(this.expiryTimer);}
 }

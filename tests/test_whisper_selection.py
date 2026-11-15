@@ -72,6 +72,8 @@ class FakeWhisper:
 
 class ArabicSwitchingTests(unittest.TestCase):
     def setUp(self):
+        # CPU memory rules here; the GPU (VRAM) rule is tested separately below.
+        self.enterContext(patch.dict("os.environ", {"WOL_WHISPER_DEVICE": "cpu"}))
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.base, self.small = root / "whisper-base", root / "whisper-small"
         for folder in (self.base, self.small):
@@ -126,6 +128,27 @@ class ArabicSwitchingTests(unittest.TestCase):
             result = self.ask("ar")
         self.assertEqual((result.model, result.model_note), ("faster-whisper-base", "arabic_model_skipped_low_memory"))
         self.assertNotIn("whisper-small", self.loads)
+
+    def test_on_gpu_free_video_memory_decides_not_commit_headroom(self):
+        self.commit.return_value = 1 * 2**30   # would block on CPU
+        with patch.dict("os.environ", {"WOL_WHISPER_DEVICE": "auto"}),                 patch("backend.speech.transcriber.whisper_device", return_value=("cuda", "int8_float16")),                 patch("backend.speech.transcriber.available_memory", return_value=8 * 2**30):
+            with patch("backend.speech.transcriber.free_gpu_memory", return_value=2 * 2**30):
+                self.assertEqual(self.ask("ar").model, "faster-whisper-small")
+            self.transcriber._release()
+            with patch("backend.speech.transcriber.free_gpu_memory", return_value=300 * 2**20):
+                result = self.ask("ar")
+        self.assertEqual((result.model, result.model_note), ("faster-whisper-base", "arabic_model_skipped_low_memory"))
+
+    def test_arabic_on_a_full_gpu_keeps_base_resident_and_does_not_recheck_every_question(self):
+        # Measured: each Arabic question unloaded Base, ran nvidia-smi, then reloaded Base (~1 s).
+        checks = []
+        def full(): checks.append(1); return 300 * 2**20
+        with patch.dict("os.environ", {"WOL_WHISPER_DEVICE": "auto"}),                 patch("backend.speech.transcriber.whisper_device", return_value=("cuda", "int8_float16")),                 patch("backend.speech.transcriber.available_memory", return_value=8 * 2**30),                 patch("backend.speech.transcriber.free_gpu_memory", side_effect=full):
+            results = [self.ask(language) for language in ("en", "ar", "ar", "ar")]
+        self.assertEqual([r.model for r in results], ["faster-whisper-base"] * 4)
+        self.assertEqual([r.model_note for r in results[1:]], ["arabic_model_skipped_low_memory"] * 3)
+        self.assertEqual(self.loads, ["whisper-base"])     # Base never unloaded/reloaded
+        self.assertEqual(len(checks), 1)                    # one memory check, then remembered
 
     def test_load_failure_falls_back_without_crashing(self):
         def failing(path):
