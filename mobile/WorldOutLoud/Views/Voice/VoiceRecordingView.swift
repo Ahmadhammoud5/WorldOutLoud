@@ -43,6 +43,12 @@ struct VoiceRecordingView: View {
                             Text(diagnosticReply == nil ? (streamEvidence ? "AI answer about selected stream evidence" : "AI answer about the submitted snapshot") : "Mock answer — test data").font(.headline).accessibilityAddTraits(.isHeader)
                             Text(reply.answer).textSelection(.enabled).accessibilityIdentifier("assistant.answer")
                                 .accessibilityFocused($answerFocused)
+                            if let mode = reply.evidence_mode {
+                                Text(mode == "historical" ? "Historical visual memory — this does not show current surroundings." : "Evidence: \(mode). This is one camera sample, not an ongoing guarantee.")
+                                    .accessibilityIdentifier("assistant.evidence")
+                                Text("Frame: \(reply.frame_id.map { String($0) } ?? (mode == "snapshot" ? "supplied snapshot" : "live view, not stored")). Sampled: \(reply.sampled_at ?? "unverified").")
+                            }
+                            Text("Speech \(reply.transcription_seconds, specifier: "%.1f")s · Answer \(reply.answering_seconds, specifier: "%.1f")s · Total \(reply.total_seconds, specifier: "%.1f")s")
                             Text(diagnosticReply == nil ? (streamEvidence ? "This describes one selected recent frame. It does not establish current surroundings or navigation safety." : "This describes the submitted snapshot, not a continuously updated view.") : "This fictional answer is not evidence about your surroundings.")
                             speechControls
                             Button("Dismiss Answer") { assistant.dismissAnswer() }.accessibilityIdentifier("assistant.dismiss")
@@ -52,7 +58,9 @@ struct VoiceRecordingView: View {
                         Text(model.state.title).font(.headline).accessibilityIdentifier("voice.status")
                         if isDemo { Text("Simulator mock controls. No microphone or audio file is used.") }
                         if model.isCameraQuestion {
-                            if streamEvidence { Text("Send to AI sends this recording and uses recent Mira-selected evidence from your running session. Keep Streaming active. Missing fresh evidence produces an error.") }
+                            if streamEvidence { Text(configuration.useMemoryQuestions
+                                ? "Current questions use the fresh camera view; past questions search this session's visual memory. Historical answers identify their stored evidence. Keep Streaming active."
+                                : "Send to AI sends this recording and uses recent Mira-selected evidence from your running session. Keep Streaming active. Missing fresh evidence produces an error.") }
                             Text(streamEvidence
                                  ? "A local snapshot is held only to validate this recording draft. The voice request uses the server's selected frame; it does not upload this snapshot."
                                  : model.snapshot == nil

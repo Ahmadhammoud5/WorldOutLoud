@@ -87,7 +87,7 @@ class AssistantWorkflow:
             question=question,
             language=transcription.language,
             answer=answer,
-            speech_model=self.transcriber.model_name,
+            speech_model=transcription.model or self.transcriber.model_name,
             vision_model=self.vision.model,
             transcription_seconds=transcription.transcription_seconds,
             retrieval_seconds=round(retrieval_finished - retrieval_started, 3),

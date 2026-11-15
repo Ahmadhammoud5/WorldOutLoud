@@ -16,6 +16,14 @@ Start with the [first-demo guide](docs/INTEGRATION_GUIDE.md), the
 [integration results and blockers](docs/INTEGRATION_REPORT.md).
 Original handoffs remain intact; they record component readiness before integration.
 
+For this provisioned Windows laptop, run **`.\start-worldoutloud.ps1`** from the
+repository root, then consent and **Start Live** in the browser. It reuses local
+PostgreSQL/Ollama/Whisper and trusted localhost TLS, handles local authorization,
+and opens the existing React application. See the [local launch guide](docs/INTEGRATION_GUIDE.md#8-local-windows-application)
+and [current checkpoint](docs/LOCAL_INTEGRATION_CHECKPOINT.md) for verified scope
+and remaining physical-device/model gates. No manual credentials or Docker setup
+are needed for the normal local interface.
+
 Karim's independent [PaddleOCR component](ocr/README.md) supports English, French
 and Arabic with a versioned JSON evidence adapter and reproducible synthetic
 evaluation. The integration callback stores its full evidence with Mira's frames;
@@ -200,6 +208,13 @@ not need them. Check your installed resources before downloading anything.
   ```powershell
   .\.venv\Scripts\hf.exe download Systran/faster-whisper-base model.bin config.json tokenizer.json vocabulary.txt --local-dir models/whisper-base
   ```
+
+- **Detection/OCR (local application only):** `.\.venv\Scripts\python.exe -m
+  tools.integration.provision_models` fetches official `yolo26n.pt` and PP-OCRv5
+  exports once, never overwriting existing files. Runtimes go in ignored
+  `data/runtime/detection` and `.venv-ocr`; see the
+  [integration guide](docs/INTEGRATION_GUIDE.md). The launcher reports either as
+  disabled when missing.
 
 The backend never downloads models automatically. Missing speech files produce
 503 when speech is requested; missing Ollama/model produces 503 on visual calls.

@@ -5,6 +5,77 @@ This is an implemented integration candidate, **not a verified physical end-to-e
 demo**. Keep the PR open until the acceptance gates below pass. `develop` and
 `main` have not been advanced by this integration.
 
+## Windows local application follow-up — November 14, 2026
+
+Work remains uncommitted on `integration/full-system`; no PR/branch/merge changes.
+The existing uncommitted desktop implementation is preserved and extended into
+the normal real Start Live application. Exact latest checks, pending provisioning
+and continuation details are in [LOCAL_INTEGRATION_CHECKPOINT.md](LOCAL_INTEGRATION_CHECKPOINT.md).
+Launch with `.\start-worldoutloud.ps1`; see guide section 8.
+
+Installed Chrome reproduced the original fault: native `fetch` invoked as
+`BackendSessionClient.fetcher` throws **Illegal invocation**, while a direct HTTPS
+health fetch succeeds. An arrow wrapper fixes its receiver; real browser capture
+and authorized uploads now passed. The previous generic TypeError message hid the
+cause. Auth/session/worker failures remain explicit, never fixture fallbacks.
+
+Added authenticated loopback launcher bootstrap, ephemeral HttpOnly cookie/CSRF,
+automatic consented local session creation/replacement, normal Start/Stop Live,
+stored evidence/history/historical voice selection and timing. The operator key
+stays backend-held. Legacy DPAPI key loading succeeded as one trimmed string;
+launcher verification preserved its encrypted bytes exactly. Existing older
+backend8443 is deliberately left running; stop it in its terminal before launching
+the new local configuration. No private database observations were deleted.
+
+The new focused real check used **existing PostgreSQL18.6 in an isolated UUID
+schema**, verified mkcert HTTPS, generated sharp pixels, consented existing audio,
+actual OpenCV selection/storage, Whisper Base CPU INT8 and installed Qwen. Two
+current questions returned200 (11.222s,1.890s) and historical200 (1.836s). Eight
+selected frames, three question records, image retrieval, deletion and access
+revocation passed. Detection/OCR were explicitly OFF in this P0 run. Temporary
+server/schema cleaned up; no new PostgreSQL/Docker instance or certificate trust
+change. No transcript, generated answer or recording is published.
+
+Installed headless Chrome with **synthetic camera devices** passed consent →
+Start Live → 1280px continuous preview → actual authenticated JPEG uploads →
+stored-evidence UI → Stop/deletion/removal of video, with zero runtime exceptions,
+network failures or HTTP errors. This is browser workflow verification, not a
+physical webcam/microphone or audible-TTS acceptance test. The existing shared
+Whisper/Qwen prompt does not establish answer accuracy. Physical checks remain
+for the user; native iPhone/Xcode acceptance remains open.
+
+Mira's existing selector is configured **only by the integration adapter** for a
+two-second duplicate heartbeat, preserving standalone defaults and blur checks.
+New sharp samples are selected with their original timestamps; stale/frozen
+pixels never renew freshness. Current limit stays five seconds at post-STT
+selection. Frame jobs drop on busy; small controls have an explicit eight-waiter,
+ten-second bound on the same serialized worker. One scoped voice inference is
+admitted process-wide. Honest freshness/overload errors remain possible.
+
+### P1 real detection and OCR — November 14, 2026
+
+YOLO26n (official Ultralytics v8.4.0 asset) runs on CPU through Mira's unchanged
+`Detector` from an ignored project-local runtime; Karim's unchanged `OCRExtractor`
+runs PP-OCRv5 mobile exports in an isolated `.venv-ocr` (CPython 3.13, his exact
+pins, `pip check` clean) via the existing process bridge. Windows needed
+`PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT=False`: Paddle's oneDNN path initializes but
+fails prediction. Ultralytics analytics are disabled with `YOLO_OFFLINE=1`.
+
+Actual checks: YOLO26n found bus/person (5 boxes) on Ultralytics' bundled sample,
+0.062s warm; Whisper and torch coexist in one process. OCR returned exactly
+"TEST ROOM 204" (en, 0.973) and "ENTRÉE SALLE 204" (fr, 0.998) on generated
+images, ~0.3s warm; Arabic executes, but Pillow renders unshaped Arabic, so that
+fixture is not an accuracy measure. The full `verify_local --consent --browser`
+run with **detector and OCR on** passed twice: OCR text on 7/7 stored frames, three
+answers (warm: 2.4s, 1.7s, historical ~1.5s; Qwen cold first answer 12.8s),
+deletion/revocation and the synthetic-media Chrome workflow. Chrome's only network
+failure was the page's own cancellation of an in-flight frame upload at Stop Live.
+These are smoke checks on generated pixels, not accuracy evaluation; physical
+webcam/microphone/audible TTS remain for the user.
+
+The November13 component/test records below are historical measurements. Latest
+P1 model inference and final regression results are maintained in the checkpoint.
+
 ## Contributions and preservation
 
 | Owner | Implemented contribution inspected and retained | Verification boundary |
@@ -178,10 +249,9 @@ backend path; object/OCR models, phone capture/TTS and browser UI remain unverif
 
 ## Missing work and acceptance gates
 
-1. Provision the team's existing YOLO weights and validate a Windows-compatible
-   local Paddle runtime/exports. The Mac Python 3.12 OCR pins conflict with backend
-   Python 3.13 NumPy/OpenCV pins; use the documented isolated interpreter bridge.
-   Exercise real OCR output/coordinates and CPU/memory alongside Qwen before sign-off.
+1. ~~Provision YOLO weights and a Windows Paddle runtime~~ — done November 14
+   (see P1 section above). Remaining: Mira/Karim review of the Windows oneDNN
+   workaround, real-camera OCR coordinates, and CPU/memory measured alongside Qwen.
 2. Build/test all new Swift changes on Karim's Mac, resolve the known contrast
    audit without filtering, then test physical iPhone permissions, nested
    Ask-while-streaming presentation, camera reuse, background/lock/stop/cancel,

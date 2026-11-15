@@ -11,7 +11,8 @@ struct ConfiguredAssistantService: AssistantServing {
         guard let url = configuration.baseURL else { throw AssistantAskError.notConfigured }
         let token = configuration.revision
         let client = clientOverride ?? AssistantAPIClient(baseURL: url, transport: configuration.authorizedTransport,
-            useStreamEvidence: configuration.streamingCredentials != nil && configuration.useStreamEvidence)
+            useStreamEvidence: configuration.streamingCredentials != nil && configuration.useStreamEvidence,
+            automaticMemory: configuration.useStreamEvidence && configuration.useMemoryQuestions)
         let task = Task { try await client.ask(draft) }
         let subscription = configuration.$revision.dropFirst().sink { _ in task.cancel() }
         defer { subscription.cancel() }

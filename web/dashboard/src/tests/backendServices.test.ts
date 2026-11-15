@@ -4,6 +4,15 @@ import { BackendSessionClient, createBackendServices } from '../services/backend
 const id='12345678-1234-1234-1234-123456789abc';
 const token='t'.repeat(43);
 describe('authorized backend adapters',()=>{
+  it('calls the native default fetch without binding the client as its receiver',async()=>{
+    const original=globalThis.fetch;
+    globalThis.fetch=function(this:unknown){
+      expect(this).not.toBeInstanceOf(BackendSessionClient);
+      return Promise.resolve(new Response('{}'));
+    } as typeof fetch;
+    try {await new BackendSessionClient(id,token).json('',new AbortController().signal);}
+    finally {globalThis.fetch=original;}
+  });
   it('uses session scope, bearer headers, no cache and no redirects',async()=>{
     const fetcher=vi.fn().mockResolvedValue(new Response('[]',{headers:{'Content-Type':'application/json'}}));
     const client=new BackendSessionClient(id,token,fetcher);

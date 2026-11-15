@@ -8,9 +8,17 @@ import { Frames } from './pages/Frames';
 import { Questions } from './pages/Questions';
 import { Status } from './pages/Status';
 import { RealWorkspace } from './RealWorkspace';
+import { LocalWorkspace } from './LocalWorkspace';
 const pages = [ ['overview', 'Overview', 'Your visual assistant, at a glance.'], ['live', 'Live feed', 'Explore the feed viewer with a local simulation.'], ['frames', 'Frame timeline', 'Browse processed evidence from the sample session.'], ['questions', 'Q&A history', 'Revisit questions, answers and their visual context.'], ['status', 'System status', 'See what is simulated and what still needs integration.'] ];
 function route() { return location.hash.slice(1) || 'overview'; }
 export default function App() {
+  const [mode,setMode]=useState<'local'|'advanced'|'demo'>('local');
+  if(mode==='local')return <LocalWorkspace advanced={()=>setMode('advanced')} demo={()=>setMode('demo')}/>;
+  if(mode==='advanced')return <RealWorkspace leave={()=>setMode('local')}/>;
+  return <><button onClick={()=>setMode('local')}>Return to live application</button><DemoApp/></>;
+}
+// Explicit export keeps fixture regression tests separate from the real default.
+export function DemoWorkspace() {
   const [real, setReal] = useState(false);
   return real ? <RealWorkspace leave={() => setReal(false)}/> : <><button onClick={() => setReal(true)} style={{position:'fixed',bottom:8,right:8,zIndex:100}}>Connect authorized backend</button><DemoApp/></>;
 }

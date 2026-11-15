@@ -48,9 +48,17 @@ class ProcessOCRExtractor:
             raise OCRModelError("WOL_OCR_PYTHON must name an existing local interpreter.")
         env = os.environ.copy()
         env.update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1",
-                   PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True", OMP_NUM_THREADS="1")
+                   PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True", OMP_NUM_THREADS="1",
+                   # Paddle 3.3 Windows x86 oneDNN+PIR cannot run PP-OCRv5 inference
+                   # (initialize succeeds, predict raises NotImplementedError). Use
+                   # PaddleX's plain CPU run mode; macOS ARM never used oneDNN.
+                   PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT="False")
         # Do not inject the backend virtual environment into the isolated runtime.
         env.pop("PYTHONPATH", None)
+        # The isolated model process needs neither database nor HTTP credentials.
+        for name in list(env):
+            if name.startswith("POSTGRES_") or name in {"WOL_API_KEY", "WOL_LOCAL_ORIGIN", "WOL_SESSION_TOKEN"}:
+                env.pop(name)
         root = Path(__file__).resolve().parents[2]
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         self.process = subprocess.Popen([self.python, "-u", "-m", "backend.integration.ocr_process", self.language],

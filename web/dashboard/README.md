@@ -1,14 +1,26 @@
 # WorldOutLoud dashboard
 
-An independent React + TypeScript + Vite research dashboard. **All feed, history,
-OCR, object labels, confidence values, answers and health indicators are demo
-fixtures.** This milestone does not connect to the backend, the phone, models or
-Mira's database. It does not replace Ahmad's `web/local-test/` tool.
+The normal dashboard opens WorldOutLoud's real **Start Live** application.
+Launch from the repository root with `.\start-worldoutloud.ps1`, consent, then
+Start Live. The launcher handles private local authorization; camera permission
+follows Start and microphone permission follows Record question. Repeated voice
+questions use the existing Whisper/Qwen services with browser speech. Stored
+frames, actual detections/OCR and question history come from the scoped backend.
+Stop Live releases devices and deletes that local session. No fixture fallback.
+
+Other workspaces retains authenticated iPhone/operator pairing and an explicitly
+selected synthetic demo. The advanced desktop testing panel is also preserved.
+
+Use the [Windows launch/test instructions](../../docs/INTEGRATION_GUIDE.md#8-local-windows-application)
+and the [shared API contract](../../docs/ASSISTANT_API.md). Build with the existing
+dependencies and serve `/dashboard/` from the trusted HTTPS FastAPI origin; the
+fixture-only Vite dev server is not the desktop backend launch path. Historical
+component milestone notes below describe the source branch before integration.
 
 
 ## Stabilization and future receiver boundary
 
-The normal application still composes **only demo services**, with no backend
+This historical source-branch milestone composed **only demo services**, with no backend
 address, socket, real-adapter activation path, browser camera or transmission.
 `LiveFeedService.kind` distinguishes a demo from a future injected verified-camera
 adapter. The optional `LiveFeedContext` supplies an opaque session ID and async
@@ -25,7 +37,8 @@ Stop, terminal disconnect/failure, authorization/session replacement and unmount
 Terminal media/evidence is cleared and reconnection always requires explicit
 Start. No sensitive persistence, credentials or image-content logging is added.
 
-Tests inject synthetic bytes into this boundary; no real transport exists.
+Historical tests inject synthetic bytes into this boundary; the integrated
+backend transport is documented above.
 `verified-camera` is a capability declaration by the future adapter, not proof of
 backend approval. Before real use, agree contracts, implement/validate the adapter
 and update composition/global demo provenance together. See

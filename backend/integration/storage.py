@@ -43,3 +43,14 @@ class SessionDatabase(Database):
     def save_evidence(self, frame_id, evidence):
         self.connection.execute("INSERT INTO wol_ocr VALUES (%s, %s::jsonb)",
                                 (frame_id, json.dumps(evidence, ensure_ascii=False, allow_nan=False)))
+
+    def prune_memory(self,sid,limit=100):
+        """Bound total frames, preserving evidence cited by the bounded Q&A history."""
+        protected=self.connection.execute(
+            'SELECT count(DISTINCT frame_id) AS n FROM wol_questions WHERE session_id=%s AND frame_id IS NOT NULL',
+            (sid,)).fetchone()['n']
+        return {row['id'] for row in self.connection.execute(
+            'DELETE FROM frames WHERE id IN (SELECT id FROM frames WHERE stream=%s AND id NOT IN '
+            '(SELECT frame_id FROM wol_questions WHERE session_id=%s AND frame_id IS NOT NULL) '
+            'ORDER BY captured_at DESC,id DESC OFFSET %s) RETURNING id',
+            (sid,sid,max(0,limit-protected))).fetchall()}

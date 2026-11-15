@@ -12,10 +12,11 @@ struct AssistantAPIClient: AssistantServing {
     let transport: any HTTPTransport
     let now: @Sendable () -> Date
     let useStreamEvidence: Bool
+    let automaticMemory: Bool
 
     init(baseURL: URL?, transport: any HTTPTransport = URLSessionTransport(),
-         now: @escaping @Sendable () -> Date = { Date() }, useStreamEvidence: Bool = false) {
-        self.baseURL = baseURL; self.transport = transport; self.now = now; self.useStreamEvidence = useStreamEvidence
+         now: @escaping @Sendable () -> Date = { Date() }, useStreamEvidence: Bool = false, automaticMemory: Bool = false) {
+        self.baseURL = baseURL; self.transport = transport; self.now = now; self.useStreamEvidence = useStreamEvidence; self.automaticMemory = automaticMemory
     }
 
     nonisolated func ask(_ draft: CameraVoiceQuestion) async throws -> AssistantReply {
@@ -23,7 +24,7 @@ struct AssistantAPIClient: AssistantServing {
         guard let baseURL, let origin = try? BackendConfiguration.validate(baseURL.absoluteString) else {
             throw AssistantAskError.notConfigured
         }
-        let request = try await AssistantMediaPreparation.shared.request(draft, origin: origin, now: now, includeImage: !useStreamEvidence)
+        let request = try await AssistantMediaPreparation.shared.request(draft, origin: origin, now: now, includeImage: !useStreamEvidence, automaticMemory: automaticMemory)
         // Cancellation/expiry can occur while returning from the preparation actor.
         try Task.checkCancellation()
         let age = now().timeIntervalSince(draft.snapshot.receivedAt)
@@ -52,12 +53,15 @@ struct AssistantAPIClient: AssistantServing {
         return reply
     }
 
-    static func multipart(audio: Data, jpeg: Data, boundary: String, includeImage: Bool = true) -> Data {
+    static func multipart(audio: Data, jpeg: Data, boundary: String, includeImage: Bool = true, automaticMemory: Bool = false) -> Data {
         var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"question.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n".utf8)
         body.append(audio)
         if includeImage {
             body.append(Data("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"image\"; filename=\"snapshot.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8))
             body.append(jpeg)
+        }
+        if !includeImage && automaticMemory {
+            body.append(Data("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"mode\"\r\n\r\nauto".utf8))
         }
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         return body
@@ -68,7 +72,7 @@ struct AssistantAPIClient: AssistantServing {
 // stores no media between calls; cancellation is checked before any upload.
 private actor AssistantMediaPreparation {
     static let shared = AssistantMediaPreparation()
-    func request(_ draft: CameraVoiceQuestion, origin: URL, now: @Sendable () -> Date, includeImage: Bool = true) throws -> URLRequest {
+    func request(_ draft: CameraVoiceQuestion, origin: URL, now: @Sendable () -> Date, includeImage: Bool = true, automaticMemory: Bool = false) throws -> URLRequest {
         try Task.checkCancellation()
         try validateSnapshot(draft.snapshot, now: now)
         let audio: Data
@@ -97,7 +101,7 @@ private actor AssistantMediaPreparation {
         request.timeoutInterval = 300
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        request.httpBody = AssistantAPIClient.multipart(audio: audio, jpeg: draft.snapshot.jpegData, boundary: boundary, includeImage: includeImage)
+        request.httpBody = AssistantAPIClient.multipart(audio: audio, jpeg: draft.snapshot.jpegData, boundary: boundary, includeImage: includeImage, automaticMemory: automaticMemory)
         try Task.checkCancellation()
         try validateSnapshot(draft.snapshot, now: now) // Reject expiration during preparation.
         return request

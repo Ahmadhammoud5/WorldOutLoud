@@ -10,6 +10,9 @@ final class BackendConfiguration: ObservableObject {
     @Published var useStreamEvidence = false {
         didSet { if oldValue != useStreamEvidence { revision = UUID() } }
     }
+    @Published var useMemoryQuestions = false {
+        didSet { if oldValue != useMemoryQuestions { revision = UUID() } }
+    }
     var authorizedTransport: any HTTPTransport {
         if let streamingCredentials { return SessionHTTPTransport(credentials: streamingCredentials, underlying: transport) }
         return transport

@@ -39,6 +39,7 @@ tests/video/
 *.db-wal
 *.db-shm
 *.pt
+/yolo26n.pt.download
 *.pth
 *.onnx
 *.engine

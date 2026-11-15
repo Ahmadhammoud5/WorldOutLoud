@@ -19,7 +19,7 @@ from backend.assistant.orchestrator import AssistantWorkflow, WorkflowError
 from backend.config import Settings
 from backend.images import MAX_IMAGE_BYTES, SUPPORTED_CONTENT_TYPES, validate_image
 from backend.schemas import AnswerResponse, AssistantResponse, HealthResponse, TranscriptionResponse
-from backend.speech.transcriber import MAX_AUDIO_BYTES, SpeechTranscriber, TranscriptionError
+from backend.speech.transcriber import MAX_AUDIO_BYTES, SpeechTranscriber, TranscriptionError, arabic_selection, whisper_selection
 
 
 @asynccontextmanager
@@ -32,9 +32,10 @@ async def lifespan(app: FastAPI):
         trust_env=False,
     )
     app.state.assistant = VisualAssistant(client, settings.model)
-    app.state.transcriber = SpeechTranscriber()
+    app.state.transcriber = SpeechTranscriber(*whisper_selection(), arabic=arabic_selection())
     app.state.frame_provider = SuppliedImageProvider()
     app.state.integration = None
+    app.state.local_access = None
     cleanup_task = None
     try:
         if os.environ.get("WOL_INTEGRATION_ENABLED") == "1":
@@ -42,6 +43,9 @@ async def lifespan(app: FastAPI):
             integration = IntegrationService(IntegrationSettings.from_env())
             app.state.integration = integration
             await integration.start()
+            if os.environ.get("WOL_LOCAL_ORIGIN"):
+                from backend.integration.local import LocalAccess
+                app.state.local_access = LocalAccess(os.environ["WOL_LOCAL_ORIGIN"], integration.settings.key)
 
             async def cleanup():
                 while True:
@@ -69,6 +73,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="WorldOutLoud AI Backend", version="0.3.0", lifespan=lifespan)
 from backend.integration.routes import router as session_router
 app.include_router(session_router)
+from backend.integration.local import router as local_router
+app.include_router(local_router)
 DASHBOARD_DIRECTORY = Path(__file__).resolve().parents[1] / "web" / "dashboard" / "dist"
 if DASHBOARD_DIRECTORY.is_dir():
     app.mount("/dashboard", StaticFiles(directory=DASHBOARD_DIRECTORY, html=True), name="dashboard")
@@ -78,7 +84,8 @@ if DASHBOARD_DIRECTORY.is_dir():
 async def integration_security(request: Request, call_next):
     from fastapi.responses import JSONResponse
     integration = getattr(request.app.state, "integration", None)
-    scoped = request.url.path == "/sessions" or request.url.path.startswith("/sessions/")
+    scoped = (request.url.path == "/sessions" or request.url.path.startswith("/sessions/")
+              or request.url.path.startswith("/local/"))
     legacy = request.url.path in {"/ask", "/transcribe", "/assistant/ask"}
     if integration and (scoped or legacy):
         # Trust no forwarded scheme unless Uvicorn was explicitly configured for

@@ -10,6 +10,11 @@ struct AssistantReply: Decodable, Equatable, Sendable {
     let retrieval_seconds: Double
     let answering_seconds: Double
     let total_seconds: Double
+    // Optional additive session provenance; legacy/snapshot responses still decode.
+    var evidence_mode: String? = nil
+    var evidence_source: String? = nil
+    var frame_id: Int? = nil
+    var sampled_at: String? = nil
 
     var isValid: Bool {
         [question, answer, speech_model, vision_model].allSatisfy {

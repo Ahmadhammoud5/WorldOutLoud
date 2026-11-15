@@ -213,7 +213,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
 
     def test_rejection_is_acknowledged_and_cleanup_revokes_all_access(self):
         self.assertEqual(self.ingest().status_code,200)
-        self.clock += 2
+        self.clock += 1
         rejected = self.ingest(2)
         self.assertEqual(rejected.status_code,200)
         self.assertFalse(rejected.json()["stored"])

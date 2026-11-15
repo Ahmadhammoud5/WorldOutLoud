@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BackendSessionClient, createBackendServices, type StoredFrame } from './services/backendServices';
 import { LiveFeed } from './components/LiveFeed';
 import { CameraFrameImage } from './components/CameraFrameImage';
+import { DesktopTesting } from './components/DesktopTesting';
 import type { CameraFeedFrame, Question } from './models/types';
 
 export function RealWorkspace({leave}:{leave:()=>void}){
@@ -12,6 +13,11 @@ export function RealWorkspace({leave}:{leave:()=>void}){
   const [frames,setFrames]=useState<StoredFrame[]>([]),[questions,setQuestions]=useState<Question[]>([]);
   const [preview,setPreview]=useState<CameraFeedFrame>(),[selected,setSelected]=useState<StoredFrame>();
   const [reveal,setReveal]=useState(false),[status,setStatus]=useState('');
+  const [desktop,setDesktop]=useState(false);
+  const sessionUnavailable=useCallback((message:string)=>{
+    setClient(undefined);setToken('');setFrames([]);setQuestions([]);setPreview(undefined);setSelected(undefined);
+    setDesktop(false);setError(message);
+  },[]);
   const services=useMemo(()=>client?createBackendServices(client):undefined,[client]);
   useEffect(()=>{
     if(!client)return;
@@ -21,13 +27,13 @@ export function RealWorkspace({leave}:{leave:()=>void}){
     return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',hide);};
   },[client]);
   useEffect(()=>{
-    if(!client)return;const c=new AbortController();
+    if(!client||desktop)return;const c=new AbortController();
     // Sequential reads avoid a self-created burst into the single backend worker.
     (async()=>[await client.frames(c.signal,text),await client.questions(c.signal),await client.json('',c.signal)] as const)()
       .then(([f,q,s])=>{if(!c.signal.aborted){setFrames(f);setQuestions(q);setStatus(`Detector: ${s.detector}. OCR enabled: ${s.ocr_enabled}. AI readiness: unknown. Expires: ${s.expires_at}.`);}})
       .catch(()=>{if(!c.signal.aborted){setFrames([]);setQuestions([]);setPreview(undefined);setSelected(undefined);setError('Session unavailable. Check expiry, then refresh or leave.');}});
     return()=>c.abort();
-  },[client,text,revision]);
+  },[client,text,revision,desktop]);
   useEffect(()=>{
     if(!client||!selected)return;const c=new AbortController();setPreview(undefined);
     client.request(`/frames/${selected.id}/image`,c.signal).then(r=>r.blob()).then(jpeg=>{if(!c.signal.aborted)setPreview({id:String(selected.id),sequence:selected.id,receivedAt:new Date().toISOString(),jpeg});})
@@ -51,11 +57,12 @@ export function RealWorkspace({leave}:{leave:()=>void}){
       <label><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>I have the tester's consent to store selected images, OCR and questions.</label><button disabled={!consent||location.protocol!=='https:'} onClick={create}>Create session</button>
     </section>:<>
       <section className="card"><h2>Session access</h2><p>Session ID: {id}</p><label><input type="checkbox" checked={reveal} onChange={e=>setReveal(e.target.checked)}/>Reveal token to provision the consenting iPhone</label>{reveal&&<label>Session token<input readOnly value={token}/></label>}
-        <p>{status}</p><p>Sampling timestamps are phone callback receipt times. Stored images are historical evidence.</p>
-        <button onClick={()=>{setRevision(n=>n+1);setError('');}}>Refresh history and status</button>
+        <p>{status}</p><p>Sampling timestamps are client sampling receipt times. Stored images are historical evidence.</p>
+        <button disabled={desktop} onClick={()=>{setRevision(n=>n+1);setError('');}}>Refresh history and status</button>
+        <button onClick={()=>setDesktop(value=>!value)}>{desktop?'Close desktop testing':'Open Live Desktop Testing Mode'}</button>
         <button onClick={()=>{setClient(undefined);setToken('');setFrames([]);setQuestions([]);setPreview(undefined);setSelected(undefined);}}>Leave session</button>
         <button onClick={async()=>{try{await client.request('',new AbortController().signal,{method:'DELETE'});leave();}catch{setError('Deletion failed. Retry before leaving; expiry still applies.');}}}>Delete session and all evidence</button>
-      </section>{services&&<LiveFeed service={services.liveFeed} context={client.context}/>}
+      </section>{desktop?<><DesktopTesting client={client} onSessionUnavailable={sessionUnavailable}/><p>History/status polling is paused to reduce competition with uploads. Close desktop testing to refresh stored evidence and questions.</p></>:services&&<LiveFeed service={services.liveFeed} context={client.context}/>}
       <section className="card"><h2>Stored frames</h2><label>Search stored OCR or caption<input type="search" value={text} onChange={e=>setText(e.target.value)}/></label><p>{frames.length} stored frames. Selection can reject blurry or duplicate samples.</p>
         <ul>{frames.map(f=><li key={f.id}><button onClick={()=>setSelected(f)}>Frame {f.id}: {f.sampled_at}</button> · {f.objects.map(o=>o.label).join(', ')||'No labels supplied'} · {f.ocr_text}</li>)}</ul>
         {selected&&<><h3>Frame {selected.id} historical evidence</h3>{preview&&<CameraFrameImage frame={preview} description={`Stored historical frame ${selected.id}, sampled ${selected.sampled_at}`}/>}<p>Prepared pixels: {selected.width} × {selected.height}. Detector: {selected.detector}. Boxes and OCR polygons refer to these pixels.</p><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify({objects:selected.objects,ocr:selected.ocr_evidence},null,2)}</pre></>}

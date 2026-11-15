@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axe from 'axe-core';
-import App from '../App';
+import { DemoWorkspace as App } from '../App';
 import { createMockServices } from '../services/mockServices';
 import { LiveFeed } from '../components/LiveFeed';
 import { Frames } from '../pages/Frames';

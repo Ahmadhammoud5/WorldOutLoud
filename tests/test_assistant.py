@@ -103,9 +103,11 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(self.ask().status_code, 200)
         prompt = json.loads(self.requests[0].content)["messages"][0]["content"]
         self.assertEqual(prompt, SYSTEM_PROMPT)
-        for instruction in ("visible evidence", "language of the question", "one to three sentences",
+        # Brevity changed on request (2026-11-14): one short sentence unless a description is asked.
+        for instruction in ("visible evidence", "language of the question", "one short sentence",
                             "not sure", "do not invent", "unseen surroundings", "outside",
-                            "Never claim", "face recognition"):
+                            "Never claim a situation or action is safe", "Never say a path is clear",
+                            "confirm the path is clear", "distance is unknown", "face recognition"):
             self.assertIn(instruction, prompt)
 
     def test_missing_uploads(self):

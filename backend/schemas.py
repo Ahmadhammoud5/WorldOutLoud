@@ -16,6 +16,10 @@ class TranscriptionResponse(BaseModel):
     text: str
     language: str | None
     transcription_seconds: float
+    # Internal (excluded to keep the /transcribe shape): the Whisper model that produced this text (null when
+    # no inference ran) and why a requested Arabic model was not used.
+    model: str | None = Field(default=None, exclude=True)
+    model_note: str | None = Field(default=None, exclude=True)
 
 
 class AssistantResponse(BaseModel):

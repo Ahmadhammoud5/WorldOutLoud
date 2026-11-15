@@ -6,6 +6,11 @@ export interface StoredFrame {
   objects: { label: string; confidence: number; x1: number; y1: number; x2: number; y2: number }[];
   ocr_evidence: { language: 'en'|'fr'|'ar'; text: string; lines: unknown[]; coordinate_system: unknown } | null;
 }
+export class SessionRequestError extends Error {
+  constructor(readonly status: number, readonly detail = '') {
+    super(`Session request failed (HTTP ${status}). ${detail || 'Check expiry or retry.'}`);
+  }
+}
 async function backoff(signal: AbortSignal, milliseconds: number) {
   signal.throwIfAborted();
   await new Promise<void>((resolve,reject)=>{
@@ -16,13 +21,13 @@ async function backoff(signal: AbortSignal, milliseconds: number) {
 }
 export class BackendSessionClient {
   readonly context: LiveFeedContext;
-  constructor(readonly sessionId: string, private token: string, private fetcher: typeof fetch = fetch) {
+  constructor(readonly sessionId: string, private token: string, private fetcher: typeof fetch = (input, init) => fetch(input, init)) {
     if (!/^[0-9a-f-]{36}$/.test(sessionId) || token.length < 32) throw new Error('Enter valid session credentials.');
     this.context = { sessionId, authorize: async signal => { await this.json('', signal); } };
   }
-  async request(path: string, signal: AbortSignal, init: RequestInit = {}) {
+  async request(path: string, signal: AbortSignal, init: RequestInit = {}, timeoutMilliseconds = 15000) {
     if (!path.startsWith('/') && path !== '') throw new Error('Invalid session path.');
-    const deadline=AbortSignal.any([signal,AbortSignal.timeout(15000)]);
+    const deadline=AbortSignal.any([signal,AbortSignal.timeout(timeoutMilliseconds)]);
     for(let attempt=0;;attempt++) {
       const reply = await this.fetcher(`/sessions/${this.sessionId}${path}`, {
         ...init, signal: deadline,
@@ -33,7 +38,10 @@ export class BackendSessionClient {
       if(reply.status===429&&(init.method??'GET')==='GET'&&attempt<2) {
         await reply.body?.cancel();await backoff(deadline,125*(attempt+1));continue;
       }
-      if (!reply.ok) throw new Error(`Session request failed (HTTP ${reply.status}). Check expiry or retry.`);
+      if (!reply.ok) {
+        const body = await reply.json().catch(()=>null);
+        throw new SessionRequestError(reply.status, typeof body?.detail === 'string' ? body.detail.slice(0,500) : '');
+      }
       return reply;
     }
   }

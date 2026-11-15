@@ -16,3 +16,67 @@ input::placeholder{color:#64736e;opacity:1}
   .stat strong{grid-column:2;grid-row:1 / span 2;align-self:center;font-size:2rem}
   .stat small{font-size:.75rem;line-height:1.5}
 }
+
+/* ---- Real live assistant (LocalWorkspace / LiveAssistant). Scoped to wol-* classes. ---- */
+.wol-app{max-width:1280px;margin:0 auto;padding:16px 20px 40px;display:grid;gap:16px;color:var(--ink)}
+.wol-topbar{display:flex;align-items:center;gap:16px;padding:10px 0;border-bottom:1px solid var(--line)}
+.wol-brand{display:flex;flex-direction:column;line-height:1.2}.wol-brand strong{font-size:1.2rem}.wol-brand span{font-size:.75rem;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+.wol-session-status{flex:1;margin:0;color:var(--muted);font-size:.85rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wol-stop{background:#b42318;border-color:#b42318;color:#fff;min-width:120px;font-size:1rem}.wol-stop:hover:not(:disabled){background:#912018}
+.wol-stop:disabled{background:#fff;color:#8a9692;border-color:#d4ddd6}
+.wol-alert{margin:0;padding:12px 14px;border-radius:10px;background:#fdecea;border:1px solid #f1b8b2;color:#7a1d14;font-weight:600}
+.wol-notice{margin:0;padding:10px 14px;border-radius:10px;background:#fff7e0;border:1px solid #f0d58c;color:#5e4500}
+.wol-muted{color:var(--muted);font-size:.88rem}
+.wol-start{max-width:720px;margin:24px auto;display:grid;gap:16px;background:#fff;border:1px solid var(--line);border-radius:16px;padding:28px}
+.wol-start h1{margin:0;font-size:2rem}.wol-lede{margin:0;font-size:1.1rem}
+.wol-safety{margin:0;padding:10px 14px;border-left:4px solid var(--teal);background:var(--soft);border-radius:6px}
+.wol-field{display:grid;gap:6px;font-weight:600}.wol-field select,.wol-field input{padding:10px;border:1px solid #bdccc1;border-radius:8px;font-weight:400}
+.wol-consent{display:flex;gap:10px;align-items:flex-start}.wol-consent input{margin-top:5px;width:20px;height:20px;flex:none}
+.wol-start-button{font-size:1.3rem;min-height:60px;background:var(--teal);border-color:var(--teal);color:#fff}
+.wol-start-button:disabled{background:#c9d6cf;border-color:#c9d6cf;color:#4d5c57}
+.wol-grid{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(320px,1fr);gap:16px;align-items:start}
+.wol-stage{display:grid;gap:10px}
+.wol-video{position:relative;background:#0d1412;border-radius:16px;overflow:hidden;aspect-ratio:16/9}
+.wol-video video{display:block;width:100%;height:100%;object-fit:contain}
+.wol-overlay-top,.wol-overlay-bottom{position:absolute;left:12px;display:flex;gap:8px}.wol-overlay-top{top:12px}.wol-overlay-bottom{bottom:12px}
+.wol-chip{background:rgba(10,16,14,.75);color:#fff;padding:5px 10px;border-radius:999px;font-size:.85rem;font-weight:600;font-variant-numeric:tabular-nums}
+.wol-overlay-bottom.ok .wol-chip{background:rgba(22,101,52,.85)}.wol-overlay-bottom.warn .wol-chip{background:rgba(146,64,14,.9)}
+.wol-live-badge{display:inline-flex;align-items:center;gap:7px;background:#d92d20;color:#fff;padding:5px 11px;border-radius:999px;font-weight:800;font-size:.85rem;letter-spacing:.08em}
+.wol-dot{width:9px;height:9px;border-radius:50%;background:#fff;animation:wol-pulse 1.6s ease-in-out infinite}
+@keyframes wol-pulse{50%{opacity:.35}}
+.wol-indicators{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.wol-indicators li{background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px 10px;display:grid;gap:2px;min-width:0}
+.wol-indicators span{font-size:.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.wol-indicators strong{font-size:.9rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wol-conversation{display:grid;gap:12px}
+.wol-phase{display:flex;gap:14px;align-items:center;padding:16px 18px;border-radius:14px;background:#fff;border:2px solid var(--line)}
+.wol-phase strong{font-size:1.5rem;display:block}.wol-phase p{margin:2px 0 0;color:var(--muted)}
+.wol-phase-icon{width:22px;height:22px;border-radius:50%;background:#9aa8a3;flex:none}
+.wol-phase-listening{border-color:#2f855a}.wol-phase-listening .wol-phase-icon{background:#2f855a;animation:wol-pulse 2s ease-in-out infinite}
+.wol-phase-hearing{border-color:#1f6feb;background:#eef5ff}.wol-phase-hearing .wol-phase-icon{background:#1f6feb;animation:wol-pulse .7s ease-in-out infinite}
+.wol-phase-thinking{border-color:#b7791f;background:#fffaf0}.wol-phase-thinking .wol-phase-icon{background:#b7791f;animation:wol-pulse 1s ease-in-out infinite}
+.wol-phase-speaking{border-color:#6b46c1;background:#f6f2ff}.wol-phase-speaking .wol-phase-icon{background:#6b46c1}
+.wol-phase-manual,.wol-phase-recording{border-color:#d92d20;background:#fff4f2}.wol-phase-manual .wol-phase-icon,.wol-phase-recording .wol-phase-icon{background:#d92d20}
+.wol-historical{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 14px;border-radius:10px;background:#eef2ff;border:1px solid #c7d2fe}
+.wol-dialog{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;display:grid;gap:12px;min-height:180px}
+.wol-dialog span{font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700}
+.wol-you p{margin:4px 0 0;font-size:1.05rem}.wol-answer p{margin:4px 0 0;font-size:1.35rem;line-height:1.45;font-weight:500}
+.wol-provenance{margin:0;font-size:.82rem;color:var(--muted)}.wol-empty{margin:0;color:var(--muted);font-size:1.05rem}
+.wol-controls{display:flex;flex-wrap:wrap;gap:10px}
+.wol-primary{flex:1;min-height:56px;font-size:1.15rem;background:var(--teal);border-color:var(--teal);color:#fff}
+.wol-primary.recording{background:#d92d20;border-color:#d92d20}.wol-primary:disabled{background:#c9d6cf;border-color:#c9d6cf;color:#4d5c57}
+.wol-toggles{display:flex;flex-wrap:wrap;gap:18px}.wol-toggles label{display:flex;gap:8px;align-items:center;font-weight:600}.wol-toggles input{width:20px;height:20px}
+.wol-panel{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+.wol-panel>summary{cursor:pointer;font-weight:700;padding:4px 0}.wol-panel h3{font-size:1rem;margin:12px 0 4px}
+.wol-diag{display:grid;grid-template-columns:minmax(0,280px) minmax(0,1fr);gap:6px 16px;font-size:.88rem}.wol-diag dt{color:var(--muted)}.wol-diag dd{margin:0;overflow-wrap:anywhere}
+.wol-frames{padding-left:18px;display:grid;gap:6px}.wol-frames span{color:var(--muted)}
+.wol-history{border-top:1px solid var(--line);padding-top:8px}.wol-history h3{margin:4px 0}
+.wol-visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+.wol-app button:focus-visible,.wol-app input:focus-visible,.wol-app select:focus-visible,.wol-app summary:focus-visible{outline:3px solid #1f6feb;outline-offset:2px}
+@media(max-width:960px){.wol-grid{grid-template-columns:1fr}.wol-indicators{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:560px){.wol-app{padding:12px}.wol-topbar{flex-wrap:wrap}.wol-session-status{order:3;flex-basis:100%;white-space:normal}.wol-indicators{grid-template-columns:repeat(2,minmax(0,1fr))}.wol-diag{grid-template-columns:1fr}.wol-start{padding:18px}.wol-start h1{font-size:1.6rem}}
+
+/* Obstacle warning: highest-priority message in the conversation column. */
+.wol-warning { margin: 0; padding: 14px 16px; border-radius: 10px; font-size: 1.25rem; font-weight: 700;
+  background: #fff4d6; color: #5a3500; border: 2px solid #b36b00; }
+@media (prefers-color-scheme: dark) { .wol-warning { background: #3d2a00; color: #ffe2a6; border-color: #e0a030; } }

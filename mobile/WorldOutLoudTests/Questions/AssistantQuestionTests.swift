@@ -89,6 +89,22 @@ private actor FixtureAudio: AudioRecording {
 
 @MainActor
 final class AssistantQuestionTests: XCTestCase {
+    func testOptionalSessionProvenanceDecodesWithoutBreakingLegacyReplies() throws {
+        let legacy = try JSONDecoder().decode(AssistantReply.self, from: Data(assistantJSON.utf8))
+        XCTAssertNil(legacy.evidence_mode)
+        let payload = assistantJSON.replacingOccurrences(of: #""extra":true"#,
+            with: #""evidence_mode":"historical","evidence_source":"stored","frame_id":42,"sampled_at":"2026-11-14T10:00:00Z""#)
+        let scoped = try JSONDecoder().decode(AssistantReply.self, from: Data(payload.utf8))
+        XCTAssertEqual(scoped.evidence_mode, "historical")
+        XCTAssertEqual(scoped.frame_id, 42)
+    }
+
+    func testMemoryModeIsExplicitAndLegacyMultipartStaysCompatible() {
+        let enabled = AssistantAPIClient.multipart(audio: Data([1]), jpeg: Data(), boundary: "test", includeImage: false, automaticMemory: true)
+        XCTAssertTrue(String(decoding: enabled, as: UTF8.self).contains("name=\"mode\"\r\n\r\nauto"))
+        let legacy = AssistantAPIClient.multipart(audio: Data([1]), jpeg: Data(), boundary: "test", includeImage: false)
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("name=\"mode\""))
+    }
     private func fixture(age: TimeInterval = 0, seconds: Double = 0.25) throws -> CameraVoiceQuestion {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("assistant-fixture-\(UUID()).m4a")
         do {
