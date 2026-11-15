@@ -6,9 +6,28 @@ question, selects relevant visual evidence, and returns an answer for native
 device speech playback. Useful earlier frames will support questions about
 previously encountered objects and text.
 
-**The working foundation is a local, single-image FastAPI backend.** Live video,
-visual memory, object detection, PaddleOCR, the SwiftUI app and the final web
-dashboard are planned components, not completed features.
+**The team contributions are combined on `integration/full-system`.** The original
+single-image backend is preserved. An opt-in session API connects Mira's
+pipeline/PostgreSQL, Karim's OCR and real dashboard/iPhone transport adapters.
+This work awaits model/device acceptance; a physical end-to-end demo is unverified.
+
+Start with the [first-demo guide](docs/INTEGRATION_GUIDE.md), the
+[shared API contract](docs/ASSISTANT_API.md), and the
+[integration results and blockers](docs/INTEGRATION_REPORT.md).
+Original handoffs remain intact; they record component readiness before integration.
+
+For this provisioned Windows laptop, run **`.\start-worldoutloud.ps1`** from the
+repository root, then consent and **Start Live** in the browser. It reuses local
+PostgreSQL/Ollama/Whisper and trusted localhost TLS, handles local authorization,
+and opens the existing React application. See the [local launch guide](docs/INTEGRATION_GUIDE.md#8-local-windows-application)
+and [current checkpoint](docs/LOCAL_INTEGRATION_CHECKPOINT.md) for verified scope
+and remaining physical-device/model gates. No manual credentials or Docker setup
+are needed for the normal local interface.
+
+Karim's independent [PaddleOCR component](ocr/README.md) supports English, French
+and Arabic with a versioned JSON evidence adapter and reproducible synthetic
+evaluation. The integration callback stores its full evidence with Mira's frames;
+real-model Windows compatibility and real-camera evaluation remain acceptance gates.
 
 The requirements below summarize the professor's supplied assignment text,
 **Multimedia Database and Image Processing — Fall 2026/2027: An AI That Describes
@@ -18,8 +37,8 @@ The original PDF file is not checked into this repository.
 
 ## University requirements
 
-- Stream live phone video to the server; WebRTC, RTSP or HLS are listed options,
-  with the team's transport selection still pending.
+- Stream live phone video to the server; WebRTC, RTSP or HLS are listed options.
+  The first adapter sends sampled JPEGs over HTTPS, not a continuous video codec.
 - Keep useful sharp/new/informative frames, read text with OCR, detect objects,
   and search a multimedia database using text, objects, time and meaning.
 - Combine speech, relevant stored visual evidence and a VLM into short, honest,
@@ -28,7 +47,8 @@ The original PDF file is not checked into this repository.
   independently checked multilingual examples.
 - Provide an accessible mobile app and a web dashboard showing device live
   stream/status, stored-frame timeline and past questions/answers. These views
-  and their storage/retention policies are not yet implemented.
+  have fixture development views and separate authorized real-data adapters.
+  The integration demo applies a fixed 15 minute session/deletion policy.
 - Treat the assistant as a helper, never a replacement for a white cane or guide
   dog. Never say a situation is safe; no face recognition. Obtain participants'
   consent, retain only necessary evidence and delete old frames.
@@ -36,10 +56,9 @@ The original PDF file is not checked into this repository.
   speed/search-quality/answer-accuracy/feedback results, a live demo with member
   questions, and a record of each member's contribution.
 
-Optional bonuses in the assignment are unsolicited warnings and preprocessing
-to improve blurry/dark images. Neither is implemented; warnings must still obey
-the evidence and safety limits. The following status sections distinguish the
-working backend from these remaining project requirements.
+Optional bonuses include unsolicited warnings and preprocessing to improve
+blurry/dark images. Mira rejects blur and enhances darkness with CLAHE. Unsolicited
+warnings are not implemented; all answers must obey the evidence and safety limits.
 
 ## Architecture and data flow
 
@@ -61,7 +80,7 @@ audio recording + one encoded image (multipart/form-data)
 page composes those two standalone APIs for local camera/microphone testing.
 It is a development aid, not Karim's final dashboard.
 
-Planned integration:
+Opt-in integrated path (model/device acceptance still required):
 
 ```text
 Karim: iPhone capture/streaming + microphone + OCR + native speech / dashboard
@@ -70,10 +89,11 @@ Karim: iPhone capture/streaming + microphone + OCR + native speech / dashboard
     -> Karim: display and speak the returned answer
 ```
 
-The stream protocol, frame ingestion, identities, timestamps and authorized
-retrieval scope still need agreement. There is no streaming or database HTTP API
-to call yet. Historical evidence must not be presented as proof of current
-surroundings.
+`/sessions` defines consented capability authorization, multipart JPEG ingestion,
+monotonic sequence/client sampling times, bounded backpressure, scoped search and
+deletion. Current questions require recently sampled stored evidence; historical
+questions explicitly select an authorized frame ID. Historical evidence cannot
+establish current surroundings. See the shared API contract for exact limits.
 
 ## Technology stack and decisions
 
@@ -83,12 +103,12 @@ surroundings.
 | Visual answers | `qwen3-vl:4b-instruct` through local Ollama | Working, one selected image per question |
 | Speech recognition | faster-whisper Base, local files, CPU INT8, four threads | Working; automatic language detection, no translation |
 | Media validation | Pillow images; PyAV / NumPy audio decoding | Working |
-| Computer vision | OpenCV | Dependency available; Mira's processing is not implemented |
-| Object detection | YOLO26n versus RF-DETR Nano | Pending Mira's evaluation/selection; neither implemented |
-| Text recognition | PaddleOCR | Planned, Karim; not installed or implemented here |
-| Visual memory/retrieval | Multimedia database, technology pending | Protocol prepared; no database implemented |
-| Mobile UI | SwiftUI iPhone app and native device text-to-speech | Planned, Karim |
-| Web UI | Web dashboard | Planned, Karim; separate from `/test` |
+| Computer vision | OpenCV | Mira's selection/dedup/quality/CLAHE reused by ingestion |
+| Object detection | YOLO26n versus RF-DETR Nano | Both wrappers/evaluator implemented; streaming uses YOLO on CPU; local weights absent here |
+| Text recognition | PaddleOCR | Karim's extractor/evidence converter wired to storage; isolated-runtime adapter; Windows model acceptance pending |
+| Visual memory/retrieval | PostgreSQL 17 | Mira's structured object/text/time search reused within session scope; semantic search unimplemented |
+| Mobile UI | SwiftUI iPhone app and native device text-to-speech | Karim's camera/voice/TTS and local mock acceptance; new HTTPS adapter awaits Xcode/device testing |
+| Web UI | React + TypeScript + Vite dashboard | Preserved fixture views plus authorized real live/history/evidence/Q&A workspace; browser/device acceptance pending |
 
 `requirements.txt` preserves the existing pinned Python environment. Do not add
 another speech/VLM stack to duplicate working services. Qwen3-ASR was an evaluated
@@ -100,13 +120,12 @@ experiment and is not a runtime dependency; the retained
 | Owner | Responsibilities | Existing code / integration boundary |
 | --- | --- | --- |
 | Ahmad — AI assistant and backend | FastAPI architecture/APIs, Qwen3-VL, Whisper, orchestration, multilingual evidence-grounded answers, retrieval integration, backend performance/GPU optimization | `backend/main.py`, `ai/`, `speech/`, `assistant/`, schemas/config/validation and their tests |
-| Mira — computer vision and multimedia database | OpenCV processing, blur/quality checks, duplicate detection, informative frame selection, enhancement, object detection evaluation, database, frames with timestamps/object labels/OCR text, retrieval by time/objects/text, semantic retrieval investigation if needed | Add her modules under `backend/` with a clear package name; connect through `FrameProvider`. Coordinate changes to shared APIs with Ahmad. |
+| Mira — computer vision and multimedia database | OpenCV processing, blur/quality checks, duplicate detection, informative frame selection, enhancement, object detection evaluation, database, frames with timestamps/object labels/OCR text, retrieval by time/objects/text, semantic retrieval investigation if needed | `backend/mira/`, its schema/tests and evaluation tools; reused by `backend/integration/`. Coordinate shared APIs with Ahmad. |
 | Karim — mobile, streaming, OCR and dashboard | SwiftUI app, camera/microphone handling, streaming, native speech playback, PaddleOCR implementation/evaluation, web dashboard, mobile/backend communication | Mobile code in `mobile/`; final web code under `web/`; coordinate a backend package for OCR/ingestion. Use existing HTTP contracts. |
 
 Everyone participates in integration and testing. Mira stores/retrieves OCR text;
 Karim implements and evaluates OCR. Neither should recreate Ahmad's transcription,
-VLM client or assistant workflow. New package names above are placement guidance,
-not existing implementations or a requirement to adopt a new architecture.
+VLM client or assistant workflow. Integration adapters preserve their modules.
 
 ## Current implementation status
 
@@ -117,10 +136,11 @@ not existing implementations or a requirement to adopt a new architecture.
 | 3 | Unified `/assistant/ask`, language preservation, stateless orchestration and injectable frame-provider boundary |
 | 4 preparation | Test-only retrieval mocks, stored-frame contract checks, timeout/cancellation, sanitized provider failures, independent retrieval timing, sequential-request/recovery and backward-compatibility tests, Swift multipart examples |
 
-The suite has **81 automated tests** and needs no models, private media or running
-Ollama. Real local model/browser smoke results and their limits are recorded in
-[ASSISTANT_API.md](docs/ASSISTANT_API.md). Retrieval is tested with mocks until
-Mira supplies her adapter. Model instructions do not establish accuracy or safety.
+The original backend has 81 tests. The combined suite adds Mira, OCR and session
+checks; PostgreSQL tests require a dedicated disposable database, while inference
+fixtures need no models/private media. Current counts, real local inference
+measurements and remaining gates are in [INTEGRATION_REPORT.md](docs/INTEGRATION_REPORT.md).
+Model instructions do not establish accuracy or safety.
 
 ## Repository structure
 
@@ -132,15 +152,22 @@ backend/
   ai/ollama_client.py      Qwen3-VL request, shared prompt and error mapping
   speech/                 Local Whisper service and evaluation plan
   assistant/              Frame-provider protocol and orchestration
+  mira/                   Existing OpenCV/detection/PostgreSQL/search implementation
+  integration/            Scoped sessions, ingestion, OCR bridge and frame provider
 docs/ASSISTANT_API.md      Shared integration reference, including Swift examples
 docs/STT_COMPARISON.md     Archived experiment and model decision
 tests/                    Generated fixtures, mocked services and contract tests
-mobile/                   Placeholder for Karim's iPhone app
+ocr/                      Karim's standalone PaddleOCR, evaluation and handoff schema
+mobile/                   Karim's SwiftUI iPhone app, XCTest and UI test targets
 web/local-test/           Existing local development UI
+web/dashboard/            Fixture development and authorized real backend workspace
 models/whisper-base/      Local model files; ignored and absent from clones
 ```
 
-## Windows setup from a fresh clone
+## Single-image development setup from a fresh clone
+
+For the combined database/streaming demo, use [INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md)
+instead. The loopback commands below preserve the original development workflow.
 
 Prerequisites: Git, a working Python 3.13 installation, and Ollama if you will run
 real visual inference. A Mac with Xcode is needed for Karim's native iPhone work;
@@ -181,6 +208,13 @@ not need them. Check your installed resources before downloading anything.
   ```powershell
   .\.venv\Scripts\hf.exe download Systran/faster-whisper-base model.bin config.json tokenizer.json vocabulary.txt --local-dir models/whisper-base
   ```
+
+- **Detection/OCR (local application only):** `.\.venv\Scripts\python.exe -m
+  tools.integration.provision_models` fetches official `yolo26n.pt` and PP-OCRv5
+  exports once, never overwriting existing files. Runtimes go in ignored
+  `data/runtime/detection` and `.venv-ocr`; see the
+  [integration guide](docs/INTEGRATION_GUIDE.md). The launcher reports either as
+  disabled when missing.
 
 The backend never downloads models automatically. Missing speech files produce
 503 when speech is requested; missing Ollama/model produces 503 on visual calls.
@@ -228,20 +262,21 @@ Standalone transcription returns 200 with empty text for no speech; unified
 orchestration returns 422 and does not call vision. See the
 [exact request/response/error and Swift contracts](docs/ASSISTANT_API.md).
 
-**Mira:** implement `async retrieve(FrameRequest) -> VisualFrame | None` from
+**Mira:** preserve `async retrieve(FrameRequest) -> VisualFrame | None` from
 `backend/assistant/frames.py`. It receives the recognized question, optional
 language code and validated uploaded image. Return real encoded image bytes and
 MIME, or `None` for no suitable evidence; raise on retrieval failures. Ahmad's
 workflow handles validation, timing, errors and VLM execution. The
 [adapter handoff and test recipe](docs/ASSISTANT_API.md#testing-miras-adapter-without-the-mobile-app)
 lets you test without a phone or model download. There is no owner/timestamp/
-session field yet: agree authorized search scope and freshness before real data.
+session field in that shared interface. The request-local `ScopedProvider` now
+supplies session scope and freshness without changing it.
 
 **Karim:** call the existing multipart endpoints; `/assistant/ask` returns the
 answer as JSON text for your app to display/speak. `/transcribe` plus `/ask`
 supports review/edit-before-answer. Reuse the
 [Swift request and error examples](docs/ASSISTANT_API.md#swift-multipart-examples-for-karim).
-Your streaming/ingestion and OCR integration still need a shared contract. A
+Streaming/ingestion and OCR now follow the opt-in contract above. A
 physical phone cannot reach the backend using the phone's own `127.0.0.1`.
 Agree a reachable HTTPS endpoint, authentication and platform permissions before
 private testing; the current loopback server is not a deployed mobile service.
@@ -260,7 +295,7 @@ git switch -c feature/mira-vision-db
 git push -u origin feature/mira-vision-db
 ```
 
-Karim follows the same steps with `feature/karim-mobile-web-ocr`. If your branch
+Karim's existing branch is `feature/karim-ios-ocr-dashboard`. If your branch
 already exists, switch to it instead of recreating or overwriting it, then
 integrate updated `develop` with coordination. Ahmad continues on
 `feature/ahmad-ai-backend`. Read [AGENTS.md](AGENTS.md), coordinate shared interface
@@ -269,19 +304,54 @@ to `develop` or merge into `main` as part of teammate feature work.
 
 ## Remaining work and safety limits
 
-- Mira's quality/dedup/enhancement, detection evaluation, database and retrieval;
-  Karim's OCR, iPhone app/streaming, native speech and final dashboard.
-- Shared frame-ingestion/session/time/identity contracts, consent, authorization,
-  frame retention/deletion and secure mobile deployment.
+- Real YOLO/Paddle execution and compatibility on Windows; representative
+  multilingual camera/speech/answer evaluation and semantic retrieval.
+- Trusted TLS deployment and real iPhone streaming/voice/TTS/dashboard acceptance;
+  new Swift changes require Xcode checks, including the unresolved contrast audit.
 - Real-device integration, independently transcribed multilingual/noisy speech,
   ambiguous-scene testing, and representative CPU/RAM/GPU/load measurements.
 - No face recognition or identity inference; no unsupported claims that an action
   or scene is safe. Describe visible evidence and uncertainty. Obtain consent
   for testing and agree retention/deletion before storing frames or recordings.
-- No application media/history persistence exists in this backend. Framework
-  uploads may spool temporarily; Ollama may retain model/context memory. Prompt
+- Opt-in sessions retain selected images/OCR/questions in PostgreSQL until deletion
+  or fixed expiry; raw previews occupy one memory slot briefly. Legacy routes
+  retain no history. Framework uploads may spool temporarily; Ollama may retain
+  model/context memory. Prompt
   rules are not a verified safety filter. Never commit private recordings,
   frames, credentials, local environments, model weights or database contents.
 
 For detailed backend history see [backend/README.md](backend/README.md); use this
 root README and [ASSISTANT_API.md](docs/ASSISTANT_API.md) as the teammate entry points.
+
+## Web dashboard
+
+Karim's [React + TypeScript + Vite dashboard](web/dashboard/README.md) provides
+Overview, demo feed controls, a selectable frame timeline, multilingual Q&A and
+system-status views in its preserved fixture mode. That mode is explicitly
+simulated and runs no backend requests. **Connect authorized backend** opens a
+separate real-data workspace when served from the backend HTTPS origin; it never
+falls back to fixtures. AI model readiness remains unknown until checked.
+The existing `web/local-test/` backend tool remains separate.
+
+```sh
+cd web/dashboard
+npm ci
+npm run dev -- --port 5173
+```
+
+Open <http://127.0.0.1:5173/>. Use the scenario selector to explore standard, empty
+and first-request-failure states. Start the demo feed explicitly; it stops on
+navigation/backgrounding. No backend or models are required.
+
+```sh
+npm run typecheck
+npm test
+npm run build
+```
+
+The [dashboard README](web/dashboard/README.md) documents service interfaces,
+privacy, manual accessibility checks and exact feed/history/security/status
+contracts from Karim's independent component. The combined API and launch/pairing
+steps are in [ASSISTANT_API.md](docs/ASSISTANT_API.md) and
+[INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md). `/health` establishes HTTP liveness
+only. Real browser/device validation remains pending.

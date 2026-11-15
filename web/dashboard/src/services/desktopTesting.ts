@@ -1,0 +1,456 @@
+import { BackendSessionClient, SessionRequestError } from './backendServices';
+
+const MAX_BYTES = 10 * 1024 * 1024;
+export interface Perception { objects: {label:string;confidence:number}[]; ocr_text: string; detector?: string | null }
+export interface DesktopAnswer {
+  question_id?: number;
+  question: string; answer: string; language: string | null;
+  /** Null when a fresh live frame was answered from but not kept in visual memory. */
+  frame_id: number | null; sampled_at: string; evidence_mode: 'current' | 'historical';
+  evidence_source?: 'live' | 'stored' | 'snapshot' | null; evidence_age_seconds?: number | null;
+  perception?: Perception | null;
+  transcription_seconds?: number; retrieval_seconds?: number; answering_seconds?: number; total_seconds?: number;
+  /** Whisper model that actually transcribed this question, and why the Arabic model was skipped (if it was). */
+  speech_model?: string; speech_model_note?: string | null;
+}
+/** Backend frame-quality report for the latest sample (see backend/integration/selection.py). */
+export interface FrameQuality {
+  usable: boolean; issue: 'blur' | 'motion_blur' | 'dark' | null;
+  sharpness: number; baseline: number | null; brightness: number; sharpness_floor: number;
+}
+/** Server-generated obstacle alert for exactly one live frame (backend/integration/awareness.py). */
+export interface AwarenessAlert { id: number; label: string; direction: 'left'|'center'|'right'; facing: 'forward'|'unknown'; closer: boolean; text: string; language: string; }
+export interface AwarenessCandidate { label: string; confidence: number; position: string; decision: string; box?: number[]; }
+export type PriorityOutcome = 'spoken' | 'no-voice' | 'failed' | 'skipped';
+export interface AwarenessState {
+  status: 'active'|'unavailable'; reason: string|null; facing?: string;
+  obstacles: {label: string; direction: string}[]; alerts: AwarenessAlert[]; detector_ms?: number;
+  candidates?: AwarenessCandidate[]; stats?: {usable: number; unusable: number; alerts: number};
+  /** Capture time of the frame this describes; awareness is never older than that frame. */
+  at: string;
+}
+export type AskOutcome = 'answered' | 'not-ready' | 'no-speech' | 'no-evidence' | 'busy' | 'failed' | 'cancelled' | 'session';
+export interface DesktopState {
+  camera: 'stopped' | 'starting' | 'running';
+  voice: 'idle' | 'permission' | 'recording' | 'ready' | 'asking';
+  backend: string; processing: string; speech: string; error: string;
+  storedAt?: string; answer?: DesktopAnswer; expiresAt?: string;
+  /** Capture time of the newest quality-checked live frame (current-view evidence). */
+  currentAt?: string; quality?: FrameQuality; lastReason?: string;
+  detector?: string; ocrEnabled?: boolean;
+  speechVoices?: Record<string,string>; speechVoice?: string;
+  awareness?: AwarenessState;
+  /** Camera actually in use, and the cameras the browser exposes (labels after permission). */
+  cameraLabel?: string; cameras?: {id: string; label: string}[]; cameraNote?: string;
+  processed: number; stored: number; dropped: number;
+}
+export const initialDesktopState: DesktopState = {
+  camera:'stopped', voice:'idle', backend:'Not checked', processing:'Idle', speech:'Idle', error:'',
+  processed:0, stored:0, dropped:0,
+};
+function stopTracks(stream?: MediaStream) { stream?.getTracks().forEach(track=>{track.onended=null;track.stop();}); }
+function mediaMessage(error: unknown, device: string) {
+  if(error instanceof DOMException && error.name==='NotAllowedError') return `${device} permission denied. Allow it in this site's browser settings, then start explicitly.`;
+  if(error instanceof DOMException && error.name==='NotFoundError') return `No ${device.toLowerCase()} was found.`;
+  return `${device} unavailable. Check permissions and whether another application is using it.`;
+}
+
+/** One preview stream, one sampled upload, one question. No media persistence. */
+export class DesktopTestingController {
+  state: DesktopState = {...initialDesktopState};
+  private camera?: MediaStream;
+  private microphone?: MediaStream;
+  private recorder?: MediaRecorder;
+  private audio?: Blob;
+  private active?: AbortController;
+  private question?: AbortController;
+  private sampleTimer?: ReturnType<typeof setTimeout>;
+  private expiryTimer?: ReturnType<typeof setTimeout>;
+  private recordTimer?: ReturnType<typeof setTimeout>;
+  private upload?: Promise<void>;
+  private generation = 0;
+  private voiceGeneration = 0;
+  private speechGeneration = 0;
+  private sequence = 0;
+  private lastVideoTime = -Infinity;
+  private disposed = false;
+  private speechRequest?: AbortController;
+  private speechAudio?: HTMLAudioElement;
+  autoSpeak = true;
+  historicalFrame?: number;
+  speechLanguage?: 'en'|'fr'|'ar';
+  automaticMemory = false;
+  refreshHistory?: (signal:AbortSignal)=>Promise<void>;
+  private refreshedAt = -Infinity;
+  /** Declared camera orientation: 'forward' only when the user says it faces the walking direction. */
+  cameraFacing: 'forward'|'unknown' = 'unknown';
+  /** Preferred camera (deviceId); falls back to the default and then to any other camera. */
+  cameraDeviceId?: string;
+  /** Live sampling period; shorter while obstacle alerts are on (lower warning latency). */
+  sampleIntervalMs = 1000;
+  onAwareness?: (awareness: AwarenessState) => void;
+  /** Consecutive 503 frame analyses (e.g. OCR worker died under memory pressure). */
+  private analysisFailures = 0;
+
+  constructor(private client: BackendSessionClient, private video: HTMLVideoElement,
+              private notify: (state: DesktopState)=>void, private unavailable?: (message:string)=>void) {}
+  private update(value: Partial<DesktopState>) {
+    this.state = {...this.state,...value};
+    if(!this.disposed) this.notify(this.state);
+  }
+  private isActive(generation: number) { return !this.disposed && generation===this.generation && !this.active?.signal.aborted; }
+  private fatal(message: string) { this.stop();this.update({backend:message,error:message}); }
+  private expire(message: string) {clearTimeout(this.expiryTimer);this.fatal(message);this.unavailable?.(message);}
+  private sessionFailure(error: unknown) {
+    if(error instanceof SessionRequestError && [401,403].includes(error.status)) {
+      this.expire('Session expired or access denied. Leave this session and create or join an authorized session.');return true;
+    }
+    return false;
+  }
+  async start() {
+    if(this.disposed || this.state.camera!=='stopped') return;
+    const generation = ++this.generation;
+    const active = new AbortController();this.active=active;
+    this.update({...initialDesktopState,camera:'starting',backend:'Checking authorized session'});
+    try {
+      if(!window.isSecureContext || location.protocol!=='https:' || !navigator.mediaDevices?.getUserMedia) {
+        throw new Error('Open the dashboard on its trusted HTTPS backend origin to use camera and microphone.');
+      }
+      // Chrome may populate native voices asynchronously on the first lookup.
+      // Prime the list during startup, well before an answer is ready to speak.
+      // Best effort only: missing/limited speech support must never block camera startup.
+      try { window.speechSynthesis?.getVoices?.(); } catch { /* speak() reports unavailability */ }
+      const status = await this.client.json('',active.signal);
+      if(!this.isActive(generation)) return;
+      const expires = Date.parse(status.expires_at);
+      if(status.protocol!=='1.0' || !Number.isSafeInteger(status.last_sequence) || !Number.isFinite(expires)) throw new Error('Invalid session status.');
+      if(expires<=Date.now()) { this.expire('Session expired. Leave and create a new session.');return; }
+      this.sequence=status.last_sequence+1;
+      this.update({speechVoices:status.speech_voices??{}});
+      this.lastVideoTime=-Infinity;
+      clearTimeout(this.expiryTimer);
+      this.expiryTimer=setTimeout(()=>this.expire('Session expired. Leave and create a new session.'),expires-Date.now());
+      this.update({backend:`Session authorized; detector ${status.detector}, OCR ${status.ocr_enabled ? 'enabled' : 'disabled'}. AI readiness unknown.`,expiresAt:status.expires_at,
+        detector:typeof status.detector==='string'?status.detector:undefined,ocrEnabled:status.ocr_enabled===true});
+      const stream=await this.openCamera();
+      if(!this.isActive(generation)) {stopTracks(stream);return;}
+      this.camera=stream;this.video.srcObject=stream;
+      stream.getVideoTracks().forEach(track=>{track.onended=()=>this.fatal('Camera disconnected or permission revoked. Start explicitly after fixing it.');});
+      await this.video.play();
+      if(!this.isActive(generation)) return;
+      this.update({camera:'running',processing:'Waiting for video pixels'});
+      this.schedule(generation,0);
+    } catch(error) {
+      if(!this.isActive(generation) || this.sessionFailure(error)) return;
+      this.fatal(error instanceof Error ? `Start failed: ${error.message}` : 'Start failed. Check the browser console and backend status.');
+    }
+  }
+  private schedule(generation: number, delay=this.sampleIntervalMs) {
+    if(!this.isActive(generation)) return;
+    this.sampleTimer=setTimeout(()=>{
+      const upload=this.sample(generation);this.upload=upload;
+      void upload.finally(()=>{if(this.upload===upload)this.upload=undefined;this.schedule(generation);});
+    },delay);
+  }
+  private async sample(generation: number) {
+    try {
+      const {videoWidth:width,videoHeight:height}=this.video;
+      if(this.video.readyState<2 || !width || !height) {this.update({processing:'Waiting for video pixels'});return;}
+      const mediaTime=this.video.currentTime;
+      if(this.camera?.getVideoTracks().some(track=>track.muted) || !Number.isFinite(mediaTime) || mediaTime<=this.lastVideoTime) {
+        this.update({processing:'Waiting for new webcam pixels; no stale sample uploaded'});return;
+      }
+      const canvas=document.createElement('canvas'),scale=Math.min(1,1280/width,720/height);
+      canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+      const context=canvas.getContext('2d');if(!context)throw new Error('Camera sampling is unavailable.');
+      context.drawImage(this.video,0,0,canvas.width,canvas.height);
+      this.lastVideoTime=mediaTime;
+      const sampledAt=Date.now()/1000;
+      const jpeg=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/jpeg',.8));
+      canvas.width=canvas.height=0;
+      if(!this.isActive(generation))return;
+      if(Date.now()/1000-sampledAt>2) {this.update({processing:'Encoding was slow: dropped stale sample'});return;}
+      if(!jpeg || jpeg.type!=='image/jpeg' || !jpeg.size || jpeg.size>MAX_BYTES) throw new Error('Could not create a bounded JPEG. Stop and restart the camera.');
+      if(!Number.isSafeInteger(this.sequence))throw new Error('Sequence limit reached. Create a new session.');
+      const sequence=this.sequence++,body=new FormData();
+      body.append('image',jpeg,'desktop.jpg');body.append('sequence',String(sequence));body.append('sampled_at',String(sampledAt));
+      body.append('camera_facing',this.cameraFacing);
+      this.update({processing:`Uploading sample ${sequence}`});
+      const reply=await this.client.request('/frames',this.active!.signal,{method:'POST',body},120000);
+      const ack=await reply.json();
+      if(!this.isActive(generation))return;
+      if(ack.sequence!==sequence || ack.acknowledgment!=='processed' || typeof ack.stored!=='boolean' ||
+         (ack.stored && (!Number.isSafeInteger(ack.id)||!Number.isFinite(Date.parse(ack.sampled_at))))) throw new Error('Invalid processing acknowledgment.');
+      // Older backends have no quality report: only stored frames prove usability there.
+      this.analysisFailures=0;
+      const ready=typeof ack.current_ready==='boolean' ? ack.current_ready : ack.stored===true;
+      const quality=ack.quality && typeof ack.quality==='object' && typeof ack.quality.sharpness==='number' ? ack.quality as FrameQuality : undefined;
+      const reason=ack.stored ? 'stored' : String(ack.reason);
+      this.update({backend:'Backend responded',processed:this.state.processed+1,stored:this.state.stored+(ack.stored?1:0),
+        ...(ack.stored ? {storedAt:ack.sampled_at} : {}),
+        ...(ready && Number.isFinite(Date.parse(ack.sampled_at)) ? {currentAt:ack.sampled_at} : {}),
+        quality,lastReason:reason,
+        processing:ack.stored ? `Stored frame ${ack.id}` : ready ? `Current view ready; memory skipped ${reason} sample` : `Sample rejected: ${reason}`});
+      const awareness=ack.awareness;
+      if(awareness && typeof awareness==='object' && ['active','unavailable'].includes(awareness.status) && Array.isArray(awareness.alerts)) {
+        const current:AwarenessState={...awareness,at:ack.sampled_at,obstacles:Array.isArray(awareness.obstacles)?awareness.obstacles:[],
+          candidates:Array.isArray(awareness.candidates)?awareness.candidates.slice(0,8):[],
+          alerts:awareness.alerts.filter((a:AwarenessAlert)=>Number.isSafeInteger(a?.id)&&typeof a.text==='string'&&a.text.length<=200)};
+        this.update({awareness:current});this.onAwareness?.(current);
+      }
+      if(this.refreshHistory && this.state.voice!=='asking' && Date.now()-this.refreshedAt>=5000) {
+        this.refreshedAt=Date.now();await this.refreshHistory(this.active!.signal);
+      }
+    } catch(error) {
+      if(!this.isActive(generation) || this.sessionFailure(error))return;
+      // One failed analysis (the OCR bridge restarts its worker on the next call) must not end
+      // the live session; three in a row is treated as a real backend failure below.
+      if(error instanceof SessionRequestError && error.status===503 && ++this.analysisFailures<3) {
+        this.update({dropped:this.state.dropped+1,processing:`Backend could not analyse one sample (${this.analysisFailures}/3); continuing with new pixels`});return;
+      }
+      if(error instanceof SessionRequestError && error.status===429 && !/storage limit/i.test(error.detail)) {
+        this.update({dropped:this.state.dropped+1,processing:'Backend busy: dropped sample; next sample uses new pixels'});return;
+      }
+      const message=error instanceof SessionRequestError && error.status===409 ? 'Sequence conflict. Use this session with one sender only; create a new session if capture reset.' :
+        error instanceof SessionRequestError && error.status===422 ? 'Sampling time rejected. Synchronize the Windows clock, then start explicitly.' :
+        error instanceof SessionRequestError && error.status===429 ? 'Session storage limit reached. Delete this session and create another.' :
+        'Frame upload failed or timed out. The server may have processed it. Check the backend, then start explicitly.';
+      if(error instanceof SessionRequestError && error.status===429) {this.expire(message);return;}
+      this.fatal(message);
+    }
+  }
+  async record() {
+    if(this.state.camera!=='running' || !['idle','ready'].includes(this.state.voice))return;
+    this.cancelQuestion();const generation=this.generation, voice=++this.voiceGeneration;
+    this.update({voice:'permission',error:'',answer:undefined});
+    try {
+      if(!window.MediaRecorder)throw new Error('Use a browser supporting MediaRecorder, such as current Edge or Chrome.');
+      const mime=['audio/webm;codecs=opus','audio/ogg;codecs=opus','audio/mp4'].find(type=>MediaRecorder.isTypeSupported(type));
+      if(!mime)throw new Error('This browser has no supported audio recording format.');
+      let stream: MediaStream;
+      try {stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});}
+      catch(error) {throw new Error(mediaMessage(error,'Microphone'));}
+      if(!this.isActive(generation)||voice!==this.voiceGeneration){stopTracks(stream);return;}
+      this.microphone=stream;
+      const recorder=new MediaRecorder(stream,{mimeType:mime});this.recorder=recorder;
+      const chunks:Blob[]=[];let size=0;
+      const current=()=>this.isActive(generation)&&voice===this.voiceGeneration;
+      recorder.ondataavailable=event=>{
+        if(!current())return;
+        size+=event.data.size;
+        if(size>MAX_BYTES){this.cancelQuestion();this.update({error:'Recording exceeded 10 MiB. Record a shorter question.'});return;}
+        if(event.data.size)chunks.push(event.data);
+      };
+      recorder.onerror=()=>{if(current()){this.cancelQuestion();this.update({error:'Microphone recording failed. Record again.'});}};
+      recorder.onstop=()=>{
+        if(!current())return;
+        clearTimeout(this.recordTimer);stopTracks(stream);this.microphone=undefined;this.recorder=undefined;
+        if(!size){this.update({voice:'idle',error:'No audio recorded. Try again.'});return;}
+        this.audio=new Blob(chunks,{type:recorder.mimeType||mime});this.update({voice:'ready'});
+      };
+      stream.getAudioTracks().forEach(track=>{track.onended=()=>{if(current()){this.cancelQuestion();this.update({error:'Microphone disconnected. Recording discarded.'});}};});
+      recorder.start(250);this.update({voice:'recording'});
+      this.recordTimer=setTimeout(()=>this.stopRecording(),55000);
+    } catch(error) {
+      if(!this.isActive(generation)||voice!==this.voiceGeneration)return;
+      this.cancelQuestion();this.update({error:error instanceof Error ? error.message : 'Microphone unavailable.'});
+    }
+  }
+  stopRecording() {
+    if(this.recorder?.state==='recording') {
+      clearTimeout(this.recordTimer);this.recorder.stop();
+      // Release the device immediately; final data/stop events finish the draft.
+      stopTracks(this.microphone);this.microphone=undefined;
+    }
+  }
+  /** Newest capture time usable as current evidence (live quality-checked or stored). */
+  currentEvidenceAge() {
+    const times=[this.state.currentAt,this.state.storedAt].map(v=>v?Date.parse(v):NaN).filter(Number.isFinite);
+    return times.length ? Math.max(0,(Date.now()-Math.max(...times))/1000) : undefined;
+  }
+  /** Hands-free entry: ask with an utterance captured elsewhere (never retried). */
+  async submitAudio(audio: Blob): Promise<AskOutcome> {
+    if(this.state.camera!=='running' || !['idle','ready'].includes(this.state.voice) || !audio.size || audio.size>MAX_BYTES) return 'failed';
+    this.cancelQuestion();this.audio=audio;this.update({voice:'ready'});
+    return this.ask();
+  }
+  async ask(): Promise<AskOutcome> {
+    if(this.state.camera!=='running' || this.state.voice!=='ready' || !this.audio)return 'failed';
+    const historicalFrame=this.historicalFrame;
+    const age=this.currentEvidenceAge();
+    if(!this.automaticMemory && historicalFrame===undefined && (age===undefined || age>5)) {
+      this.update({error:'No recently checked camera view. Point the camera at the scene and hold it steady until the view shows Ready, then ask again.'});return 'not-ready';
+    }
+    const generation=this.generation, voice=this.voiceGeneration, question=new AbortController();this.question=question;
+    this.update({voice:'asking',error:'',answer:undefined});this.stopSpeech();
+    try {
+      // Let an existing upload finish before submitting; never queue audio retries.
+      await this.upload;
+      question.signal.throwIfAborted();
+      if(!this.isActive(generation)||voice!==this.voiceGeneration)return 'cancelled';
+      const body=new FormData(),type=this.audio.type.split(';')[0];
+      body.append('audio',this.audio,type==='audio/mp4'?'question.m4a':type==='audio/ogg'?'question.ogg':type==='audio/wav'?'question.wav':'question.webm');
+      const mode=historicalFrame===undefined?(this.automaticMemory?'auto':'current'):'historical';
+      body.append('mode',mode);
+      if(this.speechLanguage)body.append('language_hint',this.speechLanguage);
+      if(historicalFrame!==undefined)body.append('frame_id',String(historicalFrame));
+      const reply=await this.client.request('/assistant/ask',question.signal,{method:'POST',body},300000);
+      const answer=await reply.json();
+      if(!this.isActive(generation)||voice!==this.voiceGeneration)return 'cancelled';
+      // A live current frame may be answered from without being kept in memory (frame_id null).
+      const frameOk=Number.isSafeInteger(answer.frame_id) || (answer.frame_id===null && answer.evidence_mode==='current' && answer.evidence_source==='live');
+      if(typeof answer.question!=='string'||!answer.question.trim()||typeof answer.answer!=='string'||!answer.answer.trim()||
+         (mode==='auto'?!['current','historical'].includes(answer.evidence_mode):answer.evidence_mode!==mode)||!frameOk||!Number.isFinite(Date.parse(answer.sampled_at))||
+         (historicalFrame!==undefined && answer.frame_id!==historicalFrame))throw new Error('Invalid answer provenance.');
+      this.audio=undefined;this.update({voice:'idle',answer,backend:'Assistant responded'});
+      if(this.autoSpeak)void this.speak();
+      return 'answered';
+    } catch(error) {
+      if(!this.isActive(generation)||voice!==this.voiceGeneration)return 'cancelled';
+      if(this.sessionFailure(error))return 'session';
+      const status=error instanceof SessionRequestError ? error.status : 0;
+      const detail=error instanceof SessionRequestError && status===404 && /camera view|camera frame|historical evidence/i.test(error.detail) ? error.detail : '';
+      const message=status===404 ? (detail || 'No fresh camera view after transcription. Hold the camera steady on the scene, then ask again.') :
+        status===429 ? 'Backend busy. Wait for processing to finish, then explicitly send again.' :
+        status===422 ? 'No usable speech was recognized. Record a new question.' :
+        'Question failed or timed out. The server may still be working; check its status before explicitly sending again.';
+      this.update({voice:'ready',error:message});
+      return status===404 ? 'no-evidence' : status===429 ? 'busy' : status===422 ? 'no-speech' : 'failed';
+    } finally {if(this.question===question)this.question=undefined;}
+  }
+  stopSpeech() {
+    this.speechGeneration++;this.speechRequest?.abort();this.speechRequest=undefined;
+    if(this.speechAudio){this.speechAudio.pause();this.speechAudio.src='';this.speechAudio=undefined;}
+    this.finishSpeech?.();window.speechSynthesis?.cancel();this.update({speech:'Idle'});
+  }
+  private finishSpeech?: ()=>void;
+  /** Speaks the current answer with a local voice; resolves when playback ends or cannot start. */
+  speak(): Promise<void> {
+    const answer=this.state.answer,synthesis=window.speechSynthesis;
+    if(!answer)return Promise.resolve();
+    this.stopSpeech();
+    const language=answer.language?.split('-')[0];
+    if(!language){this.update({speech:'Answer language is unknown. Choose a speech language and ask again.'});return Promise.resolve();}
+    const voice=synthesis?.getVoices?.().find(v=>v.localService && v.lang.split('-')[0]===language);
+    if(!voice || !window.SpeechSynthesisUtterance) {
+      if(this.state.speechVoices?.[language]&&Number.isSafeInteger(answer.question_id))return this.speakOffline({question_id:answer.question_id},this.speechGeneration).then(()=>undefined);
+      this.update({speech:`No local ${language} voice available. Install a matching Windows voice or provision local speech; the answer remains readable.`});return Promise.resolve();
+    }
+    const utterance=new SpeechSynthesisUtterance(answer.answer),generation=this.speechGeneration;
+    utterance.voice=voice;utterance.lang=voice.lang;
+    return new Promise<void>(resolve=>{
+      // Chrome occasionally drops onend; bound the wait by an estimate of the speech length.
+      const guard=setTimeout(()=>{if(generation===this.speechGeneration)synthesis.cancel();done('Speech playback timed out. Press Speak again.');},Math.min(120000,8000+answer.answer.length*90));
+      const done=(message?:string)=>{clearTimeout(guard);if(this.finishSpeech===finish)this.finishSpeech=undefined;
+        if(message&&generation===this.speechGeneration)this.update({speech:message});resolve();};
+      const finish=()=>done();this.finishSpeech=finish;
+      utterance.onend=()=>done('Finished speaking');
+      utterance.onerror=()=>done('Speech interrupted. Press Speak answer to retry.');
+      try {synthesis.speak(utterance);this.update({speech:'Speaking answer',speechVoice:`${voice.name} (${voice.lang}, local)`});}
+      catch {done('Browser blocked speech. Press Speak answer to retry.');}
+    });
+  }
+  /**
+   * Opens the chosen camera, else the default, else any other camera. A laptop camera that is
+   * switched off by a privacy key/shutter or held by another app fails with NotReadableError
+   * (measured on the target laptop) while a USB webcam works: never give up on the first device.
+   */
+  private async openCamera(): Promise<MediaStream> {
+    const size={width:{ideal:1280},height:{ideal:720}};
+    const attempt=(deviceId?:string)=>navigator.mediaDevices.getUserMedia({video:deviceId?{...size,deviceId:{exact:deviceId}}:size,audio:false});
+    const tried=new Set<string>();let first:unknown;let stream:MediaStream|undefined;let note='';
+    for(const id of this.cameraDeviceId?[this.cameraDeviceId,undefined]:[undefined]) {
+      try {stream=await attempt(id);break;}
+      catch(error) {first??=error;if(id)tried.add(id);if(error instanceof DOMException&&error.name==='NotAllowedError')throw new Error(mediaMessage(error,'Camera'));}
+    }
+    if(!stream) {
+      const devices=(await navigator.mediaDevices.enumerateDevices?.().catch(()=>[])??[]).filter(d=>d.kind==='videoinput'&&!tried.has(d.deviceId));
+      for(const device of devices) {
+        try {stream=await attempt(device.deviceId);note=`The first camera could not start; using ${device.label||'another camera'} instead.`;break;}catch {/* try the next camera */}
+      }
+    }
+    if(!stream)throw new Error(mediaMessage(first,'Camera'));
+    const track=stream.getVideoTracks()[0];
+    const cameras=(await navigator.mediaDevices.enumerateDevices?.().catch(()=>[])??[]).filter(d=>d.kind==='videoinput').map(d=>({id:d.deviceId,label:d.label||'Camera'}));
+    this.update({cameraLabel:track?.label||'Camera',cameras,cameraNote:note||undefined});
+    return stream;
+  }
+  /** Switch to another camera; the session and memory continue. */
+  async switchCamera(deviceId: string) {
+    this.cameraDeviceId=deviceId||undefined;
+    if(this.state.camera==='stopped')return;
+    this.stop();await this.start();
+  }
+  /** Speaks an obstacle alert now, interrupting any answer. Short, local voice or offline Piper. */
+  speakAlert(alert: AwarenessAlert): Promise<PriorityOutcome> {
+    return this.speakPriority(alert.text, alert.language, {alert_id:alert.id}, 'Speaking warning');
+  }
+  /** Fixed server-owned phrase (warning-sound test, limited-awareness notice). */
+  speakNotice(key: string, text: string, language: string, label='Speaking warning'): Promise<PriorityOutcome> {
+    return this.speakPriority(text, language, {phrase:key}, label);
+  }
+  /** Interrupts any answer; local voice when available, otherwise Piper by server key. Reports what really happened. */
+  speakPriority(text: string, language: string, offline: {alert_id?: number; phrase?: string}, label: string): Promise<PriorityOutcome> {
+    if(this.state.camera!=='running' && !offline.phrase)return Promise.resolve('skipped');
+    this.stopSpeech();
+    const synthesis=window.speechSynthesis,generation=this.speechGeneration;
+    const voice=synthesis?.getVoices?.().find(v=>v.localService && v.lang.split('-')[0]===language);
+    if(!voice || !window.SpeechSynthesisUtterance) {
+      if(this.state.speechVoices?.[language])return this.speakOffline(offline,generation,label).then(played=>played?'spoken':'failed');
+      this.update({speech:'No local voice for this language; the warning is shown on screen.'});return Promise.resolve('no-voice');
+    }
+    const utterance=new SpeechSynthesisUtterance(text);utterance.voice=voice;utterance.lang=voice.lang;utterance.rate=1.05;
+    return new Promise<PriorityOutcome>(resolve=>{
+      let started=false;
+      const guard=setTimeout(()=>{if(generation===this.speechGeneration)synthesis.cancel();done(started?'spoken':'failed');},10000);
+      const done=(outcome:PriorityOutcome,message?:string)=>{clearTimeout(guard);if(this.finishSpeech===finish)this.finishSpeech=undefined;
+        if(message&&generation===this.speechGeneration)this.update({speech:message});resolve(outcome);};
+      const finish=()=>done(started?'spoken':'skipped');this.finishSpeech=finish;
+      utterance.onstart=()=>{started=true;};
+      utterance.onend=()=>done('spoken','Finished speaking');utterance.onerror=()=>done(started?'spoken':'failed','Warning speech interrupted.');
+      try {synthesis.speak(utterance);this.update({speech:label});}catch {done('failed','Browser blocked speech.');}
+    });
+  }
+  private async speakOffline(body:{question_id?:number;alert_id?:number;phrase?:string},generation:number,label='Speaking answer'):Promise<boolean> {
+    let played=false;
+    const request=new AbortController();this.speechRequest=request;
+    let url:string|undefined;
+    const current=()=>generation===this.speechGeneration&&!this.disposed&&!request.signal.aborted;
+    this.update({speech:'Preparing local speech'});
+    try {
+      const response=await this.client.request('/speech',request.signal,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)},120000);
+      if(response.headers.get('Content-Type')!=='audio/wav')throw new Error('Invalid local speech format.');
+      const blob=await response.blob();if(!current())return false;
+      if(!blob.size||blob.size>8*1024*1024)throw new Error('Invalid local speech size.');
+      url=URL.createObjectURL(blob);const audio=new Audio(url);this.speechAudio=audio;
+      await new Promise<void>(resolve=>{
+        const done=(message?:string)=>{clearTimeout(timer);audio.onended=null;audio.onerror=null;
+          if(this.finishSpeech===finish)this.finishSpeech=undefined;if(message&&current())this.update({speech:message});resolve();};
+        const finish=()=>done();this.finishSpeech=finish;
+        const timer=setTimeout(()=>{audio.pause();done('Speech playback timed out. Press Speak again.');},120000);
+        audio.onended=()=>done('Finished speaking');audio.onerror=()=>done('Local audio playback failed. Press Speak again.');
+        void audio.play().then(()=>{played=true;if(current())this.update({speech:label,speechVoice:`${response.headers.get('X-WOL-Speech-Voice')??'Piper'} (offline CPU)`});else done();})
+          .catch(()=>done('Browser blocked audio. Press Speak again to enable playback.'));
+      });
+    }catch(error){if(current())this.update({speech:error instanceof SessionRequestError?`Local speech failed (HTTP ${error.status}). Check voice provisioning or session expiry.`:'Local speech failed. Check the backend and try Speak again.'});}
+    finally{if(url)URL.revokeObjectURL(url);if(this.speechRequest===request){this.speechRequest=undefined;this.speechAudio=undefined;}}
+    return played;
+  }
+  cancelQuestion() {
+    this.voiceGeneration++;this.question?.abort();this.question=undefined;
+    clearTimeout(this.recordTimer);
+    const recorder=this.recorder;this.recorder=undefined;
+    if(recorder){recorder.ondataavailable=null;recorder.onstop=null;recorder.onerror=null;if(recorder.state!=='inactive')recorder.stop();}
+    stopTracks(this.microphone);this.microphone=undefined;this.audio=undefined;
+    this.stopSpeech();this.update({voice:'idle'});
+  }
+  stop() {
+    this.generation++;this.active?.abort();this.active=undefined;
+    clearTimeout(this.sampleTimer);this.cancelQuestion();
+    stopTracks(this.camera);this.camera=undefined;this.video.pause();this.video.srcObject=null;
+    this.analysisFailures=0;
+    this.update({awareness:undefined});
+    this.update({camera:'stopped',processing:'Stopped; no uploads',storedAt:undefined,currentAt:undefined,quality:undefined,answer:undefined,error:''});
+  }
+  dispose() {this.disposed=true;this.stop();clearTimeout(this.expiryTimer);}
+}

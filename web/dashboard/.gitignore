@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.vite/
+.env
+.env.*
+*.local
+
+# Reveal only the required domain types; root models/ ignores this directory.
+!/src/models/
+/src/models/*
+!/src/models/types.ts

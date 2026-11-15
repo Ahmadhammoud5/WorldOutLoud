@@ -1,0 +1,4 @@
+-r models.txt
+# Optional COCO mAP and resource benchmark only.
+pycocotools>=2.0.8,<3
+psutil>=6,<8

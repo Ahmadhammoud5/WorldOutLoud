@@ -3,9 +3,12 @@
 ## Purpose and current architecture
 
 WorldOutLoud is a university visual assistant for blind and visually impaired
-people. Read `README.md` and `docs/ASSISTANT_API.md` first. The current backend
-accepts one image and a text/audio question; streaming and visual memory are
-planned, not implemented. The root README summarizes the professor's supplied
+people. Read `README.md` and `docs/ASSISTANT_API.md` first. The legacy backend
+accepts one image and a text/audio question. Opt-in `backend/integration/` adds
+session-scoped JPEG ingestion, Mira's pipeline/storage, Karim's OCR callback and
+optional local subprocess, retrieval and dashboard adapters. Physical end-to-end
+streaming remains unverified; read `docs/INTEGRATION_GUIDE.md` and
+`docs/INTEGRATION_REPORT.md`. The root README summarizes the professor's supplied
 Fall 2026/2027 assignment text and agreed team split; the PDF file itself is not
 checked in. Required outcomes include at least two languages, live video,
 searchable visual memory, an accessible app/dashboard and evaluated demo results.
@@ -42,7 +45,8 @@ a local development tool, not the final dashboard.
   `VisualFrame(image: bytes, content_type: str)` compatible. Providers return one
   real supplied/stored frame or `None`; exceptions mean service failure.
   Do not fabricate evidence, silently fall back after failure, or use stale frames
-  as current evidence. No user/session/ownership/timestamp contract exists yet.
+  as current evidence. Scope/timestamps bind to a request-local `ScopedProvider`
+  in the opt-in session API; original constructors and legacy APIs stay compatible.
 - Keep image/audio limits, worker-thread CPU execution, lazy local-only Whisper
   loading, retrieval cancellation/timeout, and stateless request behavior.
   Providers must use async I/O or offload blocking work and configure I/O timeouts.
@@ -62,7 +66,9 @@ git diff --check
 ```
 
 Reuse an existing working environment instead of recreating it. There are 81
-baseline tests; inference/transport are mocked and fixtures generated in memory.
+original backend tests plus teammate/integration suites; inference/transport are
+mocked and fixtures generated in memory. PostgreSQL checks require a dedicated
+test DSN; `tools/integration/test_postgres.py` owns a disposable container.
 They require no running Ollama, model weights or private recordings. Run relevant
 tests while editing and the complete suite before publishing shared changes.
 If editing the local testing page, also run `node --check web/local-test/app.js`.
@@ -74,11 +80,17 @@ provisioned as described in the README, not auto-fetched by the backend.
 
 Base feature branches on the updated existing `develop` branch:
 Ahmad `feature/ahmad-ai-backend`, Mira `feature/mira-vision-db`, Karim
-`feature/karim-mobile-web-ocr`. Check `git status` and branches before edits.
+`feature/karim-ios-ocr-dashboard`. Check `git status` and branches before edits.
 Fetch/pull `develop` with `--ff-only` before creating a new personal branch.
 Do not recreate an existing personal branch or delete one. Submit PRs into
 `develop`; do not push directly to it or modify/merge into `main` without an
 explicit task authorizing that. Commit/push/merge only within the user's scope.
+
+Integration changes belong on `integration/full-system`; preserve teammate merge
+history. Full integration uses one backend process and an authorized PostgreSQL
+database. Never install Karim's conflicting Mac OCR pins over the backend runtime;
+use the optional local `WOL_OCR_PYTHON` bridge with a separately validated environment.
+No automatic AI weight downloads; real-mode failures must never select mock data.
 
 ## Safety, privacy and scope
 
