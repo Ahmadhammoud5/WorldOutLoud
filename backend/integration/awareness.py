@@ -114,6 +114,20 @@ LOOM_MIN_SCALE = 1.03     # per-frame expansion every frame (walking-shake noise
 LOOM_TTC = 2.5            # s: latest time to contact that is announced (about 2 s before contact at a steady pace)
 LOOM_WINDOW = 1.6         # s: looming evidence older than this expires (about 4 frames)
 LOOM_COOLDOWN = 8.0
+# Dense expansion (motion.ExpansionEstimator, 2026-11-23): two agreeing frames suffice (its scale error is about
+# +-0.03, while a 2.5 s time to contact needs >= 1.17 per 0.4 s frame), and the evidence window follows the
+# real frame rate (a phone may deliver 1-2 frames/s): 2.6 frame intervals, at least LOOM_WINDOW, at most 3 s.
+LOOM_FRAMES_DENSE = 2
+LOOM_TTC_DENSE = 3.0      # s: about 2.2 m at 0.75 m/s (2.5 s missed a 1.25 frames/s wall approach by 0.01 s, measured)
+INSPECT_HOLD = 1.5        # s: a large held object seen this recently still means "inspecting", not walking
+# Sustained poor view (2026-11-23 iPhone test: "my view is blurry" during ordinary walking). One blurred frame is
+# normal handheld motion and is still analysed; only a view that stays degraded is reported as limited.
+LIMITED_WINDOW = 6.0      # s of recent frames considered
+LIMITED_SPAN = 4.0        # the degraded run must cover at least this long
+LIMITED_SHARE = 0.85      # and this share of the frames in the window
+LOOM_WINDOW_MAX = 3.0
+EXPANDED = 1.05           # a reliable frame expanding at least this much is approach evidence for the flat-view cue
+FLAT_AFTER_EXPANSION = 3.0   # s: the view became one featureless surface this soon after measured expansion
 WARNING_GAP = 3.0          # s after a spoken named warning before another NEW object is named (no bursts)
 # Body-part groups used to verify a detected person (COCO keypoint indices).
 BODY_GROUPS = {'head': (0, 1, 2, 3, 4), 'shoulders': (5, 6), 'hips': (11, 12), 'legs': (13, 14, 15, 16)}
@@ -144,7 +158,10 @@ SURFACE_PHRASES = {'wall': {'en': "Careful, there's a wall ahead.", 'fr': 'Atten
                    'door': {'en': "Careful, there's a door ahead.", 'fr': 'Attention, il y a une porte devant vous.',
                             'ar': 'انتبه، يوجد باب أمامك.'},
                    'unknown': {'en': 'Careful, something is close ahead.', 'fr': 'Attention, quelque chose est proche devant vous.',
-                               'ar': 'انتبه، يوجد شيء قريب أمامك.'}}
+                               'ar': 'انتبه، يوجد شيء قريب أمامك.'},
+                   # Camera direction not declared: no "ahead", no name (the view expands toward SOMETHING).
+                   'close': {'en': 'Careful, something is close.', 'fr': 'Attention, quelque chose est proche.',
+                             'ar': 'انتبه، يوجد شيء قريب.'}}
 
 
 def normalized_box(box, width, height):
@@ -160,18 +177,36 @@ def iou(a, b):
     return inter / union if union > 0 else 0.0
 
 
-def in_path(box):
-    """Likely forward area: central band of the image and the lower half (or large)."""
+def view_factor(width, height):
+    """How much more a portrait frame sees vertically (and less horizontally) than the landscape views every
+    position rule was tuned on (2026-11-23). A 16:9 phone frame held upright: 16/9. Landscape: 1.
+
+    Measured geometry (chest height, 15 degrees down): in portrait an object's floor contact lies higher in the
+    image, so "near" (bottom 12%) only fired within ~1.3 m instead of ~2 m, and left/right thirds were narrower."""
+    # Vertical extent relative to the long side (the camera's widest view), against a 16:9 landscape frame.
+    return max(1.0, (height / max(width, height)) / (9 / 16)) if width and height else 1.0
+
+
+def angular(box, factor=1.0):
+    """The box in landscape-equivalent view coordinates (same viewing angles). Identity for landscape frames."""
+    if factor == 1.0:
+        return box
     x1, y1, x2, y2 = box
+    return (0.5 + (x1 - 0.5) / factor, 0.5 + (y1 - 0.5) * factor, 0.5 + (x2 - 0.5) / factor, 0.5 + (y2 - 0.5) * factor)
+
+
+def in_path(box, factor=1.0):
+    """Likely forward area: central band of the image and the lower half (or large)."""
+    area_ = (box[2] - box[0]) * (box[3] - box[1])
+    x1, y1, x2, y2 = angular(box, factor)
     centre = (x1 + x2) / 2
     overlap = max(0.0, min(x2, BAND[1]) - max(x1, BAND[0]))
-    area = (x2 - x1) * (y2 - y1)
     central = BAND[0] <= centre <= BAND[1] or overlap >= 0.08
-    return central and (y2 >= LOWER_EDGE or area >= LARGE_AREA)
+    return central and (y2 >= LOWER_EDGE or area_ >= LARGE_AREA)
 
 
-def direction(box):
-    centre = (box[0] + box[2]) / 2
+def direction(box, factor=1.0):
+    centre = 0.5 + ((box[0] + box[2]) / 2 - 0.5) / factor
     return 'left' if centre < 0.40 else 'right' if centre > 0.60 else 'center'
 
 
@@ -211,6 +246,19 @@ def on_surface(box, surfaces):
         if other[0] <= cx <= other[2] and other[1] <= box[3] <= other[3] - 0.05 * (other[3] - other[1]):
             return True
     return False
+
+
+def floor_proximity(contact):
+    """Ordinal nearness of a floor-standing object from its floor contact in a forward-facing view (never metres).
+
+    The ONE rule shared by the warnings (_risk) and distance answers (spatial.proximity_level)."""
+    if contact >= CONTACT_NEAR:
+        return 'near'
+    if contact >= CONTACT_MID:
+        return 'fairly_close'
+    if contact < FLOOR_CONTACT:
+        return 'farther'
+    return 'unknown'
 
 
 def truncated(box):
@@ -280,25 +328,93 @@ class AwarenessTracker:
         self.next_track = 1
         self.next_alert = 1
         self.last_frame: float | None = None
-        self.stats = {'usable': 0, 'unusable': 0, 'alerts': 0}
+        self.stats = {'usable': 0, 'unusable': 0, 'degraded': 0, 'alerts': 0}
+        self.quality = deque()   # (time, issue or None) of recent frames: sustained-poor-view check
+        self.factor = 1.0        # view_factor() of the latest frame (portrait phone frames: 16/9)
         self.near_seen: float | None = None   # last frame with a near-field candidate
         self.near_announced: float | None = None
         self.loom = deque(maxlen=4)     # (time, time-to-contact estimate) of recent expanding frames (looming)
         self.loom_announced: float | None = None
         self.last_named: float | None = None   # time of the last spoken named warning
+        self._loom_due = False
+        self.last_bright: float | None = None   # last frame with an expansion measurement (usable or blurred)
+        self.expanded_at: float | None = None   # last reliable expanding frame (approach evidence)
+        self.close_surface_at: float | None = None
+        self.inspecting_at: float | None = None   # a large held non-obstacle object (bottle, phone...) in view
 
     def reset(self):
         self.tracks.clear()
         self.lost.clear()
         self.last_frame = None
         self.near_seen = self.near_announced = self.last_named = None
+        self.last_bright = self.expanded_at = self.close_surface_at = self.inspecting_at = None
         self.loom.clear()
 
-    def unusable(self, captured_at, issue):
-        """Black/dark/blurred frame: no observation; tracks age out instead of persisting."""
+    def view_limited(self, captured_at, issue):
+        """Record this frame's quality issue; return the issue only when the view has STAYED poor (else None).
+
+        Severe blur (below the absolute sharpness floor) and darkness count; motion blur from walking does not:
+        those frames are still analysed for obstacles."""
+        self.quality.append((captured_at, issue if issue in ('dark', 'blur') else None))
+        while self.quality and captured_at - self.quality[0][0] > LIMITED_WINDOW:
+            self.quality.popleft()
+        poor = [t for t, i in self.quality if i]
+        if not poor or captured_at - poor[0] < LIMITED_SPAN or len(poor) < LIMITED_SHARE * len(self.quality):
+            return None
+        recent = [i for _, i in self.quality if i]
+        return 'dark' if recent.count('dark') >= recent.count('blur') else 'blur'
+
+    def unusable(self, captured_at, issue, expansion=None, forward=False, language='en', namer=None):
+        """Black/dark/blurred frame: no object observation; tracks age out instead of persisting.
+
+        A bright but blurred/featureless frame still carries whole-view evidence (2026-11-23): a wall or door filling
+        the view is low-texture and was rejected as "blur", so the last metre of an approach was never warned about.
+        Its expansion and flatness are used; object classes are not (nothing is named from a blurred frame)."""
         self.stats['unusable'] += 1
         self._expire(captured_at)
-        return {'status': 'unavailable', 'reason': issue, 'obstacles': [], 'alerts': [], 'candidates': [], 'stats': dict(self.stats)}
+        limited = self.view_limited(captured_at, issue)
+        alerts, loom = [], {'ttc': None, 'frames': 0}
+        if expansion is not None and issue != 'dark':
+            interval = None if self.last_bright is None else captured_at - self.last_bright
+            alerts, loom = self._surface(expansion, interval, forward, captured_at, language, namer)
+        recent_close = self.close_surface_at is not None and captured_at - self.close_surface_at <= 4.0
+        return {'status': 'unavailable', 'reason': 'close_surface' if recent_close else issue, 'obstacles': [], 'alerts': alerts,
+                'candidates': [], 'stats': dict(self.stats), 'looming': loom, 'limited': limited,
+                'hazard': {'stage': 'whole_view_only', 'why_no_objects': issue, 'alerts': [a['id'] for a in alerts],
+                           'expansion': expansion and {k: expansion.get(k) for k in ('scale', 'response', 'std', 'flat', 'reliable')}}}
+
+    def _surface(self, expansion, interval, forward, now, language, namer):
+        """Looming (the view expands quickly) and the flat-view cue, shared by usable and blurred frames."""
+        if expansion.get('inspecting'):
+            self.inspecting_at = now
+        if self.inspecting_at is not None and now - self.inspecting_at <= INSPECT_HOLD:
+            # Reading a label or looking at a held object: the view expands, but nobody walks into it.
+            self.loom.clear(); self.expanded_at = None; self.last_bright = now
+            return [], {'ttc': None, 'frames': 0, 'inspecting': True}
+        loom = self._looming(None, interval, forward, now, expansion)
+        self.last_bright = now
+        alerts = []
+        cooled = self.loom_announced is None or now - self.loom_announced > LOOM_COOLDOWN
+        flat_close = (bool(expansion.get('flat')) and self.expanded_at is not None
+                      and now - self.expanded_at <= FLAT_AFTER_EXPANSION)
+        if cooled and (loom['due'] or flat_close):
+            name = None
+            if forward and loom['due'] and namer is not None:
+                try:
+                    name = namer()   # door/wall detector, run only now (conditional inference)
+                except Exception:   # naming is optional; the warning itself does not depend on it
+                    name = None
+            label = (name if name in ('wall', 'door') else 'unknown') if forward else 'close'
+            self.loom_announced = now
+            if flat_close and not loom['due']:
+                self.close_surface_at = now
+            reason = f"time to contact {loom['ttc']:.1f} s" if loom['due'] else 'view became one featureless surface after approach'
+            alerts.append({'id': self.next_alert, 'label': label, 'direction': 'center', 'facing': 'forward' if forward else 'unknown',
+                           'closer': True, 'kind': 'looming', 'priority': 'high', 'reason': reason,
+                           'text': phrase(label, 'center', language, forward), 'language': language})
+            self.next_alert += 1
+            self.stats['alerts'] += 1
+        return alerts, {k: loom[k] for k in ('ttc', 'frames')}
 
     def _expire(self, now):
         keep = []
@@ -329,16 +445,21 @@ class AwarenessTracker:
         return None
 
     def update(self, detections, width, height, captured_at, language='en', forward=False, poses=None, motion=None,
-               namer=None, floor_check=None):
-        """One usable frame. ``poses``: pose-model people for this frame (None = pose unavailable,
+               namer=None, floor_check=None, expansion=None, degraded=None):
+        """One analysed frame. ``poses``: pose-model people for this frame (None = pose unavailable,
         persons are then accepted on detector confidence alone). ``motion``: CameraMotion.update()
-        for this frame (None = unknown: no "getting closer" claims)."""
+        for this frame (None = unknown: no "getting closer" claims). ``degraded``: the frame's quality issue
+        ('blur' or 'motion_blur') when it is blurred but bright: it is analysed all the same (2026-11-23: blurred
+        frames used to be skipped, so walking with a phone lost named warnings), and the two-frame confirmation
+        still applies."""
         from backend.integration.motion import steady as camera_steady
         if self.last_frame is not None and captured_at - self.last_frame > STALE_GAP:
             self.reset()  # stalled stream: earlier detections describe an old scene
         interval = None if self.last_frame is None else captured_at - self.last_frame
         self.last_frame = captured_at
-        self.stats['usable'] += 1
+        self.factor = view_factor(width, height)
+        self.stats['degraded' if degraded else 'usable'] += 1
+        limited = self.view_limited(captured_at, degraded)
         self._expire(captured_at)
         steady = camera_steady(motion)
         # A frame whose camera motion could not be measured may be a cut/fast turn: only strict
@@ -357,7 +478,7 @@ class AwarenessTracker:
             box = normalized_box(detection.box, width, height)
             confidence = float(detection.confidence)
             size = area(box)
-            entry = {'label': detection.label, 'confidence': round(confidence, 2), 'position': direction(box),
+            entry = {'label': detection.label, 'confidence': round(confidence, 2), 'position': direction(box, self.factor),
                      'box': [round(v, 3) for v in box]}
             kind = detection.label
             if detection.label not in LABELS:
@@ -376,7 +497,7 @@ class AwarenessTracker:
                 if kind is None:
                     entry['decision'] = 'person_not_verified'
                     self.stats['person_not_verified'] = self.stats.get('person_not_verified', 0) + 1
-                elif kind != 'near' and not in_path(box):
+                elif kind != 'near' and not in_path(box, self.factor):
                     entry['decision'] = 'outside_forward_area'
                 else:
                     entry['decision'] = 'candidate'
@@ -417,7 +538,7 @@ class AwarenessTracker:
             if sum(track.hits) < CONFIRM_HITS:
                 entry['decision'] = f'confirming {sum(track.hits)}/{CONFIRM_HITS}'
                 continue
-            where = direction(track.box)
+            where = direction(track.box, self.factor)
             obstacles.append({'label': track.label, 'direction': where, 'track': track.id,
                               'kind': 'near_field' if track.label == 'near' else 'named'})
             closer, why = self._closer(track)
@@ -483,29 +604,52 @@ class AwarenessTracker:
             self.near_seen = captured_at
         elif self.near_seen is not None and captured_at - self.near_seen > NEAR_COOLDOWN:
             self.near_announced = None  # the close-up situation ended: a new one is announced again
-        loom = self._looming(motion, interval, forward, captured_at)
-        if loom['due'] and not alerts and (self.loom_announced is None or captured_at - self.loom_announced > LOOM_COOLDOWN):
-            name = None
-            if namer is not None:
-                try:
-                    name = namer()   # door/wall detector, run only now (conditional inference)
-                except Exception:   # naming is optional; the warning itself does not depend on it
-                    name = None
-            label = name if name in ('wall', 'door') else 'unknown'
-            self.loom_announced = captured_at
-            alerts.append({'id': self.next_alert, 'label': label, 'direction': 'center', 'facing': 'forward', 'closer': True,
-                           'kind': 'looming', 'priority': 'high', 'reason': f"time to contact {loom['ttc']:.1f} s",
-                           'text': phrase(label, 'center', language, True), 'language': language})
-            self.next_alert += 1
-            self.stats['alerts'] += 1
+        if expansion is not None:
+            bright_interval = None if self.last_bright is None else captured_at - self.last_bright
+            surface_alerts, loom = self._surface(expansion, bright_interval, forward, captured_at, language, namer)
+            if not alerts:
+                alerts += surface_alerts
+        else:
+            loom = self._looming(motion, interval, forward, captured_at)
+            loom = {k: loom[k] for k in ('ttc', 'frames', 'due')}
+            if loom.pop('due') and not alerts and (self.loom_announced is None or captured_at - self.loom_announced > LOOM_COOLDOWN):
+                name = None
+                if namer is not None:
+                    try:
+                        name = namer()   # door/wall detector, run only now (conditional inference)
+                    except Exception:   # naming is optional; the warning itself does not depend on it
+                        name = None
+                label = name if name in ('wall', 'door') else 'unknown'
+                self.loom_announced = captured_at
+                alerts.append({'id': self.next_alert, 'label': label, 'direction': 'center', 'facing': 'forward', 'closer': True,
+                               'kind': 'looming', 'priority': 'high', 'reason': f"time to contact {loom['ttc']:.1f} s",
+                               'text': phrase(label, 'center', language, True), 'language': language})
+                self.next_alert += 1
+                self.stats['alerts'] += 1
         camera = None
         if motion is not None:
             camera = {'steady': steady, 'reliable': bool(motion.get('reliable')), 'reason': motion.get('reason'),
                       **{key: motion[key] for key in ('shift', 'scale', 'rotation_deg') if key in motion}}
-        return {'status': 'active', 'reason': None, 'facing': 'forward' if forward else 'unknown',
+        return {'status': 'active', 'reason': None, 'facing': 'forward' if forward else 'unknown', 'degraded': degraded,
+                'limited': limited,
                 'obstacles': obstacles, 'alerts': alerts, 'candidates': candidates[:8], 'stats': dict(self.stats),
                 'camera': camera, 'person_check': 'pose' if poses is not None else 'detector_only',
-                'looming': {k: loom[k] for k in ('ttc', 'frames')}}
+                'looming': loom, 'hazard': self._summary(candidates, obstacles, alerts, forward, expansion)}
+
+    @staticmethod
+    def _summary(candidates, obstacles, alerts, forward, expansion):
+        """Why this frame did or did not produce a warning (Diagnostics): detected -> proximity -> confirmed -> alert."""
+        high = [o for o in obstacles if o.get('risk') == 'high']
+        silent = None
+        if not alerts:
+            silent = ('camera_direction_unknown' if not forward and any(c.get('risk_reason') == 'direction_unknown' for c in candidates) else
+                      'no_proximity_evidence' if obstacles and not high else
+                      'already_announced_or_cooling_down' if high else
+                      'nothing_detected' if not candidates else 'nothing_in_the_way')
+        return {'detected': len([c for c in candidates if c.get('decision') != 'not_obstacle_class']),
+                'with_proximity_evidence': [o['label'] for o in obstacles if o.get('risk') in ('high', 'medium')],
+                'confirmed_hazards': [o['label'] for o in high], 'alerts': [a['id'] for a in alerts], 'why_silent': silent,
+                'expansion': expansion and {k: expansion.get(k) for k in ('scale', 'response', 'std', 'flat', 'reliable')}}
 
     def _risk(self, track, forward):
         """('high'|'medium'|'low', reason). Only 'high' is spoken. Interpretable rules, see the constants."""
@@ -515,31 +659,32 @@ class AwarenessTracker:
             return 'low', 'direction_unknown'      # the user did not say the camera faces where they walk
         if track.on_surface:
             return 'low', 'on_furniture'           # e.g. a bag on a table
-        contact = track.box[3]
+        box = angular(track.box, self.factor)       # portrait phone frames: same viewing angles as landscape
+        contact = box[3]
         if contact < FLOOR_CONTACT:
             return 'low', 'far_or_raised'           # floor contact high in the view: far away, or on a shelf
-        reach = min(track.box[2], CORRIDOR[1]) - max(track.box[0], CORRIDOR[0])
-        if reach < min(CORRIDOR_OVERLAP, 0.5 * (track.box[2] - track.box[0])):   # narrow objects: half inside
+        reach = min(box[2], CORRIDOR[1]) - max(box[0], CORRIDOR[0])
+        if reach < min(CORRIDOR_OVERLAP, 0.5 * (box[2] - box[0])):   # narrow objects: half inside
             return 'low', 'beside_path'             # near, but its base is not in the corridor straight ahead
         if self._approaching(track):
             return 'high', 'approaching'
-        if contact >= CONTACT_NEAR:
+        level = floor_proximity(contact)   # same rule as distance answers (spatial.py)
+        if level == 'near':
             return 'high', 'near'
-        if contact >= CONTACT_MID:
+        if level == 'fairly_close':
             return 'medium', 'may_become_relevant'
         return 'low', 'far'
 
-    @staticmethod
-    def _approaching(track):
+    def _approaching(self, track):
         """Grew AND its floor contact moved down over three steady, uncut frames (a pan or tilt does not do both)."""
         recent = list(track.history)[-3:]
         if len(recent) < 3 or not all(item[1] for item in recent) or any(item[2] for item in recent):
             return False
         areas, contacts = [item[0] for item in recent], [item[3] for item in recent]
         consistent = areas[0] <= areas[1] * 1.05 and areas[1] <= areas[2] * 1.05
-        return consistent and areas[2] >= APPROACH_GROWTH * areas[0] and contacts[2] - contacts[0] >= APPROACH_DROP
+        return consistent and areas[2] >= APPROACH_GROWTH * areas[0] and (contacts[2] - contacts[0]) * self.factor >= APPROACH_DROP
 
-    def _looming(self, motion, interval, forward, now):
+    def _looming(self, motion, interval, forward, now, expansion=None):
         """The forward view expands consistently: the latest time-to-contact estimate, once 3 recent frames agree.
 
         Uses only the measured background motion (features inside detected objects are excluded). A pan,
@@ -548,6 +693,24 @@ class AwarenessTracker:
         evidence older than LOOM_WINDOW seconds expires. The latest estimate is used because a median of
         older frames lagged the true time to contact by about 0.6 s (measured, docs/OBSTACLE_AWARENESS.md §9)."""
         import math
+        if expansion is not None:
+            # Dense whole-view expansion (plain walls and doors; also blurred close-ups). Any declared direction:
+            # without one, only "something is close" is said (no name, no direction).
+            if expansion.get('reliable') and interval and interval > 0:
+                scale = float(expansion['scale'])
+                if scale >= EXPANDED:
+                    self.expanded_at = now
+                if scale >= LOOM_MIN_SCALE:
+                    self.loom.append((now, interval / math.log(scale)))
+                elif scale < 1.01:
+                    self.loom.clear()     # contrary evidence: the view is not expanding
+            window = min(LOOM_WINDOW_MAX, max(LOOM_WINDOW, 2.6 * (interval or 0.4)))
+            while self.loom and now - self.loom[0][0] > window:
+                self.loom.popleft()
+            if len(self.loom) < LOOM_FRAMES_DENSE:
+                return {'due': False, 'ttc': None, 'frames': len(self.loom)}
+            ttc = self.loom[-1][1]
+            return {'due': ttc <= LOOM_TTC_DENSE, 'ttc': round(ttc, 2), 'frames': len(self.loom)}
         if not forward or motion is None:
             self.loom.clear()
             return {'due': False, 'ttc': None, 'frames': 0}

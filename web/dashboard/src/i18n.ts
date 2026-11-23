@@ -39,7 +39,8 @@ const en = {
   blackImage: 'The camera image is black: it may be covered, switched off (privacy key or shutter), or the wrong camera. Choose another camera in Settings.',
   safetyShort: 'Not a mobility aid: keep using your cane or guide dog. No warning does not mean the way is clear.',
   limited: { dark: 'Too dark for me to see.', blur: 'My view is blurry.', motion_blur: 'Moving too fast for me to see clearly.',
-             stalled: 'No new camera images.', no_detector: 'The obstacle detector is unavailable.', off: 'Obstacle alerts are off.' },
+             stalled: 'No new camera images.', no_detector: 'The obstacle detector is unavailable.', off: 'Obstacle alerts are off.',
+             close_surface: 'Something is very close to the camera; I can only see one surface.' },
 };
 type Strings = typeof en;
 
@@ -85,7 +86,8 @@ const fr: Strings = {
   blackImage: 'L’image de la caméra est noire : elle est peut-être couverte, désactivée (touche ou volet de confidentialité) ou ce n’est pas la bonne caméra. Choisissez une autre caméra dans les Réglages.',
   safetyShort: 'Pas une aide à la mobilité : gardez votre canne ou votre chien guide. L’absence d’alerte ne signifie pas que le passage est libre.',
   limited: { dark: 'Trop sombre pour que je voie.', blur: 'Ma vue est floue.', motion_blur: 'Ça bouge trop vite pour que je voie bien.',
-             stalled: 'Plus d’images de la caméra.', no_detector: 'Le détecteur d’obstacles est indisponible.', off: 'Les alertes d’obstacles sont désactivées.' },
+             stalled: 'Plus d’images de la caméra.', no_detector: 'Le détecteur d’obstacles est indisponible.', off: 'Les alertes d’obstacles sont désactivées.',
+             close_surface: 'Quelque chose est tout près de la caméra ; je ne vois qu’une surface.' },
 };
 
 const ar: Strings = {
@@ -130,7 +132,8 @@ const ar: Strings = {
   blackImage: 'صورة الكاميرا سوداء: قد تكون مغطاة أو معطلة (زر أو غطاء الخصوصية) أو أنها الكاميرا الخطأ. اختر كاميرا أخرى من الإعدادات.',
   safetyShort: 'ليس وسيلة تنقل: استمر في استخدام العصا أو الكلب المرشد. عدم وجود تنبيه لا يعني أن الطريق خالٍ.',
   limited: { dark: 'المكان مظلم جدًا ولا أستطيع الرؤية.', blur: 'الرؤية غير واضحة.', motion_blur: 'الحركة سريعة جدًا ولا أرى بوضوح.',
-             stalled: 'لا توجد صور جديدة من الكاميرا.', no_detector: 'كاشف العوائق غير متاح.', off: 'تنبيهات العوائق متوقفة.' },
+             stalled: 'لا توجد صور جديدة من الكاميرا.', no_detector: 'كاشف العوائق غير متاح.', off: 'تنبيهات العوائق متوقفة.',
+             close_surface: 'يوجد شيء قريب جدًا من الكاميرا؛ لا أرى إلا سطحًا واحدًا.' },
 };
 
 export const STRINGS: Record<UiLanguage, Strings> = { en, fr, ar };

@@ -84,7 +84,20 @@ it('runs the on-device detector on alternate frames and keeps masking its last f
   let calls = 0;
   const { preview, calls: drawn, tick } = setup(() => { calls++; return { detections: [{ boundingBox: { originX: 100, originY: 100, width: 80, height: 80 } }] }; });
   preview.server = { boxes: [], at: Date.now() };
-  tick(); (preview as unknown as { nextAllowed: number }).nextAllowed = 0; tick();
+  tick(); Object.assign(preview as unknown as { nextAllowed: number; lastShownAt: number }, { nextAllowed: 0, lastShownAt: 0 }); tick();
   expect(calls).toBe(1);
   expect(drawn.filter(c => c.startsWith('mask'))).toHaveLength(2);   // the face is masked on both frames
+});
+
+it('shows at most maxFps frames per second and nothing while off screen (phone workload)', () => {
+  let calls = 0;
+  const { preview, calls: drawn, tick } = setup(() => { calls++; return { detections: [] }; });
+  preview.server = { boxes: [], at: Date.now() };
+  preview.maxFps = 12;
+  tick(); (preview as unknown as { nextAllowed: number }).nextAllowed = 0; tick();   // same instant: second frame skipped
+  expect(drawn.filter(c => c === 'frame').length).toBe(1);
+  Object.assign(preview as unknown as { nextAllowed: number; lastShownAt: number }, { nextAllowed: 0, lastShownAt: 0 });
+  preview.paused = true; tick();
+  expect(drawn.filter(c => c === 'frame').length).toBe(1);   // paused: no drawing, no detection
+  expect(calls).toBe(1);
 });

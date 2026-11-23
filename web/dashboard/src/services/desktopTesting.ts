@@ -6,6 +6,10 @@ import { greyThumb, makeThumbContext } from './smoothPreview';
 const END_SILENCE_MS = defaultVad.endSilenceMs;
 
 const MAX_BYTES = 10 * 1024 * 1024;
+/** Upload deadline once the backend has answered a frame (first frame: 120 s while models warm up). */
+const UPLOAD_TIMEOUT_MS = 20000;
+const NETWORK_RETRY_MS = 2000;
+const NETWORK_ATTEMPTS = 8;
 export interface Perception { objects: {label:string;confidence:number}[]; ocr_text: string; detector?: string | null }
 export interface DesktopAnswer {
   question_id?: number;
@@ -79,10 +83,19 @@ export type PriorityOutcome = 'spoken' | 'no-voice' | 'failed' | 'skipped';
 export interface AwarenessState {
   status: 'active'|'unavailable'; reason: string|null; facing?: string;
   obstacles: {label: string; direction: string}[]; alerts: AwarenessAlert[]; detector_ms?: number;
-  candidates?: AwarenessCandidate[]; stats?: {usable: number; unusable: number; alerts: number; person_not_verified?: number};
+  candidates?: AwarenessCandidate[]; stats?: {usable: number; unusable: number; degraded?: number; alerts: number; person_not_verified?: number};
+  /** This frame was blurred but still analysed ('blur' | 'motion_blur'). */
+  degraded?: string | null;
+  /** The view has STAYED poor (sustained darkness or severe blur over several seconds): the only case announced. */
+  limited?: string | null;
   camera?: CameraMotionState | null; person_check?: 'pose' | 'detector_only';
   /** Capture time of the frame this describes; awareness is never older than that frame. */
   at: string;
+  /** Per-frame hazard stages (backend awareness._summary): detected -> proximity evidence -> confirmed -> alert. */
+  hazard?: { detected?: number; with_proximity_evidence?: string[]; confirmed_hazards?: string[]; alerts?: number[]; why_silent?: string | null;
+    stage?: string; why_no_objects?: string;
+    expansion?: { scale?: number | null; response?: number | null; std?: number; flat?: boolean; reliable?: boolean } | null };
+  looming?: { ttc: number | null; frames: number; inspecting?: boolean };
 }
 export type AskOutcome = 'answered' | 'not-ready' | 'no-speech' | 'no-evidence' | 'busy' | 'failed' | 'cancelled' | 'session';
 /** One sentence of a streamed answer, released by the server after its safety guard (routes.PhraseStream). */
@@ -105,12 +118,19 @@ export interface DesktopState {
   timings?: Record<string, number>; roundTripMs?: number;
   /** Camera actually in use, and the cameras the browser exposes (labels after permission). */
   cameraLabel?: string; cameras?: {id: string; label: string}[]; cameraNote?: string;
+  /** What the browser reports for the camera in use: 'environment' = a phone's back camera (looks where the user walks). */
+  cameraFacingMode?: string;
   processed: number; stored: number; dropped: number;
+  /** Why samples were lost (busy laptop, network, failed analysis, slow encoding) vs skipped for memory BY DESIGN
+   *  (duplicate/interval: still analysed for warnings), and frames analysed while blurred. Diagnostics, 2026-11-23. */
+  counts?: { busy: number; network: number; failed: number; stale: number; skipped: number; degraded: number; detail: number };
   voiceTiming?: VoiceTiming;
+  /** 'lost': frame uploads are failing at the network level (Wi-Fi, laptop asleep); retried for ~20 s. */
+  connection?: 'ok' | 'lost';
 }
 export const initialDesktopState: DesktopState = {
   camera:'stopped', voice:'idle', backend:'Not checked', processing:'Idle', speech:'Idle', error:'',
-  processed:0, stored:0, dropped:0,
+  processed:0, stored:0, dropped:0, counts:{busy:0,network:0,failed:0,stale:0,skipped:0,degraded:0,detail:0},
 };
 function stopTracks(stream?: MediaStream) { stream?.getTracks().forEach(track=>{track.onended=null;track.stop();}); }
 function mediaMessage(error: unknown, device: string) {
@@ -152,6 +172,15 @@ export class DesktopTestingController {
   cameraDeviceId?: string;
   /** Live sampling period; shorter while obstacle alerts are on (lower warning latency). */
   sampleIntervalMs = 1000;
+  /** Low Power Mode (phones): 960x540 capture at 24 frames/s and no on-phone preview. Sampling rate unchanged. */
+  lowPower = false;
+  /** Touch device (phone/tablet): the camera is asked for 30 frames/s, so indoor exposure stays short (less motion
+   *  blur while walking; 15 frames/s let iOS expose up to 1/15 s). The preview still shows at most 12. */
+  touch = false;
+  /** Full-resolution samples still to send because the laptop saw text it could not read yet (detail_wanted). */
+  private detailLeft = 0;
+  /** Bytes and count of frames sent to the laptop (Diagnostics: phone workload). */
+  uploaded = { frames: 0, bytes: 0, since: 0 };
   onAwareness?: (awareness: AwarenessState) => void;
   /**
    * Stream answers sentence by sentence (POST stream=true): ``onPhrase`` receives each sentence as soon
@@ -165,12 +194,21 @@ export class DesktopTestingController {
   streamed?: StreamedAnswerInfo;
   /** Consecutive 503 frame analyses (e.g. OCR worker died under memory pressure). */
   private analysisFailures = 0;
+  /** Consecutive network-level upload failures (phone on Wi-Fi: brief drops must not end Live at once). */
+  private networkFailures = 0;
+  /** After the first analysed frame, uploads time out sooner so a dropped connection is noticed quickly. */
+  private analysedOnce = false;
 
   constructor(private client: BackendSessionClient, private video: HTMLVideoElement,
               private notify: (state: DesktopState)=>void, private unavailable?: (message:string)=>void) {}
   private update(value: Partial<DesktopState>) {
     this.state = {...this.state,...value};
     if(!this.disposed) this.notify(this.state);
+  }
+  private count(add: Partial<NonNullable<DesktopState['counts']>>) {
+    const counts={...(this.state.counts??initialDesktopState.counts!)};
+    for(const [key,value] of Object.entries(add) as [keyof typeof counts,number][])counts[key]+=value??0;
+    this.state={...this.state,counts};
   }
   private isActive(generation: number) { return !this.disposed && generation===this.generation && !this.active?.signal.aborted; }
   private fatal(message: string) { this.stop();this.update({backend:message,error:message}); }
@@ -201,7 +239,7 @@ export class DesktopTestingController {
       if(expires<=Date.now()) { this.expire('Session expired. Leave and create a new session.');return; }
       this.sequence=status.last_sequence+1;
       this.update({speechVoices:status.speech_voices??{}});
-      this.lastVideoTime=-Infinity;
+      this.lastVideoTime=-Infinity;this.detailLeft=0;
       clearTimeout(this.expiryTimer);
       this.expiryTimer=setTimeout(()=>this.expire('Session expired. Leave and create a new session.'),expires-Date.now());
       this.update({backend:`Session authorized; detector ${status.detector}, OCR ${status.ocr_enabled ? 'enabled' : 'disabled'}. AI readiness unknown.`,expiresAt:status.expires_at,
@@ -229,7 +267,7 @@ export class DesktopTestingController {
       // After a dropped/busy sample the full interval applies, so a busy server is not hammered.
       void upload.finally(()=>{if(this.upload===upload)this.upload=undefined;
         const busy=this.state.dropped>dropped;
-        this.schedule(generation,busy?this.sampleIntervalMs:Math.max(50,this.sampleIntervalMs-(Date.now()-startedAt)));});
+        this.schedule(generation,this.state.connection==='lost'?NETWORK_RETRY_MS:busy?this.sampleIntervalMs:Math.max(50,this.sampleIntervalMs-(Date.now()-startedAt)));});
     },delay);
   }
   private async sample(generation: number) {
@@ -240,7 +278,12 @@ export class DesktopTestingController {
       if(this.camera?.getVideoTracks().some(track=>track.muted) || !Number.isFinite(mediaTime) || mediaTime<=this.lastVideoTime) {
         this.update({processing:'Waiting for new webcam pixels; no stale sample uploaded'});return;
       }
-      const canvas=document.createElement('canvas'),scale=Math.min(1,1280/width,720/height);
+      // Live samples: 960 px on the long side (540 short), portrait or landscape. Full 1280x720 only while the
+      // laptop asks for detail (text seen but not yet read). 2026-11-23: every portrait frame was sent at 720x1280
+      // (3.2x the pixels of the earlier 405x720): more JPEG work on the phone, larger Wi-Fi uploads, longer analysis.
+      const detail=this.detailLeft>0;
+      const long=detail?1280:960,short=detail?720:540;
+      const canvas=document.createElement('canvas'),scale=Math.min(1,long/Math.max(width,height),short/Math.min(width,height));
       canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
       const context=canvas.getContext('2d');if(!context)throw new Error('Camera sampling is unavailable.');
       context.drawImage(this.video,0,0,canvas.width,canvas.height);
@@ -252,7 +295,7 @@ export class DesktopTestingController {
       const jpeg=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/jpeg',.8));
       canvas.width=canvas.height=0;
       if(!this.isActive(generation))return;
-      if(Date.now()/1000-sampledAt>2) {this.update({processing:'Encoding was slow: dropped stale sample'});return;}
+      if(Date.now()/1000-sampledAt>2) {this.count({stale:1});this.update({processing:'Encoding was slow: dropped stale sample'});return;}
       if(!jpeg || jpeg.type!=='image/jpeg' || !jpeg.size || jpeg.size>MAX_BYTES) throw new Error('Could not create a bounded JPEG. Stop and restart the camera.');
       if(!Number.isSafeInteger(this.sequence))throw new Error('Sequence limit reached. Create a new session.');
       const sequence=this.sequence++,body=new FormData();
@@ -260,16 +303,23 @@ export class DesktopTestingController {
       body.append('camera_facing',this.cameraFacing);
       this.update({processing:`Uploading sample ${sequence}`});
       const uploadStarted=performance.now();
-      const reply=await this.client.request('/frames',this.active!.signal,{method:'POST',body},120000);
+      if(!this.uploaded.since)this.uploaded.since=performance.now();
+      this.uploaded.frames++;this.uploaded.bytes+=jpeg.size;
+      const reply=await this.client.request('/frames',this.active!.signal,{method:'POST',body},this.analysedOnce?UPLOAD_TIMEOUT_MS:120000);
       const ack=await reply.json();
       if(!this.isActive(generation))return;
       if(ack.sequence!==sequence || ack.acknowledgment!=='processed' || typeof ack.stored!=='boolean' ||
          (ack.stored && (!Number.isSafeInteger(ack.id)||!Number.isFinite(Date.parse(ack.sampled_at))))) throw new Error('Invalid processing acknowledgment.');
       // Older backends have no quality report: only stored frames prove usability there.
-      this.analysisFailures=0;
+      this.analysisFailures=0;this.analysedOnce=true;
+      if(this.networkFailures||this.state.connection==='lost'){this.networkFailures=0;this.update({connection:'ok'});}
       const ready=typeof ack.current_ready==='boolean' ? ack.current_ready : ack.stored===true;
       const quality=ack.quality && typeof ack.quality==='object' && typeof ack.quality.sharpness==='number' ? ack.quality as FrameQuality : undefined;
       const reason=ack.stored ? 'stored' : String(ack.reason);
+      if(detail)this.detailLeft--;
+      if(ack.detail_wanted===true && !detail)this.detailLeft=3;
+      this.count({skipped:!ack.stored && ['duplicate','interval','unchanged_scene'].includes(reason)?1:0,
+        degraded:quality && !quality.usable && quality.issue!=='dark'?1:0,detail:detail?1:0});
       this.update({backend:'Backend responded',processed:this.state.processed+1,stored:this.state.stored+(ack.stored?1:0),
         ...(ack.stored ? {storedAt:ack.sampled_at} : {}),
         ...(ready && Number.isFinite(Date.parse(ack.sampled_at)) ? {currentAt:ack.sampled_at} : {}),
@@ -295,10 +345,17 @@ export class DesktopTestingController {
       // One failed analysis (the OCR bridge restarts its worker on the next call) must not end
       // the live session; three in a row is treated as a real backend failure below.
       if(error instanceof SessionRequestError && error.status===503 && ++this.analysisFailures<3) {
-        this.update({dropped:this.state.dropped+1,processing:`Backend could not analyse one sample (${this.analysisFailures}/3); continuing with new pixels`});return;
+        this.count({failed:1});this.update({dropped:this.state.dropped+1,processing:`Backend could not analyse one sample (${this.analysisFailures}/3); continuing with new pixels`});return;
+      }
+      // Wi-Fi drop, laptop unreachable or upload timeout: keep the camera, retry with new pixels for ~20 s.
+      const network=error instanceof TypeError || (error instanceof DOMException && ['TimeoutError','AbortError','NetworkError'].includes(error.name));
+      if(network) {
+        if(++this.networkFailures<NETWORK_ATTEMPTS){this.count({network:1});this.update({connection:'lost',dropped:this.state.dropped+1,processing:'Connection to the laptop lost; retrying with new pixels'});return;}
+        this.fatal('Connection to the laptop was lost. Check that the phone and laptop are on the same Wi-Fi and the laptop is awake, then press Start again.');
+        this.update({connection:'lost'});return;
       }
       if(error instanceof SessionRequestError && error.status===429 && !/storage limit/i.test(error.detail)) {
-        this.update({dropped:this.state.dropped+1,processing:'Backend busy: dropped sample; next sample uses new pixels'});return;
+        this.count({busy:1});this.update({dropped:this.state.dropped+1,processing:'Backend busy: dropped sample; next sample uses new pixels'});return;
       }
       const message=error instanceof SessionRequestError && error.status===409 ? 'Sequence conflict. Use this session with one sender only; create a new session if capture reset.' :
         error instanceof SessionRequestError && error.status===422 ? 'Sampling time rejected. Synchronize the Windows clock, then start explicitly.' :
@@ -594,8 +651,13 @@ export class DesktopTestingController {
    * (measured on the target laptop) while a USB webcam works: never give up on the first device.
    */
   private async openCamera(): Promise<MediaStream> {
-    const size={width:{ideal:1280},height:{ideal:720}};
-    const attempt=(deviceId?:string)=>navigator.mediaDevices.getUserMedia({video:deviceId?{...size,deviceId:{exact:deviceId}}:size,audio:false});
+    // 1280x720 (960x540 in Low Power Mode). Phones: 30 frames/s (24 in Low Power Mode) so the exposure of each
+    // frame stays short indoors; lowering it to 15 (2026-11-23 build) let iOS lengthen exposure and blur frames
+    // while walking. Obstacle sampling stays ~2.5 frames/s and the preview shows at most 12.
+    const size={width:{ideal:this.lowPower?960:1280},height:{ideal:this.lowPower?540:720},
+      frameRate:{ideal:this.lowPower?24:this.touch?30:24,max:30}};
+    // Phones: the rear ("environment") camera looks where the user walks. Laptops ignore this preference.
+    const attempt=(deviceId?:string)=>navigator.mediaDevices.getUserMedia({video:deviceId?{...size,deviceId:{exact:deviceId}}:{...size,facingMode:{ideal:'environment'}},audio:false});
     const tried=new Set<string>();let first:unknown;let stream:MediaStream|undefined;let note='';
     for(const id of this.cameraDeviceId?[this.cameraDeviceId,undefined]:[undefined]) {
       try {stream=await attempt(id);break;}
@@ -610,7 +672,9 @@ export class DesktopTestingController {
     if(!stream)throw new Error(mediaMessage(first,'Camera'));
     const track=stream.getVideoTracks()[0];
     const cameras=(await navigator.mediaDevices.enumerateDevices?.().catch(()=>[])??[]).filter(d=>d.kind==='videoinput').map(d=>({id:d.deviceId,label:d.label||'Camera'}));
-    this.update({cameraLabel:track?.label||'Camera',cameras,cameraNote:note||undefined});
+    let facingMode:string|undefined;
+    try {facingMode=track?.getSettings?.().facingMode||undefined;}catch {facingMode=undefined;}
+    this.update({cameraLabel:track?.label||'Camera',cameras,cameraNote:note||undefined,cameraFacingMode:facingMode});
     return stream;
   }
   /** Switch to another camera; the session and memory continue. */
@@ -687,8 +751,8 @@ export class DesktopTestingController {
     this.generation++;this.active?.abort();this.active=undefined;
     clearTimeout(this.sampleTimer);this.cancelQuestion();
     stopTracks(this.camera);this.camera=undefined;this.video.pause();this.video.srcObject=null;
-    this.analysisFailures=0;
-    this.update({awareness:undefined});
+    this.analysisFailures=0;this.networkFailures=0;this.analysedOnce=false;this.uploaded={frames:0,bytes:0,since:0};
+    this.update({awareness:undefined,connection:undefined});
     this.update({camera:'stopped',processing:'Stopped; no uploads',storedAt:undefined,currentAt:undefined,quality:undefined,answer:undefined,error:'',privacy:undefined,preview:undefined});
   }
   dispose() {this.disposed=true;this.stop();clearTimeout(this.expiryTimer);}

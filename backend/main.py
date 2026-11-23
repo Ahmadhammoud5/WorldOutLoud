@@ -47,7 +47,16 @@ async def lifespan(app: FastAPI):
             await integration.start()
             if os.environ.get("WOL_LOCAL_ORIGIN"):
                 from backend.integration.local import LocalAccess
-                app.state.local_access = LocalAccess(os.environ["WOL_LOCAL_ORIGIN"], integration.settings.key)
+                app.state.local_access = LocalAccess(os.environ["WOL_LOCAL_ORIGIN"], integration.settings.key,
+                                                     lan_origin=os.environ.get("WOL_LAN_ORIGIN") or None,
+                                                     ca_path=os.environ.get("WOL_LAN_CA") or None)
+                if app.state.local_access.lan_origin:
+                    # Opt-in phone access (start-worldoutloud.ps1 -Lan). The code is shown here and in the
+                    # laptop app's Settings; it is single-use and never written to logs or files.
+                    code, _ = app.state.local_access.pairing_code()
+                    print(f"\nPhone on the same Wi-Fi: {app.state.local_access.lan_origin}/dashboard/\n"
+                          f"Phone pairing code: {code} (single use, valid 15 minutes; Settings > Use your phone "
+                          f"on the laptop shows a new one)\n", flush=True)
 
             async def cleanup():
                 while True:

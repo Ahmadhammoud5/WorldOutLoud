@@ -114,6 +114,12 @@ export class SmoothPreview {
   private backup?: HTMLCanvasElement;
   /** BlazeFace runs on every n-th shown frame; in between its last faces are reused, enlarged. */
   detectEvery = 2;
+  /** Shown frames per second at most (2026-11-23): the supervisor preview does not need the camera's 30 fps.
+   *  Measured (phone emulation, 4x CPU throttle): uncapped, the preview kept the main thread ~53% busy. */
+  maxFps = 20;
+  /** Not on screen (scrolled away, another screen): no drawing or detection at all. */
+  paused = false;
+  private lastShownAt = 0;
   private shown = 0;
   private lastFound: { x: number; y: number; w: number; h: number; score: number | null }[] = [];
   motion = { dx: 0, dy: 0, error: 0, still: 0, used: false, ms: 0 };
@@ -193,7 +199,9 @@ export class SmoothPreview {
     // Budget: on-device detection may use at most half of the main thread, so camera sampling
     // for obstacle analysis is never starved (measured: an unthrottled loop cut analysis to 0.8/s).
     if (now < this.nextAllowed) return;
+    if (this.paused || now - this.lastShownAt < 1000 / this.maxFps - 4) return;
     if (video.readyState < 2 || !video.videoWidth) return;
+    this.lastShownAt = now;
     const serverAge = Date.now() - this.server.at;
     if (!this.detector || serverAge > MAX_SERVER_AGE_MS) { this.update(serverAge > MAX_SERVER_AGE_MS ? 'waiting for server regions' : 'unavailable'); return; }
     const width = video.videoWidth, height = video.videoHeight;
@@ -269,7 +277,7 @@ export class SmoothPreview {
     if (this.showSources) this.outline(context, masks, width, height);
     // Every third frame, keep a copy of the masked frame (shown again, at most ~0.1 s old, if a
     // later frame cannot be masked safely).
-    if (this.frames.length % 3 === 0 || !this.backup) {
+    if (this.frames.length % 6 === 0 || !this.backup) {
       this.backup ??= document.createElement('canvas');
       if (this.backup.width !== width || this.backup.height !== height) { this.backup.width = width; this.backup.height = height; }
       try { this.backup.getContext('2d')?.drawImage(this.canvas, 0, 0); } catch { /* restore() then falls back to plain grey */ }
@@ -281,9 +289,9 @@ export class SmoothPreview {
       serverAgeMs: Math.round(serverAge), state: 'live', devicePct: Math.round(1000 * deviceArea / total) / 10,
       serverPct: Math.round(1000 * serverArea / total) / 10, serverShown, masks, held: this.held.length,
       motion: shift ? `${followed ? 'followed' : 'not followed'} (shift ${this.motion.dx},${this.motion.dy}; residual ${this.motion.error}; ${this.motion.ms} ms)` : 'not measured' };
-    // Positions and sources of the masks on the canvas right now (no pixels), for diagnostics tools.
+    // Positions and sources of the masks on the canvas right now (no pixels), for diagnostics tools (twice a second).
     const round = (v: number) => Math.round(v * 1000) / 1000;
-    if (this.canvas.dataset) {
+    if (this.canvas.dataset && now - this.reportedAt >= 500) {
     this.canvas.dataset.masks = JSON.stringify(masks.map(m => ({ s: m.source, b: m.box.map(round), c: m.score, a: m.ageMs, r: m.raw?.map(round),
       w: m.reason.split(';')[0] })));
     this.canvas.dataset.motion = JSON.stringify(this.motion);

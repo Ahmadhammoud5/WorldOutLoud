@@ -196,7 +196,7 @@ async def ingest(request: Request, sid: str,
         data = await image.read(MAX_IMAGE_BYTES + 1)
     finally:
         await image.close()
-    return await service(request).call("ingest", sid, token, data, sequence, sampled_at, camera_facing)
+    return await service(request).frame(sid, token, data, sequence, sampled_at, camera_facing)
 
 
 @router.get("/{sid}/frames")
@@ -224,6 +224,23 @@ async def live(request: Request, sid: str, token=Depends(authorized)):
         "X-WOL-Received-At": item["received_at"], "X-WOL-Frame-Id": str(item["frame_id"] or "")})
 
 
+def public_event(row):
+    """A remembered sign for the app's Memory screen: text, kind, door relation and times only (no vectors)."""
+    details = row.get("details") or {}
+    return {"id": row["id"], "frame_id": row.get("frame_id"), "text": row["text"], "kind": row["kind"],
+            "confidence": round(float(row["confidence"]), 3), "language": row.get("language"),
+            "door": details.get("door", "unknown"), "room_numbers": details.get("room_numbers") or [],
+            "carrier": (details.get("carrier") or {}).get("label"), "facts": details.get("facts") or [],
+            "first_seen": iso(row["first_seen"]), "last_seen": iso(row["last_seen"])}
+
+
+@router.get("/{sid}/events")
+async def sign_events(request: Request, sid: str, token=Depends(authorized)):
+    """This session's remembered signs/text (automatic OCR memory), newest first, at most 100."""
+    rows = await service(request).control("events", sid, token)
+    return [public_event(row) for row in rows]
+
+
 @router.get("/{sid}/questions")
 async def questions(request: Request, sid: str, token=Depends(authorized)):
     rows = await service(request).control("questions", sid, token)
@@ -243,6 +260,10 @@ class ScopedProvider:
         # This session's last few stored turns (oldest first): lets "What colour is it?" or "And the
         # room number?" refer back. Context only; never used as evidence about the current view.
         self.history = []
+
+    async def spatial(self, target):
+        """Spatial evidence of the current live view for a distance question (service.spatial)."""
+        return await self.integration.control('spatial', self.sid, self.token, target)
 
     def follow_up_event(self, question):
         """Event id of the sign the previous answer quoted, when this question continues it."""
@@ -268,8 +289,8 @@ class ScopedProvider:
                     result=await self.integration.control('recall_event',self.sid,self.token,event_id)
                 elif self.mode=='historical':
                     result=await self.integration.control('recall',self.sid,self.token,request.question)
-                else:result=await self.integration.control('select',self.sid,self.token,'current',None)
-            else:result=await self.integration.control('select',self.sid,self.token,self.mode,self.frame_id)
+                else:result=await self.integration.control('select',self.sid,self.token,'current',None,False,True)
+            else:result=await self.integration.control('select',self.sid,self.token,self.mode,self.frame_id,False,True)
             frame,self.frame_id,self.sampled_at,self.provenance=result
         except HTTPException as exc:
             if exc.status_code == 404:
@@ -304,9 +325,13 @@ class PhraseStream:
     and the final answer carries the guard's fixed replacement)."""
     BOUNDARY = re.compile(r'[.!?؟…]["»”)\]]?\s+|\n+')
 
-    def __init__(self, emit, unsafe, transform=None):
+    def __init__(self, emit, unsafe, transform=None, accept=None):
         self.emit, self.unsafe, self.transform = emit, unsafe, transform or (lambda text: text)
+        # ``accept(sentence)``: the sentence is in the answer language (backend/integration/language.py). A sentence
+        # in another language is never released to speech: the stream stops and the final answer is corrected.
+        self.accept = accept
         self.buffer, self.released, self.count, self.stopped = "", "", 0, False
+        self.wrong_language = False
 
     async def feed(self, piece):
         self.buffer += piece
@@ -328,6 +353,9 @@ class PhraseStream:
         if self.unsafe(candidate):
             self.stopped = True
             return
+        if self.accept is not None and not self.accept(sentence):
+            self.stopped = self.wrong_language = True
+            return
         self.released, self.count = candidate, self.count + 1
         await self.emit(sentence)
 
@@ -341,13 +369,54 @@ class EvidenceVision:
         self.on_phrase = None
         self.streamed = ""
         self.metrics = {}  # Ollama stage timings of this answer (Diagnostics)
+        # Answer-language policy (2026-11-23): None, 'rewritten' (a wrong-language VLM answer was rewritten
+        # text-only) or 'fallback' (rewriting failed: a fixed sentence in the right language was used instead).
+        self.language_correction = None
+        self.answer_language = None
+        self.spatial = None   # evidence of a distance answer (Diagnostics)
+
+    def _sources(self, provenance):
+        """Text that may legitimately appear in another language inside an answer (OCR, remembered signs)."""
+        perception, memory = provenance.get("perception") or {}, provenance.get("memory") or {}
+        event = memory.get("event") or {}
+        return [s for s in (perception.get("ocr_text"), event.get("text"), *(event.get("others") or [])) if s]
 
     async def answer(self, image, question):
         from backend.integration.intent import guard, path_answer, question_intents
+        from backend.integration.language import requested_language
         provenance = self.provider.provenance or {}
         live = provenance.get("live_objects") if provenance.get("source") == "live" else None
         forward = provenance.get("facing") == "forward"
-        language = self.provider.language
+        # The session language (Whisper's forced language) is authoritative, unless the person explicitly
+        # asks for another language ("answer in English", "بالفرنسي"). Streamed sentences are tagged with it.
+        language = requested_language(question) or self.provider.language
+        self.provider.language = self.answer_language = language
+        answer = await self._answer(image, question, provenance, live, forward, language)
+        return await self._ensure_language(answer, question, language, provenance, live, forward)
+
+    async def _ensure_language(self, answer, question, language, provenance, live, forward):
+        """A whole answer in the wrong language is never returned (it would be read by the wrong voice)."""
+        from backend.integration.intent import guard
+        from backend.integration.language import FALLBACK, matches
+        sources = self._sources(provenance)
+        if language not in FALLBACK or matches(answer, language, sources):
+            return answer
+        rewritten = None
+        if hasattr(self.vision, "rewrite"):
+            try:
+                rewritten = await self.vision.rewrite(answer, language, keep=sources)
+            except Exception:   # the fixed fallback below still gives a right-language answer
+                rewritten = None
+        if rewritten and matches(rewritten, language, sources):
+            self.language_correction = "rewritten"
+            answer, guarded = guard(rewritten, question, language, live, forward)
+            self.guarded = self.guarded or guarded
+            return answer
+        self.language_correction = "fallback"
+        return FALLBACK[language]
+
+    async def _answer(self, image, question, provenance, live, forward, language):
+        from backend.integration.intent import guard, path_answer, question_intents
         intents = question_intents(question)
         memory = provenance.get("memory")
         if provenance.get("follow_up"):
@@ -366,7 +435,21 @@ class EvidenceVision:
                 return list_answer(memory["list"], language, now)
             if memory["ambiguous"]:
                 return clarify([memory["event"], *memory["alternatives"]], language, now)
-            return memory_answer(memory["event"], language, now, _has(normalized(question), DOOR_WORDS))
+            return memory_answer(memory["event"], language, now, _has(normalized(question), DOOR_WORDS),
+                                 fact=memory.get("fact"), carrier_unconfirmed=bool(memory.get("carrier_unconfirmed")))
+        if "distance" in intents and provenance.get("source") == "live" and hasattr(self.provider, "spatial"):
+            # "How far is the door?": relative proximity from measured evidence (spatial.py), never a VLM guess.
+            from backend.integration.spatial import spatial_answer, target_of
+            target = target_of(question)
+            if target:
+                try:
+                    self.spatial = await self.provider.spatial(target)
+                except Exception:   # busy/expired: the VLM answer below still says the distance is unknown
+                    self.spatial = None
+                factual = spatial_answer(self.spatial, target, language)
+                if factual:
+                    self.answer_source = "spatial"
+                    return factual
         if "path" in intents and "describe" not in intents and not self.provider.supplied:
             # Same-frame detector evidence gives a consistent factual answer; the 4B VLM
             # was measured to ignore it. Without detector evidence the VLM still looks.
@@ -418,27 +501,39 @@ class EvidenceVision:
         guidance, max_tokens = instructions(question, provenance.get("live_objects"), forward, self.provider.language)
         context += (" Faces in the image are deliberately covered by plain grey boxes for privacy; never try to"
                     " identify anyone and do not mention the boxes unless asked. " + guidance)
-        context += conversation_text(getattr(self.provider, "history", None))
-        language={'en':'English','fr':'French','ar':'Arabic'}.get(self.provider.language)
-        if language:context+=f" Answer the actual question in {language}. Preserve that language; do not translate into another language."
+        # Earlier turns in ANOTHER language are left out of the context: measured, three English turns made Qwen
+        # answer an Arabic question in English (4/4 runs of two questions, data/audit/arabic-consistency-before.json).
+        context += conversation_text(getattr(self.provider, "history", None), self.provider.language)
         from backend.integration.intent import spatial_text
+        from backend.integration.language import DIRECTIVE, matches
+        # The language rule sits just before the spatial rule, which stays right before the question (measured: the
+        # 4B model follows the spatial rule best there; Arabic consistency with this order: arabic-consistency-after).
         prompt = (context + " Use only this image. Historical/snapshot evidence cannot establish current surroundings.\n"
-                  + spatial_text(forward, historical=provenance.get("source") == "stored") + "\nQuestion: " + question)
+                  + (DIRECTIVE[self.provider.language] + "\n" if self.provider.language in DIRECTIVE else "")
+                  + spatial_text(forward, historical=provenance.get("source") == "stored")
+                  + "\nQuestion: " + question)
         extra = {"metrics": self.metrics} if getattr(self.vision, "_metrics", None) else {}
         if not stream:
             return await self.vision.answer(image, prompt, max_tokens=max_tokens, **extra)
-        phrases = PhraseStream(self.on_phrase, unsafe, transform)
+        sources, language = self._sources(provenance), self.provider.language
+        phrases = PhraseStream(self.on_phrase, unsafe, transform,
+                               accept=(lambda sentence: matches(sentence, language, sources)) if language in DIRECTIVE else None)
         answer = await self.vision.answer_stream(image, prompt, phrases.feed, max_tokens=max_tokens, **extra)
         await phrases.finish()
         self.streamed = phrases.released
         return answer
 
 
-def conversation_text(history):
+def conversation_text(history, language=None):
     """Earlier turns of this session as context for follow-up questions ("What colour is it?").
 
     Clearly separated from evidence: they describe earlier moments, may be outdated, and may only be
-    used to work out what the person refers to; the answer must still come from the attached image."""
+    used to work out what the person refers to; the answer must still come from the attached image.
+    With ``language``, only turns answered in that language are included (a different-language answer
+    in the context pulled the 4B model into that language)."""
+    if language:
+        from backend.integration.language import matches
+        history = [turn for turn in history or [] if matches(turn.get('answer', ''), language)]
     if not history:
         return ""
     lines = []
@@ -589,7 +684,7 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
     initial = supplied
     if initial is None:
         if mode=='auto':initial,_,_,_=await integration.control('question_seed',sid,token)
-        else:initial, _, _, _ = await integration.control("select", sid, token, mode, frame_id)
+        else:initial, _, _, _ = await integration.control("select", sid, token, mode, frame_id, mode == "current")
     original=get_transcriber(request)
     class RequestTranscriber:
         # Request-local: forwards the explicit hint (Arabic selects the
@@ -643,6 +738,14 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
     # safety/movement verdict or invented distance was replaced by the fixed rule text.
     response['answer_source']=vision.answer_source
     response['answer_guarded']=vision.guarded
+    # The voice must match the answer text: the answer language (session language, or an explicitly requested
+    # one) replaces Whisper's question language; a wrong-language VLM answer was rewritten or replaced.
+    response['question_language']=result.get('language')
+    if vision.answer_language:response['language']=vision.answer_language
+    response['answer_language_correction']=vision.language_correction
+    if vision.spatial:
+        response['spatial_evidence']={k:vision.spatial.get(k) for k in ('status','forward','looming')}|{
+            'items':[{k:i[k] for k in ('label','level','basis','approaching','source')} for i in vision.spatial.get('items') or []]}
     # Spoken style: picture-talk or an unsupported "ahead"/"your left" was rephrased (intent.spoken_style).
     response['answer_restyled']=vision.restyled
     # Where Qwen's time went (Ollama: image+prompt prefill, generation, first token); null for fixed answers.

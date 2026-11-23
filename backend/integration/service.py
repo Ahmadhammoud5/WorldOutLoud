@@ -29,30 +29,37 @@ logger = logging.getLogger(__name__)
 OCR_MAX_PENDING = 2  # stored frames waiting for background OCR; more are kept without text
 
 
-def run_ocr(extractor, image, doors=None, embedder=None):
+def run_ocr(extractor, image, doors=None, embedder=None, objects=()):
     """Background memory path for one stored (redacted) frame: (searchable text, evidence, extras).
 
-    Only when OCR found reliable text: door boxes (``None`` = no door detector) and a text
-    embedding for event retrieval. Nothing here blocks the live obstacle loop.
+    Only when OCR found reliable text: door boxes (``None`` = no door detector), the object the text is
+    written on (``carrier``: bottle, box, door, label... from one YOLOE pass plus this frame's YOLO26n
+    ``objects``) and a text embedding for event retrieval. Nothing here blocks the live obstacle loop.
     """
     from ocr import build_evidence
-    from backend.integration.events import sign_text
+    from backend.integration.events import DOOR_CLASSES_FOR_EVENTS, carrier_of, sign_text
     started = time.perf_counter()
     lines = extractor.extract_text(image)
     evidence = build_evidence(lines, language=extractor.language, image_size=(image.shape[1], image.shape[0]),
                               processing_seconds=time.perf_counter() - started)
-    extras = {"doors": None, "vector": None, "vector_model": None}
-    sign, _, _ = sign_text(evidence)
+    extras = {"doors": None, "vector": None, "vector_model": None, "carrier": None}
+    sign, _, kept = sign_text(evidence)
     if sign:
+        found = [(d.label, float(d.confidence), tuple(float(v) for v in d.box), "yolo26n") for d in objects]
         if doors is not None:
             try:
-                extras["doors"] = doors.detect(image)
+                prompt_free = doors.objects(image)
+                extras["doors"] = [box for name, _, box, _ in prompt_free if name.lower() in DOOR_CLASSES_FOR_EVENTS]
+                found += prompt_free
             except Exception as exc:  # optional enrichment: the relation stays "unknown"
                 logger.error("Door detection failed: %s", type(exc).__name__)
+        extras["carrier"] = carrier_of(kept, found, (image.shape[1], image.shape[0]))
         if embedder is not None:
             try:
                 from backend.integration.events import classify
-                extras["vector"] = embedder.embed([f"{classify(sign)[0].replace('_', ' ')}: {sign}"])[0]
+                carrier = (extras["carrier"] or {}).get("label")
+                prefix = f"{carrier} " if carrier else ""
+                extras["vector"] = embedder.embed([f"{prefix}{classify(sign)[0].replace('_', ' ')}: {sign}"])[0]
                 extras["vector_model"] = "multilingual-e5-small-int8"
             except Exception as exc:
                 logger.error("Text embedding failed: %s", type(exc).__name__)
@@ -65,6 +72,9 @@ from backend.integration.selection import CalibratedFrameSelector
 # Current-view questions use the newest quality-checked live camera frame this old
 # or younger (capture time), whether or not visual memory selected it for storage.
 CURRENT_MAX_AGE = 3.0  # s; frames arrive every ~0.5 s, so an older "current" frame means a stalled stream
+FRAME_WAIT = 0.6   # s a frame may wait for a short worker operation before it is dropped
+SEVERE_BLUR_CONFIDENCE = 0.5   # detections kept from a frame below the absolute sharpness floor
+QUESTION_HOLD = 30.0   # s; a question's arrival time anchors frame freshness for at most this long
 # Visual memory: new scenes are stored as Mira selects them; an unchanged scene is
 # re-stored at most this often. Live questions no longer depend on this heartbeat.
 MEMORY_HEARTBEAT = 10.0
@@ -129,9 +139,11 @@ class SessionWorker:
         # only; same redacted bytes as `current`). Qwen pre-encodes it: the answer skips ~1.6-2.0 s.
         self.awareness = {}  # sid -> AwarenessTracker (live obstacle alerts, memory only)
         self.motion = {}  # sid -> CameraMotion (previous small grayscale frame only, memory only)
+        self.expansion = {}  # sid -> ExpansionEstimator (previous small grayscale frame only, memory only)
         self.privacy_stats = {}  # sid -> counters of redacted / refused frames (no pixels)
         self.memory_stats = {}  # sid -> what the memory path saved and why (counts/bytes only)
         self.ocr_pending = []  # (sid, frame_id, future): background OCR for stored frames
+        self.ocr_waiting = {}  # sid -> (language, candidate): newest new view waiting for a free OCR slot
         self.ocr_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wol-ocr-background")
         # Fast path: object detection, face detection and pose are independent and release the
         # GIL, so they run in parallel (measured 87 -> 59 ms median per frame, docs/PERFORMANCE.md).
@@ -272,11 +284,14 @@ class SessionWorker:
     def delete(self, sid):
         self.db.delete_session(sid)
         self.pipelines.pop(sid, None)
+        self.__dict__.get("ocr_waiting", {}).pop(sid, None)
         self.latest.pop(sid, None)
         self.current.pop(sid, None)
         self.pinned.pop(sid, None)
+        self.__dict__.get("asked", {}).pop(sid, None)
         self.awareness.pop(sid, None)
         self.motion.pop(sid, None)
+        self.__dict__.get("expansion", {}).pop(sid, None)
         self.privacy_stats.pop(sid, None)
         self.memory_stats.pop(sid, None)
         self.alerts.pop(sid, None)
@@ -296,6 +311,7 @@ class SessionWorker:
             now_ = time.perf_counter()
             timings[name] = round((now_ - mark) * 1000, 1)
             mark = now_
+        from backend.integration.awareness import view_factor
         validate_image(image)
         bgr = decode_jpeg(image)
         del image  # the raw upload is never kept; only redacted pixels leave this method
@@ -341,11 +357,21 @@ class SessionWorker:
             # selection skipped them as a duplicate/interval sample.
             self.current[sid] = {"image": safe_jpeg, "sequence": sequence, "captured_at": captured_at,
                                  "sampled_at": iso(captured_at), "frame_id": outcome.get("id"),
-                                 "objects": live_objects, "facing": facing}
+                                 "objects": live_objects, "facing": facing,
+                                 "factor": view_factor(bgr.shape[1], bgr.shape[0])}
         return {**outcome, "sequence": sequence, "sampled_at": iso(captured_at),
                 "received_at": iso(now), "acknowledgment": "processed",
                 "quality": quality, "current_ready": bool(quality and quality["usable"]),
-                "awareness": awareness, "privacy": privacy, "preview": preview, "timings_ms": timings}
+                "awareness": awareness, "privacy": privacy, "preview": preview, "timings_ms": timings,
+                # Text was seen but not read confidently: the phone sends its next samples at full resolution.
+                "detail_wanted": self.detail_wanted(pipeline, captured_at)}
+
+    @staticmethod
+    def detail_wanted(pipeline, captured_at):
+        """True while OCR's re-read window is open (text seen, not yet read confidently). 2026-11-23: the phone
+        normally sends 960-pixel frames (less encoding heat, smaller uploads) and full 1280-pixel frames only then."""
+        retry = getattr(getattr(pipeline, "selector", None), "retry", None)
+        return bool(retry) and captured_at <= retry.get("until", 0) and retry.get("left", 0) > 0
 
     def analyse(self, bgr):
         """Object detection, face detection and pose for one frame, in parallel.
@@ -393,11 +419,13 @@ class SessionWorker:
             return {"stored": False, "reason": "text_retry_skipped_busy"}
         if self.settings.ocr and row["language"] in self.extractors and len(self.ocr_pending) < OCR_MAX_PENDING:
             # OCR (1.5-3.7 s CPU) runs beside the worker; the decision to save waits for it.
-            from backend.integration import doors, embeddings
-            future = self.ocr_executor.submit(run_ocr, self.extractors[row["language"]], image.copy(),
-                                              doors.shared(), embeddings.shared())
-            self.ocr_pending.append((sid, candidate, future))
+            self.submit_ocr(sid, row["language"], candidate)
             return {"stored": False, "reason": "candidate_reading_text"}
+        if self.settings.ocr and row["language"] in self.extractors and not meta.get("text_retry"):
+            # Both OCR slots busy: this newest new view waits for the next free slot (it replaces an older waiting
+            # one), so text seen while OCR was busy is still read. Previously it skipped OCR entirely.
+            self.__dict__.setdefault("ocr_waiting", {})[sid] = (row["language"], candidate)
+            return {"stored": False, "reason": "candidate_waiting_for_ocr"}
         frame_id = self.save_candidate(sid, candidate) if self.keyframe_due(sid, captured_at) else None
         if frame_id is None:
             stats["not_saved"] += 1
@@ -508,13 +536,40 @@ class SessionWorker:
         ``poses``: pose-model people of this frame (person verification); None = unavailable.
         """
         from backend.integration.awareness import (AwarenessTracker, DEFAULT_CONFIDENCE, DETECT_CONFIDENCE, LABELS,
-                                                   MIN_CONFIDENCE, direction, in_path, normalized_box)
+                                                   MIN_CONFIDENCE, direction, in_path, normalized_box, view_factor)
         from backend.integration.motion import CameraMotion
         tracker = self.awareness.setdefault(sid, AwarenessTracker())
         if self.detector is None:
             return {"status": "unavailable", "reason": "no_detector", "obstacles": [], "alerts": [], "candidates": []}, None
-        if not (quality and quality["usable"]):
-            return tracker.unusable(captured_at, quality and quality["issue"]), None
+        from backend.integration.motion import ExpansionEstimator
+        forward = facing == "forward"
+        # Whole-view expansion is measured on every bright frame, usable or not (a wall filling the view is
+        # low-texture and fails the sharpness check). Objects in this frame do not decide it (a held bottle).
+        expansion = None
+        if isinstance(bgr, np.ndarray) and not (quality and quality.get("issue") == "dark"):
+            height, width = bgr.shape[:2]
+            started = time.perf_counter()
+            # The whole view is measured (masking moving object boxes destroyed the correlation: peaks 0.14-0.17
+            # instead of 0.7-0.8, measured). Inspecting a held object is recognised instead, below.
+            expansion = self.__dict__.setdefault("expansion", {}).setdefault(sid, ExpansionEstimator()).update(bgr, captured_at)
+            expansion["milliseconds"] = round((time.perf_counter() - started) * 1000, 1)
+            # Bringing a bottle, cup, phone or book close to read it also expands the view: a large, central
+            # non-obstacle object means "inspecting", not walking into something.
+            expansion["inspecting"] = any(
+                d.label not in LABELS and (b := normalized_box(d.box, width, height)) and (b[2] - b[0]) * (b[3] - b[1]) >= 0.12
+                and 0.25 <= (b[0] + b[2]) / 2 <= 0.75 and float(d.confidence) >= 0.35 for d in (detections or []))
+        issue = quality and quality.get("issue")
+        # Only darkness stops object analysis. A blurred but bright frame (handheld walking) is still analysed:
+        # the detector already ran on it, and skipping it lost named warnings while walking (2026-11-23).
+        if quality and not quality["usable"] and (issue == "dark" or detections is None and not isinstance(bgr, np.ndarray)):
+            result = tracker.unusable(captured_at, issue, expansion=expansion, forward=forward,
+                                      language=row["language"])
+            self._remember_alerts(sid, result, captured_at)
+            return result, None
+        degraded = issue if quality and not quality["usable"] else None
+        if degraded == "blur" and detections:
+            # Below the absolute sharpness floor only confident detections count (a smeared shape is not named).
+            detections = [d for d in detections if float(d.confidence) >= SEVERE_BLUR_CONFIDENCE]
         if detections is None:
             started = time.perf_counter()
             detections = self.awareness_detections(bgr)
@@ -538,14 +593,10 @@ class SessionWorker:
         namer = (lambda: detector.surface_ahead(bgr, analysed())) if detector is not None else None
         floor_check = (lambda box: detector.floor_under(bgr, box, analysed())) if detector is not None else None
         result = tracker.update(detections, width, height, captured_at,
-                                language=row["language"], forward=facing == "forward", poses=poses, motion=motion,
-                                namer=namer, floor_check=floor_check)
+                                language=row["language"], forward=forward, poses=poses, motion=motion,
+                                namer=namer, floor_check=floor_check, expansion=expansion, degraded=degraded)
         result["detector_ms"] = detector_ms
-        recent = self.alerts.setdefault(sid, {})
-        for alert in result["alerts"]:
-            recent[alert["id"]] = {"text": alert["text"], "language": alert["language"], "at": captured_at}
-        for stale in sorted(recent)[:-16]:
-            recent.pop(stale)  # bounded; ids only ever reference recent server text
+        self._remember_alerts(sid, result, captured_at)
         objects = []
         for detection in detections:
             # Questions see only detections that pass the same per-class floors as alerts.
@@ -553,11 +604,73 @@ class SessionWorker:
             if float(detection.confidence) < floor:
                 continue
             box = normalized_box(detection.box, width, height)
+            factor = view_factor(width, height)
             objects.append({"label": detection.label, "confidence": round(float(detection.confidence), 2),
-                            "position": direction(box), "lower_centre": in_path(box),
+                            "position": direction(box, factor), "lower_centre": in_path(box, factor),
                             "box": [round(v, 3) for v in box],
                             "obstacle_class": detection.label in LABELS})
         return result, objects
+
+    def spatial(self, sid, token, target):
+        """Spatial evidence for one explicit distance question about the CURRENT live view (spatial.py).
+
+        Same cues as the warnings: the object's box on the newest checked frame, its tracker history
+        (approaching = grew with its base moving down over steady frames) and whole-view looming. Doors and
+        walls come from one YOLOE pass on that (redacted) frame, run only for such a question."""
+        from backend.integration.awareness import AwarenessTracker, LABELS
+        from backend.integration.spatial import SAME, proximity_level
+        self.authorize(sid, token)
+        current = self.current.get(sid)
+        now = self.clock()
+        asked = self.__dict__.get("asked", {}).get(sid)   # only questions call this: same anchor as select()
+        reference = asked if asked is not None and 0 <= now - asked <= QUESTION_HOLD else now
+        if current is None or reference - current["captured_at"] > CURRENT_MAX_AGE:
+            return {"status": "no_view"}
+        forward = current.get("facing") == "forward"
+        tracker = self.awareness.get(sid)
+        wanted = SAME.get(target, {target})
+        items = []
+        for obj in current.get("objects") or []:
+            if target == "obstacle" and not obj.get("obstacle_class"):
+                continue
+            if target != "obstacle" and obj["label"] not in wanted:
+                continue
+            box = tuple(obj["box"])
+            level, basis = proximity_level(box, forward, obj["label"], current.get("factor", 1.0))
+            approaching = False
+            if tracker is not None:
+                from backend.integration.awareness import iou
+                for track in tracker.tracks:
+                    if track.label == obj["label"] and iou(track.box, box) >= 0.3:
+                        approaching = AwarenessTracker._approaching(track)
+            items.append({"label": obj["label"], "box": box, "level": level, "basis": basis, "approaching": approaching,
+                          "source": "yolo26n"})
+        if target in ("door", "wall") and isinstance(current.get("image"), (bytes, bytearray)):
+            from backend.integration import doors
+            detector = doors.shared()
+            if detector is not None:
+                bgr = decode_jpeg(current["image"])
+                height, width = bgr.shape[:2]
+                kinds = {"door": {"door", "glass door", "screen door", "elevator door", "bathroom door", "garage door", "doorway"},
+                         "wall": {"wall", "tile wall", "wood wall", "glass wall"}}[target]
+                for name, confidence, (x1, y1, x2, y2), _ in detector.objects(bgr):
+                    if name.lower() in kinds and confidence >= 0.3:
+                        box = (x1 / width, y1 / height, x2 / width, y2 / height)
+                        level, basis = proximity_level(box, forward, target, current.get("factor", 1.0))
+                        items.append({"label": target, "box": box, "level": level, "basis": basis, "approaching": False,
+                                      "source": "yoloe"})
+        looming = {"recent": False}
+        if tracker is not None and tracker.loom and self.clock() - tracker.loom[-1][0] <= 1.5:
+            looming = {"recent": True, "frames": len(tracker.loom)}
+        return {"status": "ok", "forward": forward, "items": items, "looming": looming}
+
+    def _remember_alerts(self, sid, result, captured_at):
+        """Server-owned alert texts the client may ask /speech to synthesize (by id only)."""
+        recent = self.alerts.setdefault(sid, {})
+        for alert in result["alerts"]:
+            recent[alert["id"]] = {"text": alert["text"], "language": alert["language"], "at": captured_at}
+        for stale in sorted(recent)[:-16]:
+            recent.pop(stale)  # bounded; ids only ever reference recent server text
 
     def awareness_detections(self, bgr):
         """One YOLO pass at the awareness floor, reusing the loaded model (no second model)."""
@@ -597,6 +710,20 @@ class SessionWorker:
             except Exception as exc:  # rolled back: this frame keeps no text; ingestion continues
                 logger.error("Storing background OCR failed: %s", type(exc).__name__)
         self.ocr_pending = keep
+        # A view that arrived while both OCR slots were busy is read now (newest first, one per session).
+        waiting = self.__dict__.setdefault("ocr_waiting", {})
+        for sid in list(waiting):
+            if len(self.ocr_pending) >= OCR_MAX_PENDING:
+                break
+            language, candidate = waiting.pop(sid)
+            if sid in self.pipelines and language in self.extractors:
+                self.submit_ocr(sid, language, candidate)
+
+    def submit_ocr(self, sid, language, candidate):
+        from backend.integration import doors, embeddings
+        future = self.ocr_executor.submit(run_ocr, self.extractors[language], candidate["image"].copy(),
+                                          doors.shared(), embeddings.shared(), candidate["objects"])
+        self.ocr_pending.append((sid, candidate, future))
 
     def finish_candidate(self, sid, candidate, future):
         from backend.integration.events import sign_text
@@ -635,11 +762,18 @@ class SessionWorker:
         sign, confidence, lines = sign_text(evidence)
         if not sign:
             return None
+        from backend.integration.events import PRODUCTS, label_facts
         extras = extras or {}
         kind, numbers = classify(sign)
         relation = door_relation(lines, extras.get("doors"))
+        carrier = extras.get("carrier")
+        if carrier and carrier.get("label") == "door" and relation != "text_on_door":
+            relation = "text_on_door"   # the text lies inside a detected door box (same evidence, one pass)
+        if kind == "text" and carrier and carrier.get("label") in PRODUCTS:
+            kind = "product_text"       # bottle/box/can... labels: answered as "written on the bottle", not a sign
         captured = self.db.connection.execute("SELECT captured_at FROM frames WHERE id=%s", (frame_id,)).fetchone()["captured_at"]
         details = {"room_numbers": numbers, "door": relation, "kind_basis": "text_pattern",
+                   "carrier": carrier, "facts": label_facts(sign),
                    "lines": [{"text": line["text"], "confidence": round(float(line["confidence"]), 3)} for line in lines][:12]}
         vector = extras.get("vector")
         blob = None if vector is None else np.asarray(vector, np.float32).tobytes()
@@ -651,6 +785,10 @@ class SessionWorker:
                 if confidence > event["confidence"]:  # keep the clearer reading and its frame
                     if relation == "unknown":
                         details["door"] = event["details"].get("door", "unknown")
+                    if not details["carrier"] and event["details"].get("carrier"):
+                        details["carrier"] = event["details"]["carrier"]   # what it was written on, from the earlier view
+                        if kind == "text" and details["carrier"].get("label") in PRODUCTS:
+                            kind = "product_text"
                     self.db.connection.execute(
                         "UPDATE wol_events SET text=%s,confidence=%s,frame_id=%s,kind=%s,details=%s::jsonb,"
                         "vector=COALESCE(%s,vector),vector_model=COALESCE(%s,vector_model),"
@@ -660,6 +798,12 @@ class SessionWorker:
                 else:
                     self.db.connection.execute("UPDATE wol_events SET last_seen=GREATEST(last_seen,%s) WHERE id=%s",
                                                (captured, event["id"]))
+                    if carrier and not event["details"].get("carrier"):
+                        # The earlier, clearer reading had no object; this view showed what it is written on.
+                        merged = {**event["details"], "carrier": carrier}
+                        merged_kind = "product_text" if carrier.get("label") in PRODUCTS and classify(event["text"])[0] == "text" else None
+                        self.db.connection.execute("UPDATE wol_events SET details=%s::jsonb, kind=COALESCE(%s,kind) WHERE id=%s",
+                                                   (json.dumps(merged, ensure_ascii=False), merged_kind, event["id"]))
                 return event["id"]
         event_id = self.db.connection.execute(
             "INSERT INTO wol_events (session_id,frame_id,first_seen,last_seen,kind,text,confidence,language,details,"
@@ -708,19 +852,30 @@ class SessionWorker:
         return {"objects": [{"label": o["label"], "confidence": o["confidence"]} for o in row.get("objects", [])],
                 "ocr_text": row.get("ocr_text", ""), "detector": row.get("detector")}
 
-    def select(self, sid, token, mode, frame_id):
+    def question_arrived(self, sid):
+        """Remember when a question reached the worker (memory only, cleared when it is saved)."""
+        self.__dict__.setdefault("asked", {})[sid] = self.clock()
+
+    def select(self, sid, token, mode, frame_id, arrival=False, question=False):
         """Return (frame, stored frame id or None, capture time, provenance)."""
         self.authorize(sid, token)
         now = self.clock()
+        if arrival:
+            self.question_arrived(sid)
         if mode == "current":
+            # Freshness is judged at the moment the question arrived: frames that queue behind the
+            # question's own work (model loading after a language switch was measured at 2-8 s) must not
+            # turn the view the user asked about into "no camera frame". The newest frame still wins.
+            asked = self.__dict__.get("asked", {}).get(sid)
+            reference = asked if question and asked is not None and 0 <= now - asked <= QUESTION_HOLD else now
             # The newest real camera pixels that passed decoding, sequence/time and
             # quality checks. Never an older or rejected frame, never a fabrication.
             item = self.current.get(sid)
             pinned = self.pinned.get(sid)
-            if pinned is not None and now - pinned["captured_at"] <= CURRENT_MAX_AGE:
+            if pinned is not None and reference - pinned["captured_at"] <= CURRENT_MAX_AGE:
                 # The frame from the moment the user paused in the question, already encoded by Qwen.
                 item = pinned
-            if item is None or now - item["captured_at"] > CURRENT_MAX_AGE:
+            if item is None or reference - item["captured_at"] > CURRENT_MAX_AGE:
                 latest = self.latest.get(sid)
                 if latest and now - latest["received_epoch"] <= CURRENT_MAX_AGE and latest.get("issue"):
                     problem = {"dark": "too dark", "blur": "too blurry",
@@ -754,6 +909,7 @@ class SessionWorker:
 
     def question_seed(self,sid,token):
         """Real pixels for initial validation; final mode is decided after STT."""
+        self.question_arrived(sid)
         try:return self.select(sid,token,'current',None)
         except HTTPException as error:
             if error.status_code!=404:raise
@@ -801,6 +957,8 @@ class SessionWorker:
             public=lambda e:{**{k:e[k] for k in ('id','frame_id','first_seen','last_seen','kind','text','confidence','language','details')},'others':e.get('others',[])}
             result[3]['memory']={'event':public(event),'alternatives':[public(e) for e in ranked['alternatives']],
                                  'ambiguous':ranked['ambiguous'],'reasons':ranked['reasons'],'semantic':ranked['semantic'],
+                                 'fact':ranked.get('fact'),'carrier':ranked.get('carrier'),
+                                 'carrier_unconfirmed':ranked.get('carrier_unconfirmed',False),
                                  'embedding_ms':embed_ms,'events_considered':len(events)}
             result[3]['retrieval_method']='event memory: time/exact text/type/semantic/sequence'
             return result
@@ -833,6 +991,7 @@ class SessionWorker:
     def save_question(self, sid, token, response, mode, frame_id):
         self.authorize(sid, token)  # Recheck expiry/revocation after model await.
         self.pinned.pop(sid, None)  # the next question pins its own view
+        self.__dict__.get("asked", {}).pop(sid, None)
         with self.db.connection.transaction():
             question_id = self.db.connection.execute(
                 "INSERT INTO wol_questions (session_id,received_at,frame_id,evidence_mode,response) "
@@ -973,9 +1132,11 @@ class SessionWorker:
             self.pinned.clear()
             self.awareness.clear()
             self.motion.clear()
+            self.expansion.clear()
             self.privacy_stats.clear()
             self.alerts.clear()
             self.ocr_pending = []
+            self.ocr_waiting.clear()
             self.ocr_executor.shutdown(wait=False, cancel_futures=True)
             if getattr(self, "fast_pool", None):
                 self.fast_pool.shutdown(wait=False, cancel_futures=True)
@@ -1006,6 +1167,7 @@ class IntegrationService:
         self.worker = None
         self.control_waiters = 0
         self.question_busy = False
+        self.frame_waiting = False
 
     async def control(self, name, *args):
         """Bounded wait for small control/SQL operations; frames never queue here.
@@ -1038,6 +1200,28 @@ class IntegrationService:
                         raise
         finally:
             self.control_waiters -= 1
+
+    async def frame(self, *args):
+        """Admit one camera frame. A frame that arrives while a SHORT operation runs (an SQL lookup, a speech
+        plan, a question's frame selection) waits up to FRAME_WAIT instead of being rejected at once: measured
+        on the phone as "dropped frames" (2026-11-23). At most one frame waits; a second one, or a longer wait,
+        is still rejected with 429, so no queue of stale frames can build up."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + FRAME_WAIT
+        while self.active is not None and not self.active.done():
+            remaining = deadline - loop.time()
+            if remaining <= 0 or getattr(self, "frame_waiting", False):
+                raise HTTPException(429, "Processing is busy. Drop this sample or retry later.", headers={"Retry-After": "1"})
+            self.frame_waiting = True
+            try:
+                await asyncio.wait_for(asyncio.shield(self.active), remaining)
+            except TimeoutError:
+                raise HTTPException(429, "Processing is busy. Drop this sample or retry later.", headers={"Retry-After": "1"}) from None
+            except Exception:
+                pass   # the other operation's own failure is reported to its own caller
+            finally:
+                self.frame_waiting = False
+        return await self.call("ingest", *args)
 
     async def start(self):
         try:

@@ -150,6 +150,23 @@ class CurrentEvidenceTests(unittest.TestCase):
             blurry.select("s", "t", "current", None)
         self.assertIn("too blurry", caught.exception.detail)
 
+    def test_freshness_is_judged_when_the_question_arrived_and_only_for_that_question(self):
+        # Measured 2026-11-23: after a language switch the worker was busy loading models and frames queued
+        # behind the question, so the view the user asked about aged past 3 s ("no usable camera frame").
+        clock = {"now": 100.0}
+        live = worker(0.0)
+        live.clock = lambda: clock["now"]
+        live.current["s"] = {"image": b"jpeg", "sequence": 7, "captured_at": 99.0, "sampled_at": "t", "frame_id": None}
+        live.question_arrived("s")
+        clock["now"] = 106.0                                   # transcription and model loading took 6 s
+        frame = live.select("s", "t", "current", None, False, True)[0]
+        self.assertEqual(frame.image, b"jpeg")
+        with self.assertRaises(HTTPException):                 # any other caller keeps the strict 3 s rule
+            live.select("s", "t", "current", None)
+        clock["now"] = 100.0 + 31.0                            # and the anchor expires
+        with self.assertRaises(HTTPException):
+            live.select("s", "t", "current", None, False, True)
+
 
 if __name__ == "__main__":
     unittest.main()

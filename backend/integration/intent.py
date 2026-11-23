@@ -10,16 +10,20 @@ from backend.integration.memory import normalized
 DESCRIBE = re.compile(r"\b(describe|description|look around|tell me (about|everything)|decri|decrire|decrivez)\w*|(^|\s)(صف|وصف|اوصف)(\s|$|[؟?.])")
 PATH = re.compile(r"\b(path|in (my|the) way|way (ahead|forward)|walk|walking|cross|traverser|obstacles?|obstruct\w*|block\w*|bump|go (forward|ahead|straight)|move (forward|ahead)|"
                   r"chemin|passage|avancer|marcher|degage\w*|bloqu\w*|obstacle)\b|طريق|عائق|عوائق|امشي|المشي|اتقدم|التقدم|ممر|اعبر|العبور")
-DISTANCE = re.compile(r"\b(how far|distance|how close|meters?|metres?|feet|steps|a quelle distance|loin|proche)\b|كم يبعد|مسافة|بعيد|قريب|متر")
+DISTANCE = re.compile(r"\b(how far|distance|how close|meters?|metres?|feet|steps|a quelle distance|loin|proche|"
+                      r"near me|close to me|nearby|getting closer|coming closer|approaching|se rapproche\w*|pres de moi)\b|"
+                      r"كم يبعد|كم تبعد|مسافة|بعيد|قريب|متر|يقترب|تقترب|قديش بعيد")
 
 BRIEF = ("Answer the exact question first in one short sentence (under 15 words). "
          "Mention only what the question asks about.")
 DESCRIBE_TEXT = ("The user explicitly asked for a description: up to three short sentences, "
                  "most useful first (things in the way, people, doors, signs), no decor or colours unless asked. "
                  "Give positions as allowed above, never nearness or distance to the user.")
-DISTANCE_TEXT = ("Distance question: no calibrated depth sensor is available. Your answer MUST begin by saying, in the answer "
-                 "language, that you can't tell how far away it is (the distance is unknown). Never give metres, feet or steps. "
-                 "After that you may add one obvious relative observation, such as that it looks close because it fills much of the view.")
+DISTANCE_TEXT = ("Distance question: no calibrated depth sensor is available. Your answer MUST begin with the sentence "
+                 "\"I can't tell how far away it is.\" in the answer language, spoken as I (never \"you can't tell\"). "
+                 "Never give metres, feet or steps. "
+                 "After that you may say where it is in the view (left, centre or right), but never call it close, near or far: "
+                 "nearness is only reported from measured detector evidence, not from the image impression.")
 PATH_TEXT = ("Path/obstacle question. First look at the lower centre of the image, the floor area someone walking forward would cross. "
              "If furniture, a person, a box or another object is there, name the object and its position and say it may be in the way. "
              "Only if that area is visibly empty, say you do not see anything in the way but cannot confirm the path is clear. "
@@ -73,6 +77,11 @@ UNKNOWN_DISTANCE = {'en': "I can't tell how far away it is.", 'fr': 'Je ne peux 
                     'ar': 'لا أستطيع معرفة المسافة.'}
 UNKNOWN_MARK = re.compile(r"unknown|can(not|'t) (tell|know|measure|determine|estimate)|inconnue|impossible de (savoir|mesurer)|"
                           r"ne (peux|peut) pas (savoir|dire|mesurer|estimer)|غير معروفة|لا (يمكن(ني)?|أستطيع) (معرفة|تحديد|قياس)", re.I)
+# Nearness to the user claimed from the image impression (measured: "The table is in front of you, close to your
+# position" for an undetected table). Measured nearness comes only from spatial.py evidence, never through here.
+NEARNESS = re.compile(r"\b(close|near|far)\s+(to|from)\s+(you|your)\b|\b(is|are|looks?|seems?|appears?|it's|very|quite|fairly)\s+"
+                      r"(close|near|nearby|far)\b(?!\s+(to\s+)?(the|a|an)\b)|\bnearby\b|\bwithin (reach|arm)|(proche|près|loin) de (vous|toi)|"
+                      r"\b(est|semble|sont|très|assez) (proche|près|loin)\b|قريب(ة)? (منك|جدا|جدًا)|بعيد(ة)? عنك|(يبدو|تبدو|هو|هي) (قريب|بعيد)", re.I)
 DISTANCE_NUMBER = re.compile(r"\d+(?:[.,]\d+)?\s*(m\b|meters?|metres?|mètres?|feet|ft\b|steps?|pas\b|cm\b)|متر|أمتار|خطوات|خطوة", re.I)
 # Safety/movement verdicts in any of the three languages...
 SAFETY_WORDS = re.compile(r"\bsafe(ly|ty)?\b|\bdanger\w*|\bsûr(e|ement)?\b|sécurit\w*|sans risque|آمن|بأمان|أمان|سلامة|خطر|خطير", re.I)
@@ -127,6 +136,13 @@ def guard(answer, question, language, live_objects=None, forward=False):
     if 'distance' in intents:
         if DISTANCE_NUMBER.search(answer):
             return UNKNOWN_DISTANCE[language], True
+        sentences = re.split(r'(?<=[.!?؟])\s+', answer.strip())
+        kept = [x for x in sentences if UNKNOWN_MARK.search(x) or not NEARNESS.search(x)]
+        if len(kept) != len(sentences):
+            answer = ' '.join(kept).strip()
+            if not UNKNOWN_MARK.search(answer):
+                answer = (UNKNOWN_DISTANCE[language] + ' ' + answer).strip()
+            return answer, True
         if not UNKNOWN_MARK.search(answer):
             return UNKNOWN_DISTANCE[language] + ' ' + answer, True
     return answer, False

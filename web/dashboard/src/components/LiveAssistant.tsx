@@ -1,13 +1,34 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { BackendSessionClient, StoredFrame } from '../services/backendServices';
 import { DesktopTestingController, initialDesktopState, type AskOutcome, type AwarenessAlert, type AwarenessState, type DesktopAnswer, type DesktopState, type RuntimeInfo } from '../services/desktopTesting';
 import { HandsFreeListener, type ListenerState } from '../services/voiceActivity';
 import { SmoothPreview, type PreviewStats } from '../services/smoothPreview';
 import { SpeechArbiter } from '../services/speechArbiter';
 import { NOTICES, strings, type NoticeKey, type UiLanguage } from '../i18n';
+import { CLIENT_NOTICES, appStrings, type ClientNoticeKey } from '../appStrings';
+import { DEFAULT_LIVE_PREFS, type LivePrefs } from '../services/preferences';
+import { limitedStep, type LimitedRecord } from '../services/limitedNotice';
+import { Icon } from './Icons';
 
-type Phase = 'starting' | 'calibrating' | 'listening' | 'hearing' | 'thinking' | 'preparing' | 'speaking' | 'warning' | 'notice' | 'resuming' | 'manual' | 'recording' | 'paused' | 'stopped';
-const PHASES: Record<UiLanguage, Record<Phase, [string, string]>> = {
+export type Phase = 'starting' | 'calibrating' | 'listening' | 'hearing' | 'thinking' | 'preparing' | 'speaking' | 'warning' | 'notice' | 'resuming' | 'manual' | 'recording' | 'paused' | 'stopped'
+  | 'offline' | 'micUnavailable' | 'cameraUnavailable' | 'switching';
+const PHASE_EXTRA: Record<UiLanguage, Record<'offline' | 'micUnavailable' | 'cameraUnavailable' | 'switching', [string, string]>> = {
+  en: { offline: ['Connection lost', 'Reconnecting to the laptop… Obstacle warnings are paused.'],
+    micUnavailable: ['Microphone unavailable', 'Allow microphone access, then press Retry microphone.'],
+    cameraUnavailable: ['Camera unavailable', 'Allow camera access, then press Start Camera again.'],
+    switching: ['Changing language…', 'The microphone is paused for a moment.'] },
+  fr: { offline: ['Connexion perdue', 'Reconnexion à l’ordinateur… Alertes d’obstacles en pause.'],
+    micUnavailable: ['Micro indisponible', 'Autorisez le micro, puis appuyez sur Réessayer le micro.'],
+    cameraUnavailable: ['Caméra indisponible', 'Autorisez la caméra, puis appuyez de nouveau sur Démarrer la caméra.'],
+    switching: ['Changement de langue…', 'Le micro est en pause un instant.'] },
+  ar: { offline: ['انقطع الاتصال', 'جارٍ إعادة الاتصال بالحاسوب… تنبيهات العوائق متوقفة.'],
+    micUnavailable: ['الميكروفون غير متاح', 'اسمح بالوصول إلى الميكروفون ثم اضغط أعد محاولة الميكروفون.'],
+    cameraUnavailable: ['الكاميرا غير متاحة', 'اسمح بالوصول إلى الكاميرا ثم اضغط تشغيل الكاميرا من جديد.'],
+    switching: ['جارٍ تغيير اللغة…', 'الميكروفون متوقف للحظة.'] },
+};
+const OFFLINE_LIMITED: Record<UiLanguage, string> = { en: 'No connection to the laptop.', fr: 'Pas de connexion à l’ordinateur.', ar: 'لا يوجد اتصال بالحاسوب.' };
+const PHASES: Record<UiLanguage, Record<Exclude<Phase, keyof typeof PHASE_EXTRA['en']>, [string, string]>> = {
   en: {
     starting: ['Starting…', 'Opening the camera and microphone.'], calibrating: ['Getting ready', 'Measuring background noise. Stay quiet for a moment.'],
     listening: ['Listening', 'Ask your question out loud.'], hearing: ['Hearing you…', 'Keep talking. A short pause sends your question.'],
@@ -36,8 +57,6 @@ const PHASES: Record<UiLanguage, Record<Phase, [string, string]>> = {
 const ISSUE: Record<string, string> = { blur: 'Too blurry — hold steady', motion_blur: 'Moving — hold steady', dark: 'Too dark — add light' };
 const URGENT_HOLD_MS = 1000;      // an urgent warning waits at most this long for the user to finish speaking
 const RESUME_AFTER_SPEECH_MS = 500; // room echo of the last sentence dies away before the microphone reopens
-const LIMITED_AFTER_MS = 3000;    // degraded perception for this long is announced
-const LIMITED_REPEAT_MS = 30000;
 const STALL_MS = 3000;
 const NOTICE_FOR: Record<string, NoticeKey | undefined> = { dark: 'limited_dark', blur: 'limited_blur', motion_blur: 'limited_blur', stalled: 'limited_stalled' };
 const speechModelLabel = (name: string) => ({ 'faster-whisper-base': 'Whisper Base', 'faster-whisper-small': 'Whisper Small' } as Record<string, string>)[name] ?? name;
@@ -62,9 +81,12 @@ const CHECKS: Record<string, string> = {
 };
 
 let earconContext: AudioContext | undefined;
+const isAppleTouch = () => { try { return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); } catch { return false; } };
 /** Creates/resumes the cue's audio context. Call from a click so the browser allows sound. */
 export function primeAudio() {
   try { earconContext ??= new AudioContext(); void earconContext.resume?.(); } catch { /* speech still works */ }
+  // iOS Safari only lets speech synthesis start after it was first used inside a tap: a silent utterance unlocks it.
+  try { if (isAppleTouch() && window.speechSynthesis && window.SpeechSynthesisUtterance) { const unlock = new SpeechSynthesisUtterance(' '); unlock.volume = 0; window.speechSynthesis.speak(unlock); } } catch { /* optional */ }
 }
 /** Short two-tone cue (~0.25 s, quiet) so a warning is noticed without masking surroundings. */
 function earcon(): string {
@@ -122,6 +144,7 @@ function noticeFor(outcome: AskOutcome, error: string): NoticeKey | undefined {
   return undefined;
 }
 const CAMERA_KEY = 'worldoutloud.camera';
+const isTouch = () => { try { return !!window.matchMedia?.('(pointer: coarse)').matches; } catch { return false; } };
 function savedCamera() { try { return localStorage.getItem(CAMERA_KEY) ?? undefined; } catch { return undefined; } }
 function saveCamera(id: string) { try { if (id) localStorage.setItem(CAMERA_KEY, id); else localStorage.removeItem(CAMERA_KEY); } catch { /* per-browser convenience only */ } }
 function clock(seconds: number) {
@@ -129,6 +152,16 @@ function clock(seconds: number) {
   return `${h ? `${h}:` : ''}${String(m).padStart(h ? 2 : 1, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 interface Turn { key: string; answer: DesktopAnswer; }
+
+/** Where the app shell places each part of the live experience (portals). Without slots, the classic single layout is used. */
+export interface LiveSlots {
+  alert?: HTMLElement | null; hero?: HTMLElement | null; status?: HTMLElement | null; conversation?: HTMLElement | null;
+  camera?: HTMLElement | null; settings?: HTMLElement | null; diagnostics?: HTMLElement | null;
+}
+/** What the shell shows outside the live area (header status pill, button state). */
+export interface LiveSummary {
+  phase: Phase; title: string; camera: DesktopState['camera']; connection: 'ok' | 'lost'; warning: boolean; error: string;
+}
 
 export interface LiveAssistantProps {
   client: BackendSessionClient;
@@ -143,21 +176,41 @@ export interface LiveAssistantProps {
   /** Interface, warning and notice language. */
   language?: UiLanguage;
   autoDetect?: boolean; onAutoDetect?: (value: boolean) => void;
+  /** Controlled preferences (app shell Settings). Without them the component keeps its own and shows its own Settings panel. */
+  prefs?: LivePrefs; onPrefs?: (patch: Partial<LivePrefs>) => void;
+  /** The shell is changing the session language: pause the microphone and cancel old-language speech until it is confirmed. */
+  switchingLanguage?: boolean;
+  slots?: LiveSlots;
+  /** The shell's current screen; decides which parts are shown in the slots that exist. */
+  view?: 'home' | 'voice' | 'memory' | 'help' | 'settings';
+  onSummary?: (summary: LiveSummary) => void;
 }
 
 /** Voice-first live experience: camera, proactive warnings, hands-free questions, spoken answers. */
-export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, historicalFrame, onUseCurrentView, latestFrame, speechLanguage, onSpeechLanguage, ocrLanguage, languagePending, language = 'en', autoDetect, onAutoDetect }: LiveAssistantProps) {
+export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, historicalFrame, onUseCurrentView, latestFrame, speechLanguage, onSpeechLanguage, ocrLanguage, languagePending, language = 'en', autoDetect, onAutoDetect,
+  prefs, onPrefs, switchingLanguage = false, slots, view, onSummary }: LiveAssistantProps) {
   const t = strings(language);
+  const [ownPrefs, setOwnPrefs] = useState<LivePrefs>(DEFAULT_LIVE_PREFS);
+  const p = prefs ?? ownPrefs;
+  const setPref = (patch: Partial<LivePrefs>) => { if (onPrefs) onPrefs(patch); else setOwnPrefs(value => ({ ...value, ...patch })); };
+  /** Hands-free listening paused by the app after repeated failures (not a saved preference). */
+  const [autoPaused, setAutoPaused] = useState(false);
+  const handsFree = p.handsFree && !autoPaused;
+  const speakAnswers = p.speakAnswers && !p.screenReader, speakAlerts = p.speakAlerts && !p.screenReader;
+  const alertsOn = p.alertsOn, cues = p.cues;
+  const switchingRef = useRef(false); switchingRef.current = switchingLanguage;
   const video = useRef<HTMLVideoElement>(null), controller = useRef<DesktopTestingController | undefined>(undefined);
   const listener = useRef<HandsFreeListener | undefined>(undefined);
   const [state, setState] = useState<DesktopState>(initialDesktopState);
+  // Camera direction (2026-11-23): automatic by default. A phone's back camera ('environment', reported by the
+  // browser) is taken to point where the user walks, which enables named warnings and "wall/door ahead"; any other
+  // camera (laptop webcam) stays "unknown" (only "something is close" is said). An explicit choice overrides it.
+  const facingForward = p.facingAuto !== false ? state.cameraFacingMode === 'environment' : p.facingForward;
   const [listen, setListen] = useState<ListenerState>('off'), [micError, setMicError] = useState('');
   const [micAttempt,setMicAttempt]=useState(0);
-  const [handsFree, setHandsFree] = useState(true), [speakAnswers, setSpeakAnswers] = useState(true);
   const [notice, setNotice] = useState(''), [now, setNow] = useState(Date.now()), [startedAt, setStartedAt] = useState<number>();
   const handsFreeRef = useRef(true), speakRef = useRef(true), failures = useRef(0), busy = useRef(false), alive = useRef(true);
   const manualSend = useRef(false);
-  const [alertsOn, setAlertsOn] = useState(true), [speakAlerts, setSpeakAlerts] = useState(true), [facingForward, setFacingForward] = useState(false);
   const [banner, setBanner] = useState<{ text: string; language: string; at: number }>();
   const [showCamera, setShowCamera] = useState(true), [turns, setTurns] = useState<Turn[]>([]);
   const [warningLog, setWarningLog] = useState<{ at: number; text: string; outcome: string }[]>([]);
@@ -170,48 +223,67 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
   /** One voice at a time, most important first (services/speechArbiter.ts). */
   const arbiter = useRef<SpeechArbiter | undefined>(undefined);
   /** Warnings that arrived while the user was speaking: spoken once the question has been sent. */
-  const held = useRef<{ alert: AwarenessAlert; at: number }[]>([]);
+  const held = useRef<{ alert: AwarenessAlert; at: number; capturedAt?: number }[]>([]);
   const holdTimer = useRef<ReturnType<typeof setTimeout>>(undefined), resumeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const [cues, setCues] = useState(true), cuesRef = useRef(true);
+  const cuesRef = useRef(true);
+  const [videoRatio, setVideoRatio] = useState<string>();
   const askButton = useRef<HTMLButtonElement>(null), focused = useRef(false);
   /** Screen-reader-only status line, used when the app's own voice is off. */
   const [srMessage, setSrMessage] = useState('');
-  const said = useRef<{ ready?: boolean; battery?: boolean; mic?: string; cameraWasRunning?: boolean }>({});
+  const said = useRef<{ ready?: boolean; battery?: boolean; mic?: string; cameraWasRunning?: boolean; cameraError?: string }>({});
   const answerGroup = useRef(0);
-  const limited = useRef<{ reason?: string; since?: number; spoken?: string; spokenAt: number }>({ spokenAt: -Infinity });
+  const limited = useRef<LimitedRecord>({ spokenAt: -Infinity });   // limitedNotice.ts
   const languageRef = useRef(language); languageRef.current = language;
   const supported = HandsFreeListener.supported();
   handsFreeRef.current = handsFree; speakRef.current = speakAnswers; alertsRef.current = alertsOn; speakAlertsRef.current = speakAlerts; cuesRef.current = cues;
 
   const log = useCallback((text: string, outcome: string) => {
-    if (alive.current) setWarningLog(items => [{ at: Date.now(), text, outcome }, ...items].slice(0, 8));
+    if (alive.current) setWarningLog(items => [{ at: Date.now(), text, outcome }, ...items].slice(0, 12));
+    // Same line for a connected debugger (Safari Web Inspector, the replay harness): spoken text and outcome only.
+    console.debug('[WorldOutLoud speech]', text, '|', outcome);
   }, []);
   /** Reopens the microphone once nothing is playing or pending (half-duplex: it never hears the app). */
   const resumeListening = useCallback((c: DesktopTestingController | undefined) => {
     clearTimeout(resumeTimer.current);
     resumeTimer.current = setTimeout(() => {
       const l = listener.current;
-      if (!alive.current || !c || controller.current !== c || busy.current || arbiter.current?.busy || !handsFreeRef.current || c.state.camera !== 'running') return;
+      if (!alive.current || !c || controller.current !== c || busy.current || arbiter.current?.busy || !handsFreeRef.current || c.state.camera !== 'running' || switchingRef.current) return;
       if (l?.state === 'paused') { l.resume(); if (cuesRef.current) cue('ready'); }
     }, RESUME_AFTER_SPEECH_MS);
   }, []);
   /** A fixed spoken notice by key (Piper for French/Arabic). With the app voice off, it goes to the screen reader. */
-  const sayNotice = useCallback((key: NoticeKey, options: { onDone?: (outcome: string) => void; alert?: boolean; allowStopped?: boolean } = {}) => {
+  const sayNotice = useCallback((key: NoticeKey, options: { onDone?: (outcome: string) => void; alert?: boolean; allowStopped?: boolean; repeatable?: boolean } = {}) => {
     const c = controller.current, speech = arbiter.current;
     const text = NOTICES[key][languageRef.current];
-    if (!c || !speech || (c.state.camera !== 'running' && !options.allowStopped)) return;
+    // While the language changes, nothing is said in either language (the new one confirms itself afterwards).
+    if (!c || !speech || (c.state.camera !== 'running' && !options.allowStopped) || switchingRef.current) return;
     const voiceOn = options.alert ? speakAlertsRef.current : speakRef.current;
     // The same text twice in a row would not be re-announced by a live region: vary it invisibly.
     if (!voiceOn) { setSrMessage(previous => previous === text ? `${text}\u00a0` : text); options.onDone?.('screen reader'); return; }
-    speech.say({ kind: 'notice', text, play: () => c.speakNotice(key, text, languageRef.current, 'Speaking notice'),
+    speech.say({ kind: 'notice', text, repeatable: options.repeatable, play: () => c.speakNotice(key, text, languageRef.current, 'Speaking notice'),
       onDone: outcome => { log(text, String(outcome)); options.onDone?.(String(outcome)); } });
   }, [log]);
+  /** A notice only the browser can say (no network needed): local voice, else the screen reader. */
+  const sayClient = useCallback((key: ClientNoticeKey) => {
+    const c = controller.current, speech = arbiter.current, language = languageRef.current, text = CLIENT_NOTICES[key][language];
+    if (!c || !speech || switchingRef.current) return;
+    if (!speakAlertsRef.current || !c.localVoice(language)) { setSrMessage(previous => previous === text ? `${text} ` : text); return; }
+    speech.say({ kind: 'notice', text, play: () => c.speakText(text, language, undefined, 'Speaking notice'), onDone: outcome => log(text, String(outcome)) });
+  }, [log]);
   /** ``at``: when the warning arrived (a warning held during the user's question keeps its age). */
-  const sayWarning = useCallback((alert: AwarenessAlert, at?: number) => {
+  const sayWarning = useCallback((alert: AwarenessAlert, at?: number, capturedAt?: number) => {
     const c = controller.current, speech = arbiter.current;
     if (!c || !speech || c.state.camera !== 'running') return;
-    speech.say({ kind: URGENT(alert) ? 'urgent' : 'warning', text: alert.text, at, play: () => c.speakAlert(alert),
-      onDone: outcome => log(alert.text, outcome === 'dropped' ? 'not spoken: obsolete or cancelled' : outcome === 'repeat' ? 'not repeated' : String(outcome)) });
+    // Stage 6 (Diagnostics): when speech of this warning actually started, measured from the camera capture.
+    let started: number | undefined;
+    // repeatable: each alert id is a NEW hazard (the laptop already de-duplicates one hazard). Text-based repeat
+    // suppression silenced a closed door right after a wall, both "Careful, something is close ahead." (2026-11-23).
+    speech.say({ kind: URGENT(alert) ? 'urgent' : 'warning', text: alert.text, at, repeatable: true,
+      play: () => { started = Date.now(); return c.speakAlert(alert); },
+      onDone: outcome => {
+        const latency = capturedAt !== undefined && started !== undefined && outcome === 'spoken' ? ` · speech began ${started - capturedAt} ms after capture` : '';
+        log(alert.text, `#${alert.id} ` + (outcome === 'dropped' ? 'not spoken: obsolete or cancelled' : outcome === 'repeat' ? 'not repeated' : `${outcome}${latency}`));
+      } });
   }, [log]);
   /** Releases warnings held during the user's question. ``interrupted``: an urgent one cut the question short. */
   const releaseHeld = useCallback((interrupted: boolean) => {
@@ -219,12 +291,16 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     const items = held.current; held.current = [];
     if (!items.length) return;
     if (interrupted) setNotice('A warning interrupted your question. Please ask again.');
-    items.forEach(item => sayWarning(item.alert, item.at));
+    items.forEach(item => sayWarning(item.alert, item.at, item.capturedAt));
   }, [sayWarning]);
   const onAwareness = useCallback((awareness: AwarenessState) => {
     // Every alert of the frame is delivered (the server sends at most two, most important first).
     const alerts = awareness.alerts;
-    if (!alive.current || !alertsRef.current || !alerts.length) return;
+    if (!alive.current || !alerts.length) return;
+    const capturedAt = Date.parse(awareness.at);
+    // Stage 5 (Diagnostics): the browser received the server's warning (stages 1-4 are in awareness.hazard).
+    alerts.forEach(a => log(a.text, `#${a.id} received ${Number.isFinite(capturedAt) ? `${Date.now() - capturedAt} ms after capture` : ''}${alertsRef.current ? '' : ' · alerts off: not announced'}`));
+    if (!alertsRef.current) return;
     setBanner({ text: alerts.map(a => a.text).join(' '), language: alerts[0].language, at: Date.now() });
     earcon(); navigator.vibrate?.(150);
     if (!speakAlertsRef.current) { alerts.forEach(a => log(a.text, 'tone only (speech off)')); return; }
@@ -232,11 +308,11 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     if (state === 'hearing' || state === 'manual') {
       // Never talk over the user's question: ordinary warnings wait until it has been sent (then they are
       // spoken while the answer is prepared); an urgent one interrupts after URGENT_HOLD_MS.
-      held.current = [...held.current, ...alerts.map(alert => ({ alert, at: Date.now() }))].slice(-3);
+      held.current = [...held.current, ...alerts.map(alert => ({ alert, at: Date.now(), capturedAt }))].slice(-3);
       if (alerts.some(URGENT)) { clearTimeout(holdTimer.current); holdTimer.current = setTimeout(() => releaseHeld(true), URGENT_HOLD_MS); }
       return;
     }
-    alerts.forEach(alert => sayWarning(alert));
+    alerts.forEach(alert => sayWarning(alert, undefined, capturedAt));
   }, [sayWarning, releaseHeld, log]);
 
   /** One utterance → one question. Never retried; listening resumes once everything has been said. */
@@ -267,7 +343,7 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
         if (key && failures.current < 3) sayNotice(key);
       }
       if (failures.current >= 3) {
-        setHandsFree(false); setNotice('Hands-free listening paused after three failed questions. Check the message above, then turn listening back on.');
+        setAutoPaused(true); setNotice('Hands-free listening paused after three failed questions. Check the message above, then turn listening back on.');
         sayNotice('listening_paused'); failures.current = 0;
       }
     } finally {
@@ -285,6 +361,7 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     session.refreshHistory = refreshHistory; session.historicalFrame = historicalFrame;
     session.onAwareness = value => onAwarenessRef.current(value);
     session.cameraDeviceId = savedCamera();
+    session.touch = isTouch(); session.lowPower = !!lowPowerRef.current;
     controller.current = session;
     const speech = new SpeechArbiter(() => session.stopSpeech());
     speech.onBusy = () => { clearTimeout(resumeTimer.current); listener.current?.pause(); };
@@ -307,6 +384,28 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, onSessionUnavailable]);
   const onAwarenessRef = useRef(onAwareness); onAwarenessRef.current = onAwareness;
+  useLayoutEffect(() => { if (controller.current) controller.current.uiLanguage = language; }, [language, client]);
+  // Language change (shell): cancel the pending question and old-language answers/notices; hazard warnings
+  // already queued keep their own language and voice. Listening resumes once the backend confirmed the change.
+  const wasSwitching = useRef(false);
+  useEffect(() => {
+    const c = controller.current;
+    if (switchingLanguage) {
+      wasSwitching.current = true;
+      clearTimeout(resumeTimer.current); clearTimeout(holdTimer.current); held.current = [];
+      listener.current?.pause();
+      answerGroup.current++;  // sentences still streaming for the old question are ignored
+      arbiter.current?.cancel(item => item.kind === 'answer' || item.kind === 'notice');
+      if (busy.current || c?.state.voice === 'asking' || c?.state.voice === 'recording') c?.cancelQuestion(false);
+      return;
+    }
+    if (!wasSwitching.current) return;
+    wasSwitching.current = false;
+    if (c?.state.camera === 'running') { sayNotice('ready', { repeatable: true }); resumeListening(c); }
+  }, [switchingLanguage, sayNotice, resumeListening]);
+  // Settings that stop output immediately when switched off.
+  useEffect(() => { if (!alertsOn) setBanner(undefined); }, [alertsOn]);
+  useEffect(() => { if (!speakAnswers) arbiter.current?.cancel(item => item.kind === 'answer' || item.kind === 'notice'); }, [speakAnswers]);
   useLayoutEffect(() => {
     const session = controller.current; if (!session) return;
     session.cameraFacing = facingForward ? 'forward' : 'unknown';
@@ -321,21 +420,44 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     }
     setBanner(undefined); held.current = []; clearTimeout(holdTimer.current);
     arbiter.current?.cancel(item => item.kind !== 'notice');
-    // The camera stopped by itself (unplugged, permission revoked): say so; a blind user cannot see the screen.
+    // The camera stopped by itself (unplugged, permission revoked, connection lost): say so; a blind user cannot see the screen.
     if (state.camera === 'stopped' && said.current.cameraWasRunning && alive.current) {
-      said.current.cameraWasRunning = false; sayNotice('camera_stopped', { allowStopped: true });
+      said.current.cameraWasRunning = false;
+      if (state.connection === 'lost') sayClient('connection_lost'); else sayNotice('camera_stopped', { allowStopped: true });
+    } else if (state.camera === 'stopped' && alive.current && /camera/i.test(state.error) && said.current.cameraError !== state.error) {
+      // Start failed (permission refused, no camera): spoken by the device's own voice, which needs no server.
+      said.current.cameraError = state.error; sayClient('camera_unavailable');
     }
-  }, [state.camera, sayNotice]);
+  }, [state.camera, state.connection, state.error, sayNotice, sayClient]);
   // Smooth on-device preview while the camera runs and the panel is open (falls back to server frames).
   useEffect(() => {
-    if (state.camera !== 'running' || !showCamera || !video.current || !smoothCanvas.current) return;
+    // Low Power Mode: no on-device preview at all; the server's redacted frames are shown instead (fail-closed either way).
+    if (state.camera !== 'running' || !showCamera || p.lowPower || !video.current || !smoothCanvas.current) return;
     const preview = new SmoothPreview(video.current, smoothCanvas.current);
+    // A supervisor preview: 8 frames/s on phones. With the camera at 30 frames/s (short exposure) a 12 cap showed ~10/s
+    // (BlazeFace + full-frame draw each), measured +6 points of main-thread load; 8 keeps the earlier ~7.5/s.
+    preview.maxFps = isTouch() ? 8 : 20;
+    // Scrolled out of view or covered by another screen: no drawing or detection.
+    const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+      preview.paused = !entries.some(entry => entry.isIntersecting);
+    }) : undefined;
+    observer?.observe(smoothCanvas.current.parentElement ?? smoothCanvas.current);
     preview.onStats = stats => { if (alive.current) setPreviewStats(stats); };
     smooth.current = preview; void preview.start();
     const track = (video.current.srcObject as MediaStream | null)?.getVideoTracks?.()[0];
     setCameraFps(track?.getSettings?.().frameRate ? Math.round(track.getSettings().frameRate!) : undefined);
-    return () => { preview.stop(); smooth.current = undefined; setPreviewStats(s => ({ ...s, state: 'off', fps: 0 })); };
-  }, [state.camera, showCamera]);
+    return () => { observer?.disconnect(); preview.stop(); smooth.current = undefined; setPreviewStats(s => ({ ...s, state: 'off', fps: 0 })); };
+    // The shell's camera slot comes and goes with the screen: the preview (and its CPU cost) follows it.
+  }, [state.camera, showCamera, slots?.camera, p.lowPower]);
+  // Low Power Mode changed during Live: restart the camera with the new capture size and frame rate.
+  const lowPowerRef = useRef(p.lowPower); lowPowerRef.current = p.lowPower;
+  const appliedLowPower = useRef(p.lowPower);
+  useEffect(() => {
+    const c = controller.current;
+    if (!c || appliedLowPower.current === p.lowPower) return;
+    appliedLowPower.current = p.lowPower; c.lowPower = p.lowPower;
+    if (c.state.camera === 'running') void c.switchCamera(c.cameraDeviceId ?? '');
+  }, [p.lowPower]);
   // Server redaction regions of each analysed frame feed the preview; a failed redaction stops it.
   useEffect(() => {
     const preview = smooth.current; if (!preview) return;
@@ -400,37 +522,40 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
 
   useEffect(() => {
     const l = listener.current;
-    if (!l || busy.current || arbiter.current?.busy) return; // something is being said: stay muted
+    if (!l || busy.current || arbiter.current?.busy || switchingLanguage) return; // something is being said: stay muted
     if (!handsFree && ['listening', 'calibrating', 'hearing'].includes(l.state)) l.pause();
     if (handsFree && l.state === 'paused') l.resume();
-  }, [handsFree, listen]);
+  }, [handsFree, listen, switchingLanguage]);
 
   // MediaRecorder fallback for browsers without Web Audio capture.
   useEffect(() => {
     if (manualSend.current && state.voice === 'ready') { manualSend.current = false; void answer(() => controller.current!.ask()); }
   }, [state.voice, answer]);
 
-  // Degraded perception is announced, never silently treated as "no obstacle".
+  // Degraded perception is announced, never silently treated as "no obstacle". Blurred frames from ordinary
+  // walking are still analysed for obstacles (backend), so only a view that STAYS poor (backend ``limited``:
+  // several seconds of darkness or severe blur), a stalled stream or a lost connection is announced.
   const awareness = state.awareness;
   const evidenceStale = !!awareness && now - Date.parse(awareness.at) > STALL_MS;
-  const limitedReason = state.camera !== 'running' || !alertsOn ? undefined :
-    awareness?.status === 'unavailable' ? awareness.reason ?? 'unknown' : evidenceStale ? 'stalled' :
-    !awareness && startedAt && now - startedAt > 8000 ? 'stalled' : undefined;
+  const unavailable = awareness?.status === 'unavailable' && !['dark', 'blur', 'motion_blur', 'close_surface'].includes(awareness.reason ?? '')
+    ? awareness.reason ?? 'unknown' : undefined;
+  const limitedReason = state.camera !== 'running' ? undefined : state.connection === 'lost' ? 'offline' : !alertsOn ? undefined :
+    awareness?.limited ?? unavailable ?? (evidenceStale ? 'stalled' : !awareness && startedAt && now - startedAt > 8000 ? 'stalled' : undefined);
   useEffect(() => {
-    const record = limited.current;
-    if (!limitedReason) {
-      if (record.spoken && listener.current?.state !== 'hearing') sayNotice('restored', { alert: true });
-      limited.current = { spokenAt: record.spokenAt }; return;
-    }
-    if (record.reason !== limitedReason) { record.reason = limitedReason; record.since = now; }
-    const key = NOTICE_FOR[limitedReason];
-    const due = now - (record.since ?? now) >= LIMITED_AFTER_MS && (record.spoken !== limitedReason || now - record.spokenAt > LIMITED_REPEAT_MS);
-    if (key && due && !arbiter.current?.busy && !busy.current && listener.current?.state !== 'hearing') {
-      record.spoken = limitedReason; record.spokenAt = now;
+    const free = !arbiter.current?.busy && !busy.current && listener.current?.state !== 'hearing';
+    const speakable = !limitedReason || limitedReason === 'offline' || !!NOTICE_FOR[limitedReason];
+    const action = limitedStep(limited.current, limitedReason, now, free && speakable);
+    if (!action) return;
+    if (action.say === 'connection_lost') {
+      // The laptop is unreachable: its voice cannot be used, and warnings cannot arrive. Said once with the device's voice.
+      earcon(); navigator.vibrate?.([120, 80, 120]); sayClient('connection_lost');
+    } else if (action.say === 'connection_restored') sayClient('connection_restored');
+    else if (action.say === 'restored') sayNotice('restored', { alert: true });
+    else {
       if (speakAlertsRef.current) earcon();
-      sayNotice(key, { alert: true });
+      sayNotice(NOTICE_FOR[action.reason]!, { alert: true });
     }
-  }, [limitedReason, now, sayNotice]);
+  }, [limitedReason, now, sayNotice, sayClient]);
 
   /** Stops the answer or notice being spoken (warnings are short and are not cut off). */
   const stopSpeaking = () => {
@@ -488,187 +613,258 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
   const ready = evidenceAge !== undefined && evidenceAge <= 3 && state.quality?.usable !== false;
   const perception = state.camera !== 'running' ? 'Camera off' : ready ? `Ready · ${evidenceAge!.toFixed(1)} s` :
     state.quality?.issue ? ISSUE[state.quality.issue] ?? 'Not usable' : 'Waiting for a clear view';
-  const phase: Phase = state.camera === 'starting' ? 'starting' : state.camera === 'stopped' ? 'stopped' :
+  const phase: Phase = state.camera === 'starting' ? 'starting' :
+    state.camera === 'stopped' ? (state.connection === 'lost' ? 'offline' : /camera/i.test(state.error) ? 'cameraUnavailable' : 'stopped') :
+    switchingLanguage ? 'switching' : state.connection === 'lost' ? 'offline' :
     state.speech === 'Speaking warning' ? 'warning' : state.speech === 'Speaking notice' ? 'notice' :
     // A streamed answer's first sentence plays while the request is still open: speaking wins over thinking.
     state.speech === 'Speaking answer' ? 'speaking' : state.voice === 'asking' ? 'thinking' : state.speech==='Preparing local speech'?'preparing':
     state.voice === 'recording' || state.voice === 'permission' ? 'recording' :
+    micError && listen === 'off' ? 'micUnavailable' :
     listen === 'manual' ? 'manual' : listen === 'hearing' ? 'hearing' : listen === 'calibrating' || listen === 'starting' ? 'calibrating' :
     listen === 'listening' ? 'listening' : listen === 'paused' && handsFree ? 'resuming' : 'paused';
-  const [title, hint] = PHASES[language][phase];
+  const [title, hint] = (PHASE_EXTRA[language] as Record<string, [string, string]>)[phase] ?? (PHASES[language] as Record<string, [string, string]>)[phase];
   const answerData = state.answer;
-  const u = t.ui;
+  const u = t.ui, a = appStrings(language);
   const micText = listen === 'off' ? (micError ? u.unavailable : supported ? u.off : u.tapOnly) :
-    listen === 'paused' ? (phase === 'speaking' || phase === 'warning' || phase === 'notice' || phase==='preparing' || phase === 'thinking' || phase === 'resuming' ? u.muted : u.paused) : listen === 'hearing' ? u.hearing : listen === 'manual' ? u.recording : u.listening;
+    listen === 'paused' ? (phase === 'speaking' || phase === 'warning' || phase === 'notice' || phase==='preparing' || phase === 'thinking' || phase === 'resuming' || phase === 'switching' ? u.muted : u.paused) : listen === 'hearing' ? u.hearing : listen === 'manual' ? u.recording : u.listening;
   const recordingManually = listen === 'manual' || state.voice === 'recording';
-  const awarenessText = !alertsOn ? u.alertsOff : state.camera !== 'running' || !awareness ? u.notWatching :
-    limitedReason ? `${u.limited}: ${t.limited[limitedReason as keyof typeof t.limited] ?? limitedReason}` :
+  const limitedText = limitedReason === 'offline' ? OFFLINE_LIMITED[language] : t.limited[limitedReason as keyof typeof t.limited] ?? limitedReason;
+  const awarenessText = state.connection === 'lost' && state.camera === 'running' ? `${u.limited}: ${limitedText}` : !alertsOn ? u.alertsOff : state.camera !== 'running' || !awareness ? u.notWatching :
+    limitedReason ? `${u.limited}: ${limitedText}` :
     !facingForward ? u.directionNeeded : awareness.obstacles.length ? `${awareness.obstacles.length} ${u.inView}` : u.watching;
   const lastTimings = answerData && [['Speech', answerData.transcription_seconds], ['View', answerData.retrieval_seconds], ['Answer', answerData.answering_seconds], ['Total', answerData.total_seconds]]
     .filter((row): row is [string, number] => typeof row[1] === 'number');
 
-  return <section className="wl-live" aria-label="Live assistant">
-    <div className="wl-main-col">
-    <ul className="wl-status" aria-label="Status">
-      <li className={state.camera === 'running' ? 'on' : ''}><span className="wl-dot" aria-hidden="true"/><span>{t.statusCamera}</span><strong>{state.camera === 'running' ? u.live : state.camera === 'starting' ? u.starting : u.off}</strong></li>
-      <li className={listen === 'listening' || listen === 'hearing' ? 'on' : ''}><span className="wl-dot" aria-hidden="true"/><span>{t.statusMicrophone}</span><strong>{micText}</strong></li>
-      <li className={limitedReason ? 'warn' : alertsOn && awareness ? 'on' : ''}><span className="wl-dot" aria-hidden="true"/><span>{t.statusAwareness}</span><strong>{awarenessText}</strong></li>
-      <li className={state.privacy?.status === 'failed' ? 'warn' : state.privacy ? 'on' : ''}><span className="wl-dot" aria-hidden="true"/><span>{t.statusPrivacy}</span>
-        <strong>{state.camera !== 'running' || !state.privacy ? t.privacyWaiting : state.privacy.status === 'failed' ? t.privacyFailed : t.privacyOn}</strong></li>
-    </ul>
+  // The shell mirrors the live state (header pill, Start/Stop) without a second live region.
+  const onSummaryRef = useRef(onSummary); onSummaryRef.current = onSummary;
+  const summaryError = state.error || micError;
+  useEffect(() => {
+    onSummaryRef.current?.({ phase, title, camera: state.camera, connection: state.connection === 'lost' ? 'lost' : 'ok', warning: !!banner, error: summaryError });
+  }, [phase, title, state.camera, state.connection, banner, summaryError]);
 
-    {limitedReason && <p className="wl-limited" role="status"><strong>{t.limitedTitle}.</strong> {t.limited[limitedReason as keyof typeof t.limited] ?? ''}
+  const statusList = <ul className="wl-status" aria-label="Status">
+    <li className={state.camera === 'running' ? 'on' : ''}><span className="wl-dot" aria-hidden="true"/><span>{t.statusCamera}</span><strong>{state.camera === 'running' ? u.live : state.camera === 'starting' ? u.starting : u.off}</strong></li>
+    <li className={listen === 'listening' || listen === 'hearing' ? 'on' : micError ? 'warn' : ''}><span className="wl-dot" aria-hidden="true"/><span>{t.statusMicrophone}</span><strong>{micText}</strong></li>
+    <li className={limitedReason ? 'warn' : alertsOn && awareness ? 'on' : ''}><span className="wl-dot" aria-hidden="true"/><span>{t.statusAwareness}</span><strong>{awarenessText}</strong></li>
+    <li className={state.privacy?.status === 'failed' ? 'warn' : state.privacy ? 'on' : ''}><span className="wl-dot" aria-hidden="true"/><span>{t.statusPrivacy}</span>
+      <strong>{state.camera !== 'running' || !state.privacy ? t.privacyWaiting : state.privacy.status === 'failed' ? t.privacyFailed : t.privacyOn}</strong></li>
+  </ul>;
+  const notes = <>
+    {limitedReason && <p className="wl-limited" role="status"><strong>{t.limitedTitle}.</strong> {limitedText}
       {limitedReason === 'dark' && (state.quality?.brightness ?? 99) < 3 && <> {t.blackImage}</>}</p>}
     {state.cameraNote && <p className="wl-note" role="status">{state.cameraNote}</p>}
-
-    <section className={`wl-alert-card ${banner ? 'active' : ''}`} aria-labelledby="wl-alert-title">
-      <h2 id="wl-alert-title">{t.alertTitle}</h2>
-      {banner ? <p className="wl-warning" role={speakAlerts ? undefined : 'alert'} lang={banner.language} dir="auto">{banner.text}</p>
-        : <p className="wl-quiet">{t.noAlert}</p>}
-    </section>
-
-    <section className="wl-conversation" aria-labelledby="wl-conv-title">
-      {/* Announced to screen readers only when the app voice is off: otherwise sounds and speech already say it. */}
-      <div className={`wl-phase wl-phase-${phase}`} role="status" aria-live={speakAnswers ? 'off' : 'polite'}>
-        <span className="wl-phase-icon" aria-hidden="true"/>
-        <div><strong>{title}</strong><p>{hint}</p></div>
+  </>;
+  const alertCard = <section className={`wl-alert-card ${banner ? 'active' : ''}`} aria-labelledby="wl-alert-title">
+    <h2 id="wl-alert-title">{banner && <Icon name="warning"/>}{t.alertTitle}</h2>
+    {banner ? <p className="wl-warning" role={speakAlerts ? undefined : 'alert'} lang={banner.language} dir="auto">{banner.text}</p>
+      : <p className="wl-quiet">{t.noAlert}</p>}
+  </section>;
+  // Announced to screen readers only when the app voice is off: otherwise sounds and speech already say it.
+  const phaseBlock = <div className={`wl-phase wl-phase-${phase}`} role="status" aria-live={speakAnswers ? 'off' : 'polite'}>
+    <span className="wl-phase-icon" aria-hidden="true"/>
+    <div><strong>{title}</strong><p>{hint}</p></div>
+  </div>;
+  const errorBlock = (state.error || micError) ? <p className="wl-error" role={speakAnswers ? undefined : 'alert'}>{state.error || micError}</p> : null;
+  const askControl = <button className={`wl-button wl-primary ${recordingManually ? 'recording' : ''}`} disabled={state.camera !== 'running' || busy.current || switchingLanguage}
+    ref={askButton} aria-keyshortcuts="Alt+A" onClick={tapToAsk}><Icon name="mic"/>{recordingManually ? u.send : u.tapToAsk}</button>;
+  const speechControl = state.speech === 'Speaking answer'
+    ? <button className="wl-button" aria-keyshortcuts="Alt+S" onClick={stopSpeaking}><Icon name="stop"/>{u.stopSpeaking}</button>
+    : <button className="wl-button" aria-keyshortcuts="Alt+R" disabled={!answerData||busy.current} onClick={replay}><Icon name="repeat"/>{u.speakAgain}</button>;
+  const testButton = <button className="wl-button" disabled={state.camera !== 'running'} onClick={testSound}><Icon name="speaker"/>{t.testSound}</button>;
+  const recoveryControls = <>
+    {state.camera === 'stopped' && <button className="wl-button" onClick={() => void controller.current?.start()}>{u.restartCamera}</button>}
+    {micError&&state.camera==='running'&&<button className="wl-button" onClick={()=>{controller.current?.cancelQuestion();listener.current?.stop();listener.current=undefined;setMicError('');setMicAttempt(n=>n+1);}}>{u.retryMic}</button>}
+  </>;
+  const srRegion = <p className="wl-visually-hidden" aria-live="polite">{srMessage}</p>;
+  const conversationInner = (legacy: boolean) => <>
+    {historicalFrame !== undefined && <div className="wl-note" role="status">
+      Next question uses stored frame {historicalFrame}, not your current surroundings.
+      <button className="wl-button" onClick={onUseCurrentView}>Use current view</button>
+    </div>}
+    {errorBlock}
+    {legacy && srRegion}
+    {runtime?.power?.on_battery && <p className="wl-note">{u.battery}</p>}
+    {notice && <p className="wl-note">{notice}</p>}
+    <ol className="wl-transcript" aria-label={t.conversation} aria-live={speakAnswers ? 'off' : 'polite'} aria-relevant="additions">
+      {turns.length === 0 && <li className="wl-empty">{t.emptyConversation}</li>}
+      {turns.map(turn => <li key={turn.key} className="wl-turn">
+        <p className="wl-you" lang={turn.answer.language ?? undefined} dir="auto"><span>{t.you}</span>{turn.answer.question}</p>
+        <p className="wl-ai" lang={turn.answer.language ?? undefined} dir="auto"><span>{t.assistant}</span>{turn.answer.answer}</p>
+      </li>)}
+    </ol>
+    {answerData && <p className="wl-meta">
+      {answerData.evidence_mode === 'historical' ? `Stored frame ${answerData.frame_id} from ${new Date(answerData.sampled_at).toLocaleTimeString()} (historical)` :
+        `Live camera view${typeof answerData.evidence_age_seconds === 'number' ? `, ${answerData.evidence_age_seconds.toFixed(1)} s old` : ''}${answerData.frame_id ? ` · saved as frame ${answerData.frame_id}` : ''}`}
+      {lastTimings && lastTimings.length > 0 && ` · ${lastTimings.map(([k, v]) => `${k} ${v.toFixed(1)} s`).join(' · ')}`}
+      {answerData.speech_model && ` · Heard by ${speechModelLabel(answerData.speech_model)}`}
+    </p>}
+    {answerData?.evidence_preview && <figure className="wl-evidence-frame">
+      <img src={`data:image/jpeg;base64,${answerData.evidence_preview}`} alt="Exact camera frame this answer was based on (faces covered)"/>
+      <figcaption>Answered from {answerData.evidence_source === 'live' ? `live frame #${answerData.frame_sequence ?? '?'}` : answerData.frame_id ? `stored frame ${answerData.frame_id}` : 'a snapshot'}
+        {answerData.sampled_at ? `, captured ${new Date(answerData.sampled_at).toLocaleTimeString()}` : ''}
+        {typeof answerData.evidence_age_seconds === 'number' ? ` (${answerData.evidence_age_seconds.toFixed(1)} s old when chosen)` : ''}</figcaption>
+    </figure>}
+    {answerData?.memory && <p className="wl-meta" dir="auto">
+      {t.memoryFrom}: “{answerData.memory.text}” · {new Date(answerData.memory.seen_at).toLocaleTimeString()} · OCR {Math.round(answerData.memory.confidence * 100)}%
+      {answerData.memory.door === 'text_on_door' ? ' · on a detected door' : ''}
+      {answerData.memory.alternatives.length > 0 && ` · ${t.memoryOthers}: ${answerData.memory.alternatives.map(m => `“${m.text}” ${new Date(m.seen_at).toLocaleTimeString()}`).join(', ')}`}
+    </p>}
+    {answerData?.speech_model_note && <p className="wl-note" role="status">
+      {SPEECH_MODEL_NOTES[answerData.speech_model_note] ?? 'The Arabic speech model was not used'}; {speechModelLabel(answerData.speech_model ?? '')} transcribed this question, so recognition may be less accurate.
+    </p>}
+    <div className="wl-actions">{askControl}{speechControl}{legacy && testButton}{recoveryControls}</div>
+    {legacy && testResult && <p className="wl-note" role="status">{testResult}</p>}
+    <p className="wl-muted">{u.shortcuts}</p>
+    <p className="wl-safety">{t.safetyShort}</p>
+  </>;
+  const conversation = (legacy: boolean) => <section className="wl-conversation" aria-labelledby="wl-conv-title">
+    {phaseBlock}
+    <h2 id="wl-conv-title" className="wl-visually-hidden">{t.conversation}</h2>
+    {conversationInner(legacy)}
+  </section>;
+  const videoElement = <video ref={video} className="wl-raw-video" autoPlay muted playsInline aria-hidden="true"
+    onLoadedMetadata={event => { const v = event.currentTarget; if (v.videoWidth && v.videoHeight) setVideoRatio(`${v.videoWidth} / ${v.videoHeight}`); }}
+    onResize={event => { const v = event.currentTarget; if (v.videoWidth && v.videoHeight) setVideoRatio(`${v.videoWidth} / ${v.videoHeight}`); }}/>;
+  const cameraCard = (legacy: boolean) => <section className={`wl-camera ${showCamera ? '' : 'wl-camera-hidden'}`} aria-label={t.cameraView}>
+    <div className="wl-camera-head"><h2>{t.cameraView}</h2>
+      <button className="wl-link" aria-expanded={showCamera} onClick={() => setShowCamera(v => !v)}>{showCamera ? u.hide : u.show}</button></div>
+    {/* The raw camera element is sampled for uploads but never displayed: the visible preview is the
+        server's face-redacted copy of the latest frame (privacy.py). */}
+    <div className="wl-video" style={!legacy && videoRatio ? { aspectRatio: videoRatio } : undefined}>
+      {legacy && videoElement}
+      {/* Smooth local preview: drawn and masked in one step per frame (smoothPreview.ts). */}
+      <canvas ref={smoothCanvas} className="wl-preview" hidden={previewStats.state !== 'live'} aria-label={t.previewNote}/>
+      {previewStats.state !== 'live' && (state.preview ? <img className="wl-preview" src={state.preview} alt={t.previewNote}/>
+        : <p className="wl-preview-wait">{state.camera === 'running' ? t.previewWaiting : ''}</p>)}
+      <div className="wl-overlay-top">
+        {state.camera === 'running' ? <span className="wl-live-badge"><span className="wl-dot" aria-hidden="true"/>LIVE</span> : <span className="wl-chip">Camera {state.camera}</span>}
+        {startedAt && state.camera === 'running' && <span className="wl-chip" aria-label="Session time">{clock((now - startedAt) / 1000)}</span>}
       </div>
-      <h2 id="wl-conv-title" className="wl-visually-hidden">{t.conversation}</h2>
-      {historicalFrame !== undefined && <div className="wl-note" role="status">
-        Next question uses stored frame {historicalFrame}, not your current surroundings.
-        <button onClick={onUseCurrentView}>Use current view</button>
-      </div>}
-      {(state.error || micError) && <p className="wl-error" role={speakAnswers ? undefined : 'alert'}>{state.error || micError}</p>}
-      <p className="wl-visually-hidden" aria-live="polite">{speakAnswers ? '' : srMessage}</p>
-      {runtime?.power?.on_battery && <p className="wl-note">{u.battery}</p>}
-      {notice && <p className="wl-note">{notice}</p>}
-      <ol className="wl-transcript" aria-label={t.conversation} aria-live={speakAnswers ? 'off' : 'polite'} aria-relevant="additions">
-        {turns.length === 0 && <li className="wl-empty">{t.emptyConversation}</li>}
-        {turns.map(turn => <li key={turn.key} className="wl-turn">
-          <p className="wl-you" lang={turn.answer.language ?? undefined} dir="auto"><span>{t.you}</span>{turn.answer.question}</p>
-          <p className="wl-ai" lang={turn.answer.language ?? undefined} dir="auto"><span>{t.assistant}</span>{turn.answer.answer}</p>
-        </li>)}
-      </ol>
-      {answerData && <p className="wl-meta">
-        {answerData.evidence_mode === 'historical' ? `Stored frame ${answerData.frame_id} from ${new Date(answerData.sampled_at).toLocaleTimeString()} (historical)` :
-          `Live camera view${typeof answerData.evidence_age_seconds === 'number' ? `, ${answerData.evidence_age_seconds.toFixed(1)} s old` : ''}${answerData.frame_id ? ` · saved as frame ${answerData.frame_id}` : ''}`}
-        {lastTimings && lastTimings.length > 0 && ` · ${lastTimings.map(([k, v]) => `${k} ${v.toFixed(1)} s`).join(' · ')}`}
-        {answerData.speech_model && ` · Heard by ${speechModelLabel(answerData.speech_model)}`}
-      </p>}
-      {answerData?.evidence_preview && <figure className="wl-evidence-frame">
-        <img src={`data:image/jpeg;base64,${answerData.evidence_preview}`} alt="Exact camera frame this answer was based on (faces covered)"/>
-        <figcaption>Answered from {answerData.evidence_source === 'live' ? `live frame #${answerData.frame_sequence ?? '?'}` : answerData.frame_id ? `stored frame ${answerData.frame_id}` : 'a snapshot'}
-          {answerData.sampled_at ? `, captured ${new Date(answerData.sampled_at).toLocaleTimeString()}` : ''}
-          {typeof answerData.evidence_age_seconds === 'number' ? ` (${answerData.evidence_age_seconds.toFixed(1)} s old when chosen)` : ''}</figcaption>
-      </figure>}
-      {answerData?.memory && <p className="wl-meta" dir="auto">
-        {t.memoryFrom}: “{answerData.memory.text}” · {new Date(answerData.memory.seen_at).toLocaleTimeString()} · OCR {Math.round(answerData.memory.confidence * 100)}%
-        {answerData.memory.door === 'text_on_door' ? ' · on a detected door' : ''}
-        {answerData.memory.alternatives.length > 0 && ` · ${t.memoryOthers}: ${answerData.memory.alternatives.map(a => `“${a.text}” ${new Date(a.seen_at).toLocaleTimeString()}`).join(', ')}`}
-      </p>}
-      {answerData?.speech_model_note && <p className="wl-note" role="status">
-        {SPEECH_MODEL_NOTES[answerData.speech_model_note] ?? 'The Arabic speech model was not used'}; {speechModelLabel(answerData.speech_model ?? '')} transcribed this question, so recognition may be less accurate.
-      </p>}
-      <div className="wl-actions">
-        <button className={`wl-button wl-primary ${recordingManually ? 'recording' : ''}`} disabled={state.camera !== 'running' || busy.current}
-          ref={askButton} aria-keyshortcuts="Alt+A" onClick={tapToAsk}>{recordingManually ? u.send : u.tapToAsk}</button>
-        {state.speech === 'Speaking answer'
-          ? <button className="wl-button" aria-keyshortcuts="Alt+S" onClick={stopSpeaking}>{u.stopSpeaking}</button>
-          : <button className="wl-button" aria-keyshortcuts="Alt+R" disabled={!answerData||busy.current} onClick={replay}>{u.speakAgain}</button>}
-        <button className="wl-button" disabled={state.camera !== 'running'} onClick={testSound}>{t.testSound}</button>
-        {state.camera === 'stopped' && <button className="wl-button" onClick={() => void controller.current?.start()}>{u.restartCamera}</button>}
-        {micError&&state.camera==='running'&&<button className="wl-button" onClick={()=>{controller.current?.cancelQuestion();listener.current?.stop();listener.current=undefined;setMicError('');setMicAttempt(n=>n+1);}}>{u.retryMic}</button>}
-      </div>
-      {testResult && <p className="wl-note" role="status">{testResult}</p>}
-      <p className="wl-muted">{u.shortcuts}</p>
-      <p className="wl-safety">{t.safetyShort}</p>
-    </section>
+      <div className={`wl-overlay-bottom ${ready ? 'ok' : 'warn'}`}><span className="wl-chip">{perception}</span>
+        <span className="wl-chip">{previewStats.state === 'live' ? `Preview ${previewStats.fps} fps` : 'Preview: server frames'} · AI {analysisFps.toFixed(1)}/s</span></div>
+    </div>
+    <p className="wl-muted">{t.previewNote}</p>
+  </section>;
+  const cameraChoice = (state.cameras?.length ?? 0) > 0 && <label>{t.cameraChoice}<select value={state.cameras!.find(cam => cam.label === state.cameraLabel)?.id ?? ''}
+    onChange={e => { saveCamera(e.target.value); void controller.current?.switchCamera(e.target.value); }}>
+    {state.cameras!.map(cam => <option key={cam.id} value={cam.id}>{cam.label}</option>)}</select></label>;
+  const legacySettings = <details className="wl-panel">
+    <summary>{t.settings}</summary>
+    <div className="wl-toggles">
+      <label><input type="checkbox" checked={alertsOn} onChange={e => setPref({ alertsOn: e.target.checked })}/>{u.alertsToggle}</label>
+      <label><input type="checkbox" checked={speakAlerts} disabled={!alertsOn} onChange={e => setPref({ speakAlerts: e.target.checked })}/>{u.speakAlertsToggle}</label>
+      <label><input type="checkbox" checked={facingForward} onChange={e => setPref({ facingForward: e.target.checked, facingAuto: false })}/>{u.facingToggle}</label>
+      <label><input type="checkbox" checked={handsFree} disabled={!supported || listen === 'off' && !!micError} onChange={e => { failures.current = 0; setAutoPaused(false); setPref({ handsFree: e.target.checked }); }}/>{u.handsFreeToggle}</label>
+      <label><input type="checkbox" checked={speakAnswers} aria-describedby="wl-voice-hint" onChange={e => setPref({ speakAnswers: e.target.checked, screenReader: false })}/>{u.speakAnswersToggle}</label>
+      <p id="wl-voice-hint" className="wl-muted">{u.speakAnswersHint}</p>
+      <label><input type="checkbox" checked={cues} onChange={e => setPref({ cues: e.target.checked })}/>{u.cuesToggle}</label>
+      {onAutoDetect && <label><input type="checkbox" checked={!!autoDetect} onChange={e => onAutoDetect(e.target.checked)}/>{t.autoDetect}</label>}
+      {cameraChoice}
+      {onSpeechLanguage && !onAutoDetect && <label>Speech language<select value={speechLanguage??'auto'} disabled={busy.current||languagePending} onChange={e=>onSpeechLanguage(e.target.value==='auto'?undefined:e.target.value as 'en'|'fr'|'ar')}><option value="auto">Automatic</option><option value="en">English</option><option value="fr">Français</option><option value="ar">العربية</option></select></label>}
+    </div>
+    <p className="wl-muted">{WARNING_POLICY}</p>
+  </details>;
+  const diagnostics = <details className="wl-panel">
+    <summary>{t.diagnostics}</summary>
+    <h3>Obstacle evidence on the latest frame</h3>
+    {awareness ? <table className="wl-evidence"><thead><tr><th scope="col">Object</th><th scope="col">Confidence</th><th scope="col">Position</th><th scope="col">Decision</th><th scope="col">Checks</th></tr></thead>
+      <tbody>{(awareness.candidates ?? []).length ? awareness.candidates!.map((d, i) => <tr key={i}><td>{d.label}</td><td>{Math.round(d.confidence * 100)}%</td><td>{d.position}</td><td>{DECISIONS[d.decision] ?? d.decision}</td>
+        <td>{[d.risk && `${d.risk} priority`, d.risk_reason && (CHECKS[d.risk_reason] ?? d.risk_reason), d.on_surface && 'on furniture', d.verification && (CHECKS[d.verification] ?? d.verification), d.kind === 'near_field' && 'very close: no class named', d.growth && (CHECKS[d.growth] ?? d.growth)].filter(Boolean).join(' · ') || '—'}</td></tr>)
+        : <tr><td colSpan={5}>{awareness.status === 'unavailable' ? `No detection: frame unusable (${awareness.reason})` : 'The detector found no object on this frame'}</td></tr>}</tbody></table>
+      : <p className="wl-muted">No frame analysed yet.</p>}
+    <h3>Warnings and spoken output</h3>
+    <ul className="wl-log">{warningLog.length ? warningLog.map((w, i) => <li key={i}>{new Date(w.at).toLocaleTimeString()} · {w.outcome} · <span dir="auto">{w.text}</span></li>) : <li>No warning yet.</li>}</ul>
+    <dl className="wl-diag">
+      <dt>Why no warning / last decision</dt><dd>{awareness?.hazard ? `${awareness.hazard.why_silent ?? (awareness.hazard.alerts?.length ? `warning #${awareness.hazard.alerts.join(', #')} generated` : '—')}`
+        + ` · detected ${awareness.hazard.detected ?? 0} · proximity evidence: ${(awareness.hazard.with_proximity_evidence ?? []).join(', ') || 'none'} · confirmed: ${(awareness.hazard.confirmed_hazards ?? []).join(', ') || 'none'}`
+        + (awareness.hazard.expansion ? ` · view expansion ${awareness.hazard.expansion.scale ?? '—'} (peak ${awareness.hazard.expansion.response ?? '—'}${awareness.hazard.expansion.reliable ? '' : ', unreliable'}), spread ${awareness.hazard.expansion.std}${awareness.hazard.expansion.flat ? ' FLAT' : ''}` : '')
+        + (awareness.looming?.ttc ? ` · time to contact ${awareness.looming.ttc} s (${awareness.looming.frames} frames)` : '') : '—'} · camera direction {facingForward ? 'forward' : 'unknown'}{p.facingAuto !== false ? ` (automatic: ${state.cameraFacingMode ?? 'not reported'})` : ' (set by you)'}</dd>
+      <dt>Obstacle awareness</dt><dd>{awareness ? `${awareness.status}${awareness.reason ? ` (${awareness.reason})` : ''} · ${awareness.obstacles.map(o => `${o.label} ${o.direction}`).join(', ') || 'none confirmed'} · detector ${awareness.detector_ms ?? '—'} ms · facing ${awareness.facing ?? 'unknown'} · frames usable/unusable ${awareness.stats ? `${awareness.stats.usable}/${awareness.stats.unusable}` : '—'}` : '—'}</dd>
+      <dt>Phone workload</dt><dd>{(() => { const u = controller.current?.uploaded; const secs = u?.since ? (performance.now() - u.since) / 1000 : 0;
+        return `${state.cameraLabel ? `camera ${cameraFps ?? '—'} fps requested ${p.lowPower ? '10 (Low Power)' : isTouch() ? '15' : '24'}` : '—'} · uploads ${u && secs > 1 ? (u.frames / secs).toFixed(1) : '—'}/s · `
+          + `${u && secs > 1 ? Math.round(u.bytes / 1024 / secs) : '—'} KB/s (${u?.frames ? Math.round(u.bytes / 1024 / u.frames) : '—'} KB per frame) · preview ${p.lowPower ? 'off (Low Power: server-redacted frames)' : `${previewStats.fps} fps, ${previewStats.loopMs ?? '—'} ms per frame`}`
+          + `${(performance as unknown as { memory?: { usedJSHeapSize: number } }).memory ? ` · JS heap ${Math.round((performance as unknown as { memory: { usedJSHeapSize: number } }).memory.usedJSHeapSize / 1048576)} MB` : ''}`; })()}</dd>
+      <dt>Camera preview</dt><dd>{previewStats.state === 'live' ? `${previewStats.fps} fps on-device masking (BlazeFace ${previewStats.detectMs} ms, ${previewStats.faces} face(s); ${previewStats.loopMs ?? '—'} ms per frame) + server regions ${previewStats.serverAgeMs} ms old · camera motion ${previewStats.motion ?? 'not measured'}${previewStats.held ? ` · ${previewStats.held} frame(s)/s held (view changed, waiting for the server check)` : ''}` : `server-redacted frames only (${previewStats.state})`} · camera {cameraFps ? `${cameraFps} fps` : '—'} · AI analysis {analysisFps.toFixed(1)}/s · dropped {state.dropped}</dd>
+      <dt>Preview masks (this frame)</dt><dd>{previewStats.state === 'live' ? `${previewStats.devicePct ?? 0}% of view on-device, ${previewStats.serverPct ?? 0}% from ${previewStats.serverShown ?? 0} server region(s)` +
+        ((previewStats.masks ?? []).length ? ' · ' + previewStats.masks!.map(m => `${m.source}${m.score !== null ? ` ${m.score.toFixed(2)}` : ''} at ${m.box.map(v => v.toFixed(2)).join(',')}${m.ageMs ? ` ${m.ageMs} ms old` : ''} (${m.reason})`).join(' · ') : ' · none') : '—'}
+        <label className="wl-inline"><input type="checkbox" checked={showMaskSources} onChange={e => setShowMaskSources(e.target.checked)}/> Outline each mask's source on the preview</label></dd>
+      <dt>Models (GPU / CPU)</dt><dd>{runtime ? `Qwen ${runtime.qwen_loaded === false ? 'not loaded' : typeof runtime.qwen_gpu_fraction !== 'number' ? 'unknown' : runtime.qwen_gpu_fraction >= 0.99 ? 'fully on GPU' : `${Math.round((1 - runtime.qwen_gpu_fraction) * 100)}% on CPU (slow answers)`} · Whisper ${runtime.whisper?.model ?? 'not loaded'} on ${runtime.whisper?.device ?? '—'}${runtime.whisper?.gpu_allowed === false ? ' (GPU given to Qwen)' : ''}${(runtime.notes ?? []).length ? ' · ' + runtime.notes!.slice(-3).map(n => n.text).join(' · ') : ''}` : '—'}</dd>
+      <dt>Power</dt><dd>{runtime?.power ? (runtime.power.on_battery === true ? `on battery (${runtime.power.battery_percent ?? '?'}%): GPU throttled, answers much slower` : runtime.power.on_battery === false ? 'mains power' : 'unknown') : '—'}</dd>
+      <dt>Last spoken reply (ms)</dt><dd>{state.voiceTiming ? `end-of-speech wait ${state.voiceTiming.endSilenceMs} · camera upload wait ${state.voiceTiming.waitUploadMs} · request ${state.voiceTiming.requestMs} (server ${state.voiceTiming.serverMs ?? '—'})${state.voiceTiming.firstPhraseMs !== undefined ? ` · first sentence after ${state.voiceTiming.firstPhraseMs}` : ''} · answer to audio ${state.voiceTiming.speechStartMs ?? '—'}${state.voiceTiming.voice ? ` (${state.voiceTiming.voice})` : ''}${state.voiceTiming.warningWaitMs ? `, of which ${state.voiceTiming.warningWaitMs} waiting for a warning` : ''} · perceived wait ${state.voiceTiming.perceivedMs ?? '—'}` : '—'}{answerData ? ` · Whisper ${answerData.speech_device ?? '—'}${answerData.speech_breakdown ? ` (queue ${answerData.speech_breakdown.wait ?? '—'} s, decode ${answerData.speech_breakdown.decode ?? '—'} s${answerData.speech_breakdown.model_loaded_now ? ', model loaded now' : ''})` : ''} · Qwen GPU ${typeof answerData.vision_gpu_fraction === 'number' ? `${Math.round(answerData.vision_gpu_fraction * 100)}%` : '—'}` : ''}</dd>
+      <dt>Proposed face masks (latest frame)</dt><dd>{state.privacy?.candidates?.length ? state.privacy.candidates.map(c => `${c.source}${c.score !== null ? ` ${c.score}` : ''} ${c.kept ? 'masked' : 'rejected'}`).join(' · ') : 'none'}</dd>
+      <dt>Frame timing (server / round trip)</dt><dd>{state.timings ? `${state.timings.total} ms total · models ${state.timings.models} · privacy ${state.timings.redact_encode} · memory ${state.timings.memory_store} · awareness ${state.timings.awareness}` : '—'}{state.roundTripMs !== undefined ? ` · round trip ${state.roundTripMs} ms` : ''}</dd>
+      <dt>Connection</dt><dd>{state.connection === 'lost' ? 'lost: retrying uploads every 2 s (stops after ~20 s)' : state.camera === 'running' ? 'ok' : '—'} · page {location.host}</dd>
+      <dt>Camera motion</dt><dd>{awareness?.camera ? `${awareness.camera.steady ? 'steady' : awareness.camera.reliable ? 'moving' : `unknown (${awareness.camera.reason ?? '—'})`}${typeof awareness.camera.shift === 'number' ? ` · shift ${(awareness.camera.shift * 100).toFixed(1)}% · scale ${awareness.camera.scale} · rotation ${awareness.camera.rotation_deg}°` : ''}` : '—'} · person check {awareness?.person_check ?? '—'}</dd>
+      <dt>Face privacy</dt><dd>{state.privacy ? `${state.privacy.status}${state.privacy.status === 'redacted' ? ` · ${state.privacy.regions ?? 0} region(s) on this frame (${state.privacy.faces ?? 0} face, ${state.privacy.pose_heads ?? 0} head, ${state.privacy.small_person_bands ?? 0} small person) · ${state.privacy.milliseconds ?? '—'} ms` : ''} · session ${state.privacy.redacted_frames ?? 0} redacted / ${state.privacy.refused_frames ?? 0} refused` : '—'}</dd>
+      <dt>Latest analysed frame</dt><dd>{awareness ? `${Math.max(0, (now - Date.parse(awareness.at)) / 1000).toFixed(1)} s ago` : '—'}</dd>
+      <dt>Frames</dt><dd>{state.processed} analysed ({state.counts?.skipped ?? 0} not saved to memory by design, {state.counts?.degraded ?? 0} blurred but still checked for obstacles, {state.counts?.detail ?? 0} sent at full detail) · {state.stored} saved · lost {state.dropped}: {state.counts?.busy ?? 0} laptop busy, {state.counts?.network ?? 0} network, {state.counts?.failed ?? 0} analysis failed{state.counts?.stale ? `, ${state.counts.stale} slow encoding` : ''}</dd>
+      <dt>Last frame decision</dt><dd>{state.lastReason ?? '—'} · {state.processing}</dd>
+      <dt>Sharpness (640 px) / stream baseline / floor</dt><dd>{state.quality ? `${state.quality.sharpness} / ${state.quality.baseline ?? '—'} / ${state.quality.sharpness_floor}` : '—'}</dd>
+      <dt>Brightness</dt><dd>{state.quality?.brightness ?? '—'}</dd>
+      <dt>Current view age</dt><dd>{evidenceAge === undefined ? '—' : `${evidenceAge.toFixed(1)} s (limit 3 s)`}</dd>
+      <dt>Microphone level / start threshold / noise floor</dt><dd>{listener.current ? `${listener.current.level.toFixed(3)} / ${listener.current.threshold.toFixed(3)} / ${listener.current.noiseFloor.toFixed(3)}` : '—'}</dd>
+      <dt>Listener</dt><dd>{listen}{supported ? '' : ' (Web Audio unavailable; MediaRecorder fallback)'}</dd>
+      <dt>Backend</dt><dd>{state.backend}</dd>
+      <dt>Speech output</dt><dd>{state.speech}</dd>
+      <dt>Playback voice</dt><dd>{state.speechVoice??'No answer played yet'}</dd>
+      <dt>Warning tone audio</dt><dd>{earconContext?.state ?? 'not created yet'}</dd>
+      <dt>Camera in use</dt><dd>{state.cameraLabel ?? '—'}{state.cameras ? ` (${state.cameras.length} available)` : ''}</dd>
+      <dt>Models</dt><dd>{state.detector === 'yolo26n' ? 'YOLO26n' : 'No detector'}{state.ocrEnabled ? ' · OCR' : ''}{ocrLanguage ? ` · text ${languagePending ? 'updating…' : ocrLanguage}` : ''}</dd>
+      <dt>Memory</dt><dd>{state.stored} saved frames</dd>
+      <dt>Session expires</dt><dd>{state.expiresAt ? new Date(state.expiresAt).toLocaleTimeString() : '—'}</dd>
+    </dl>
+    {answerData?.perception && <p className="wl-muted">Last answer frame: objects {answerData.perception.objects.map(o => `${o.label} ${(o.confidence * 100).toFixed(0)}%`).join(', ') || 'none'} · text {answerData.perception.ocr_text || 'none'}</p>}
+    {latestFrame && <p className="wl-muted">Latest saved frame {new Date(latestFrame.sampled_at).toLocaleTimeString()}: {latestFrame.objects.map(o => o.label).join(', ') || 'no objects'} · {latestFrame.ocr_text || 'no text'}</p>}
+  </details>;
+
+  if (!slots) return <section className="wl-live" aria-label="Live assistant">
+    <div className="wl-main-col">
+      {statusList}
+      {notes}
+      {alertCard}
+      {conversation(true)}
     </div>
     <div className="wl-side-col">
-
-    <section className={`wl-camera ${showCamera ? '' : 'wl-camera-hidden'}`} aria-label={t.cameraView}>
-      <div className="wl-camera-head"><h2>{t.cameraView}</h2>
-        <button className="wl-link" aria-expanded={showCamera} onClick={() => setShowCamera(v => !v)}>{showCamera ? u.hide : u.show}</button></div>
-      {/* The raw camera element is sampled for uploads but never displayed: the visible preview is the
-          server's face-redacted copy of the latest frame (privacy.py). */}
-      <div className="wl-video">
-        <video ref={video} className="wl-raw-video" autoPlay muted playsInline aria-hidden="true"/>
-        {/* Smooth local preview: drawn and masked in one step per frame (smoothPreview.ts). */}
-        <canvas ref={smoothCanvas} className="wl-preview" hidden={previewStats.state !== 'live'} aria-label={t.previewNote}/>
-        {previewStats.state !== 'live' && (state.preview ? <img className="wl-preview" src={state.preview} alt={t.previewNote}/>
-          : <p className="wl-preview-wait">{state.camera === 'running' ? t.previewWaiting : ''}</p>)}
-        <div className="wl-overlay-top">
-          {state.camera === 'running' ? <span className="wl-live-badge"><span className="wl-dot" aria-hidden="true"/>LIVE</span> : <span className="wl-chip">Camera {state.camera}</span>}
-          {startedAt && state.camera === 'running' && <span className="wl-chip" aria-label="Session time">{clock((now - startedAt) / 1000)}</span>}
-        </div>
-        <div className={`wl-overlay-bottom ${ready ? 'ok' : 'warn'}`}><span className="wl-chip">{perception}</span>
-          <span className="wl-chip">{previewStats.state === 'live' ? `Preview ${previewStats.fps} fps` : 'Preview: server frames'} · AI {analysisFps.toFixed(1)}/s</span></div>
-      </div>
-      <p className="wl-muted">{t.previewNote}</p>
-    </section>
-
-    <details className="wl-panel">
-      <summary>{t.settings}</summary>
-      <div className="wl-toggles">
-        <label><input type="checkbox" checked={alertsOn} onChange={e => { setAlertsOn(e.target.checked); if (!e.target.checked) setBanner(undefined); }}/>{u.alertsToggle}</label>
-        <label><input type="checkbox" checked={speakAlerts} disabled={!alertsOn} onChange={e => setSpeakAlerts(e.target.checked)}/>{u.speakAlertsToggle}</label>
-        <label><input type="checkbox" checked={facingForward} onChange={e => setFacingForward(e.target.checked)}/>{u.facingToggle}</label>
-        <label><input type="checkbox" checked={handsFree} disabled={!supported || listen === 'off' && !!micError} onChange={e => { failures.current = 0; setHandsFree(e.target.checked); }}/>{u.handsFreeToggle}</label>
-        <label><input type="checkbox" checked={speakAnswers} aria-describedby="wl-voice-hint" onChange={e => { setSpeakAnswers(e.target.checked); if (!e.target.checked) stopSpeaking(); }}/>{u.speakAnswersToggle}</label>
-        <p id="wl-voice-hint" className="wl-muted">{u.speakAnswersHint}</p>
-        <label><input type="checkbox" checked={cues} onChange={e => setCues(e.target.checked)}/>{u.cuesToggle}</label>
-        {onAutoDetect && <label><input type="checkbox" checked={!!autoDetect} onChange={e => onAutoDetect(e.target.checked)}/>{t.autoDetect}</label>}
-        {(state.cameras?.length ?? 0) > 0 && <label>{t.cameraChoice}<select value={state.cameras!.find(cam => cam.label === state.cameraLabel)?.id ?? ''}
-          onChange={e => { saveCamera(e.target.value); void controller.current?.switchCamera(e.target.value); }}>
-          {state.cameras!.map(cam => <option key={cam.id} value={cam.id}>{cam.label}</option>)}</select></label>}
-        {onSpeechLanguage && !onAutoDetect && <label>Speech language<select value={speechLanguage??'auto'} disabled={busy.current||languagePending} onChange={e=>onSpeechLanguage(e.target.value==='auto'?undefined:e.target.value as 'en'|'fr'|'ar')}><option value="auto">Automatic</option><option value="en">English</option><option value="fr">Français</option><option value="ar">العربية</option></select></label>}
-      </div>
-      <p className="wl-muted">Quiet by default: seeing an object is not a reason to speak. With “Camera faces where I walk” ticked, it warns about a chair, table, bag, person or similar object only when it is in the middle of your way, standing on the floor (not on a table), and either low in the view (near you) or measured to be getting closer while the camera is steady. A wall or door is announced only when the whole view grows quickly while you move straight ahead (time to contact about 2 s); it never says whether a door is open or closed. Without that setting it only says “something is very close”. It cannot see steps, curbs or drop-offs, cannot measure distance, and no warning does not mean the way is clear.</p>
-    </details>
-
-    <details className="wl-panel">
-      <summary>{t.diagnostics}</summary>
-      <h3>Obstacle evidence on the latest frame</h3>
-      {awareness ? <table className="wl-evidence"><thead><tr><th scope="col">Object</th><th scope="col">Confidence</th><th scope="col">Position</th><th scope="col">Decision</th><th scope="col">Checks</th></tr></thead>
-        <tbody>{(awareness.candidates ?? []).length ? awareness.candidates!.map((d, i) => <tr key={i}><td>{d.label}</td><td>{Math.round(d.confidence * 100)}%</td><td>{d.position}</td><td>{DECISIONS[d.decision] ?? d.decision}</td>
-          <td>{[d.risk && `${d.risk} priority`, d.risk_reason && (CHECKS[d.risk_reason] ?? d.risk_reason), d.on_surface && 'on furniture', d.verification && (CHECKS[d.verification] ?? d.verification), d.kind === 'near_field' && 'very close: no class named', d.growth && (CHECKS[d.growth] ?? d.growth)].filter(Boolean).join(' · ') || '—'}</td></tr>)
-          : <tr><td colSpan={5}>{awareness.status === 'unavailable' ? `No detection: frame unusable (${awareness.reason})` : 'The detector found no object on this frame'}</td></tr>}</tbody></table>
-        : <p className="wl-muted">No frame analysed yet.</p>}
-      <h3>Warnings and spoken output</h3>
-      <ul className="wl-log">{warningLog.length ? warningLog.map((w, i) => <li key={i}>{new Date(w.at).toLocaleTimeString()} · {w.outcome} · <span dir="auto">{w.text}</span></li>) : <li>No warning yet.</li>}</ul>
-      <dl className="wl-diag">
-        <dt>Obstacle awareness</dt><dd>{awareness ? `${awareness.status}${awareness.reason ? ` (${awareness.reason})` : ''} · ${awareness.obstacles.map(o => `${o.label} ${o.direction}`).join(', ') || 'none confirmed'} · detector ${awareness.detector_ms ?? '—'} ms · facing ${awareness.facing ?? 'unknown'} · frames usable/unusable ${awareness.stats ? `${awareness.stats.usable}/${awareness.stats.unusable}` : '—'}` : '—'}</dd>
-        <dt>Camera preview</dt><dd>{previewStats.state === 'live' ? `${previewStats.fps} fps on-device masking (BlazeFace ${previewStats.detectMs} ms, ${previewStats.faces} face(s); ${previewStats.loopMs ?? '—'} ms per frame) + server regions ${previewStats.serverAgeMs} ms old · camera motion ${previewStats.motion ?? 'not measured'}${previewStats.held ? ` · ${previewStats.held} frame(s)/s held (view changed, waiting for the server check)` : ''}` : `server-redacted frames only (${previewStats.state})`} · camera {cameraFps ? `${cameraFps} fps` : '—'} · AI analysis {analysisFps.toFixed(1)}/s · dropped {state.dropped}</dd>
-        <dt>Preview masks (this frame)</dt><dd>{previewStats.state === 'live' ? `${previewStats.devicePct ?? 0}% of view on-device, ${previewStats.serverPct ?? 0}% from ${previewStats.serverShown ?? 0} server region(s)` +
-          ((previewStats.masks ?? []).length ? ' · ' + previewStats.masks!.map(m => `${m.source}${m.score !== null ? ` ${m.score.toFixed(2)}` : ''} at ${m.box.map(v => v.toFixed(2)).join(',')}${m.ageMs ? ` ${m.ageMs} ms old` : ''} (${m.reason})`).join(' · ') : ' · none') : '—'}
-          <label className="wl-inline"><input type="checkbox" checked={showMaskSources} onChange={e => setShowMaskSources(e.target.checked)}/> Outline each mask's source on the preview</label></dd>
-        <dt>Models (GPU / CPU)</dt><dd>{runtime ? `Qwen ${runtime.qwen_loaded === false ? 'not loaded' : typeof runtime.qwen_gpu_fraction !== 'number' ? 'unknown' : runtime.qwen_gpu_fraction >= 0.99 ? 'fully on GPU' : `${Math.round((1 - runtime.qwen_gpu_fraction) * 100)}% on CPU (slow answers)`} · Whisper ${runtime.whisper?.model ?? 'not loaded'} on ${runtime.whisper?.device ?? '—'}${runtime.whisper?.gpu_allowed === false ? ' (GPU given to Qwen)' : ''}${(runtime.notes ?? []).length ? ' · ' + runtime.notes!.slice(-3).map(n => n.text).join(' · ') : ''}` : '—'}</dd>
-        <dt>Power</dt><dd>{runtime?.power ? (runtime.power.on_battery === true ? `on battery (${runtime.power.battery_percent ?? '?'}%): GPU throttled, answers much slower` : runtime.power.on_battery === false ? 'mains power' : 'unknown') : '—'}</dd>
-        <dt>Last spoken reply (ms)</dt><dd>{state.voiceTiming ? `end-of-speech wait ${state.voiceTiming.endSilenceMs} · camera upload wait ${state.voiceTiming.waitUploadMs} · request ${state.voiceTiming.requestMs} (server ${state.voiceTiming.serverMs ?? '—'})${state.voiceTiming.firstPhraseMs !== undefined ? ` · first sentence after ${state.voiceTiming.firstPhraseMs}` : ''} · answer to audio ${state.voiceTiming.speechStartMs ?? '—'}${state.voiceTiming.voice ? ` (${state.voiceTiming.voice})` : ''}${state.voiceTiming.warningWaitMs ? `, of which ${state.voiceTiming.warningWaitMs} waiting for a warning` : ''} · perceived wait ${state.voiceTiming.perceivedMs ?? '—'}` : '—'}{answerData ? ` · Whisper ${answerData.speech_device ?? '—'}${answerData.speech_breakdown ? ` (queue ${answerData.speech_breakdown.wait ?? '—'} s, decode ${answerData.speech_breakdown.decode ?? '—'} s${answerData.speech_breakdown.model_loaded_now ? ', model loaded now' : ''})` : ''} · Qwen GPU ${typeof answerData.vision_gpu_fraction === 'number' ? `${Math.round(answerData.vision_gpu_fraction * 100)}%` : '—'}` : ''}</dd>
-        <dt>Proposed face masks (latest frame)</dt><dd>{state.privacy?.candidates?.length ? state.privacy.candidates.map(c => `${c.source}${c.score !== null ? ` ${c.score}` : ''} ${c.kept ? 'masked' : 'rejected'}`).join(' · ') : 'none'}</dd>
-        <dt>Frame timing (server / round trip)</dt><dd>{state.timings ? `${state.timings.total} ms total · models ${state.timings.models} · privacy ${state.timings.redact_encode} · memory ${state.timings.memory_store} · awareness ${state.timings.awareness}` : '—'}{state.roundTripMs !== undefined ? ` · round trip ${state.roundTripMs} ms` : ''}</dd>
-        <dt>Camera motion</dt><dd>{awareness?.camera ? `${awareness.camera.steady ? 'steady' : awareness.camera.reliable ? 'moving' : `unknown (${awareness.camera.reason ?? '—'})`}${typeof awareness.camera.shift === 'number' ? ` · shift ${(awareness.camera.shift * 100).toFixed(1)}% · scale ${awareness.camera.scale} · rotation ${awareness.camera.rotation_deg}°` : ''}` : '—'} · person check {awareness?.person_check ?? '—'}</dd>
-        <dt>Face privacy</dt><dd>{state.privacy ? `${state.privacy.status}${state.privacy.status === 'redacted' ? ` · ${state.privacy.regions ?? 0} region(s) on this frame (${state.privacy.faces ?? 0} face, ${state.privacy.pose_heads ?? 0} head, ${state.privacy.small_person_bands ?? 0} small person) · ${state.privacy.milliseconds ?? '—'} ms` : ''} · session ${state.privacy.redacted_frames ?? 0} redacted / ${state.privacy.refused_frames ?? 0} refused` : '—'}</dd>
-        <dt>Latest analysed frame</dt><dd>{awareness ? `${Math.max(0, (now - Date.parse(awareness.at)) / 1000).toFixed(1)} s ago` : '—'}</dd>
-        <dt>Frames processed / saved / dropped busy</dt><dd>{state.processed} / {state.stored} / {state.dropped}</dd>
-        <dt>Last frame decision</dt><dd>{state.lastReason ?? '—'} · {state.processing}</dd>
-        <dt>Sharpness (640 px) / stream baseline / floor</dt><dd>{state.quality ? `${state.quality.sharpness} / ${state.quality.baseline ?? '—'} / ${state.quality.sharpness_floor}` : '—'}</dd>
-        <dt>Brightness</dt><dd>{state.quality?.brightness ?? '—'}</dd>
-        <dt>Current view age</dt><dd>{evidenceAge === undefined ? '—' : `${evidenceAge.toFixed(1)} s (limit 3 s)`}</dd>
-        <dt>Microphone level / start threshold / noise floor</dt><dd>{listener.current ? `${listener.current.level.toFixed(3)} / ${listener.current.threshold.toFixed(3)} / ${listener.current.noiseFloor.toFixed(3)}` : '—'}</dd>
-        <dt>Listener</dt><dd>{listen}{supported ? '' : ' (Web Audio unavailable; MediaRecorder fallback)'}</dd>
-        <dt>Backend</dt><dd>{state.backend}</dd>
-        <dt>Speech output</dt><dd>{state.speech}</dd>
-        <dt>Playback voice</dt><dd>{state.speechVoice??'No answer played yet'}</dd>
-        <dt>Warning tone audio</dt><dd>{earconContext?.state ?? 'not created yet'}</dd>
-        <dt>Camera in use</dt><dd>{state.cameraLabel ?? '—'}{state.cameras ? ` (${state.cameras.length} available)` : ''}</dd>
-        <dt>Models</dt><dd>{state.detector === 'yolo26n' ? 'YOLO26n' : 'No detector'}{state.ocrEnabled ? ' · OCR' : ''}{ocrLanguage ? ` · text ${languagePending ? 'updating…' : ocrLanguage}` : ''}</dd>
-        <dt>Memory</dt><dd>{state.stored} saved frames</dd>
-        <dt>Session expires</dt><dd>{state.expiresAt ? new Date(state.expiresAt).toLocaleTimeString() : '—'}</dd>
-      </dl>
-      {answerData?.perception && <p className="wl-muted">Last answer frame: objects {answerData.perception.objects.map(o => `${o.label} ${(o.confidence * 100).toFixed(0)}%`).join(', ') || 'none'} · text {answerData.perception.ocr_text || 'none'}</p>}
-      {latestFrame && <p className="wl-muted">Latest saved frame {new Date(latestFrame.sampled_at).toLocaleTimeString()}: {latestFrame.objects.map(o => o.label).join(', ') || 'no objects'} · {latestFrame.ocr_text || 'no text'}</p>}
-    </details>
+      {cameraCard(true)}
+      {legacySettings}
+      {diagnostics}
     </div>
   </section>;
+
+  // App shell: each part goes where the current screen placed a slot; the camera keeps sampling meanwhile.
+  const portal = (target: HTMLElement | null | undefined, node: ReactNode) => target ? createPortal(node, target) : null;
+  const orb = phase === 'warning' ? 'warning' : phase === 'speaking' || phase === 'notice' || phase === 'preparing' ? 'speaker'
+    : phase === 'thinking' ? 'sparkle' : phase === 'listening' || phase === 'hearing' || phase === 'manual' || phase === 'recording' ? 'mic' : 'eye';
+  const hero = <div className={`wl-hero-live wl-tone-${phase}`}>
+    <div className="wl-hero-row">
+      <span className={`wl-orb wl-orb-${phase}`} aria-hidden="true"><Icon name={orb}/></span>
+      <span className="wl-badge"><Icon name="sparkle"/>{a.badge}{state.camera === 'running' && <span className="wl-badge-live">LIVE</span>}</span>
+    </div>
+    {phaseBlock}
+    {errorBlock}
+    {notice && <p className="wl-note">{notice}</p>}
+    <div className="wl-hero-actions">{askControl}{speechControl}{recoveryControls}</div>
+  </div>;
+  const showAlert = view === 'home' || view === 'voice' || !!banner;
+  const liveSettings = <div className="wl-live-settings">
+    <div className="wl-toggles">{cameraChoice}</div>
+    <div className="wl-actions">{testButton}</div>
+    {testResult && <p className="wl-note" role="status">{testResult}</p>}
+  </div>;
+  return <div className="wl-live-root">
+    {/* Sampled for uploads, never displayed; kept rendered (not display:none) so browsers keep decoding frames. */}
+    <div className="wl-sampler" aria-hidden="true">{videoElement}</div>
+    {srRegion}
+    {!slots.hero && !slots.conversation && <div className="wl-visually-hidden">{phaseBlock}</div>}
+    {portal(slots.alert, showAlert ? alertCard : null)}
+    {portal(slots.hero, hero)}
+    {portal(slots.status, <>{statusList}{notes}</>)}
+    {portal(slots.conversation, conversation(false))}
+    {portal(slots.camera, cameraCard(false))}
+    {portal(slots.settings, liveSettings)}
+    {portal(slots.diagnostics, diagnostics)}
+  </div>;
 }
+
+const WARNING_POLICY = 'Quiet by default: seeing an object is not a reason to speak. With “Camera faces where I walk” ticked, it warns about a chair, table, bag, person or similar object only when it is in the middle of your way, standing on the floor (not on a table), and either low in the view (near you) or measured to be getting closer while the camera is steady. A wall or door is announced only when the whole view grows quickly while you move straight ahead (time to contact about 2 s); it never says whether a door is open or closed. Without that setting it only says “something is very close”. It cannot see steps, curbs or drop-offs, cannot measure distance, and no warning does not mean the way is clear.';

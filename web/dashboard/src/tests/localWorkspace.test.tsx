@@ -7,7 +7,7 @@ afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();history.replaceState(n
 it('opens into the real application with explicit consent and no manual credentials or network/device calls',()=>{
   const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);
   render(<App/>);
-  expect(screen.getByRole('button',{name:'Start Live'})).toBeDisabled();
+  expect(screen.getByRole('button',{name:'Start Camera'})).toBeDisabled();
   expect(screen.queryByLabelText('Operator key')).not.toBeInTheDocument();
   expect(screen.queryByText('DEMO MODE')).not.toBeInTheDocument();expect(fetcher).not.toHaveBeenCalled();
 });
@@ -21,12 +21,12 @@ it('can stop a pending session creation and ignores its late result',async()=>{
     return pending;
   });vi.stubGlobal('fetch',fetcher);
   render(<LocalWorkspace advanced={vi.fn()} demo={vi.fn()}/>);
-  fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByRole('button',{name:'Start Live'}));
+  fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByRole('button',{name:'Start Camera'}));
   await waitFor(()=>expect(fetcher).toHaveBeenCalledTimes(2));
   fireEvent.click(screen.getByRole('button',{name:'Stop Live'}));
   await screen.findByText('Stopped. This local session and its evidence were deleted.');
   finish(new Response(JSON.stringify({id:'12345678-1234-1234-1234-123456789abc',token:'t'.repeat(43)})));
-  await waitFor(()=>expect(screen.getByRole('button',{name:'Start Live'})).toBeEnabled());
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Start Camera'})).toBeEnabled());
   expect(media).not.toHaveBeenCalled();expect(screen.queryByLabelText('Continuous local webcam preview')).not.toBeInTheDocument();
 });
 it('consumes the launcher capability, creates a local session and starts camera after consent',async()=>{
@@ -45,13 +45,13 @@ it('consumes the launcher capability, creates a local session and starts camera 
   });vi.stubGlobal('fetch',fetcher);
   render(<LocalWorkspace advanced={vi.fn()} demo={vi.fn()}/>);
   fireEvent.click(screen.getByRole('checkbox'));
-  fireEvent.click(screen.getByRole('button',{name:'Start Live'}));
+  fireEvent.click(screen.getByRole('button',{name:'Start Camera'}));
   await waitFor(()=>expect(media).toHaveBeenCalledTimes(1));
   expect(fetcher.mock.calls[0][1]).toMatchObject({method:'POST',credentials:'same-origin',headers:{'X-WOL-Local':'1',Authorization:'Bearer short-lived-fixture-capability'}});
   expect(fetcher.mock.calls[1][1]).toMatchObject({method:'POST',headers:{'X-WOL-CSRF':'csrf-fixture'}});
   fireEvent.click(screen.getByRole('button',{name:'Stop Live'}));
   await screen.findByText('Stopped. This local session and its evidence were deleted.');
-  expect(screen.getByRole('button',{name:'Start Live'})).toBeEnabled();
+  expect(screen.getByRole('button',{name:'Start Camera'})).toBeEnabled();
 });
 
 it('has no axe violations on the real start screen',async()=>{
