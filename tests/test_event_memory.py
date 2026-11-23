@@ -179,6 +179,15 @@ class RecordEventTests(unittest.TestCase):
         self.assertFalse(any(verb == 'INSERT' for verb, _ in calls))
         self.assertTrue(any(verb == 'UPDATE' for verb, _ in calls))
 
+    def test_numbers_on_a_bottle_label_are_product_text_not_a_room_sign(self):
+        # Real mineral-water label read end to end (2026-11-23): "THERMAL 45 ... 165" was stored as a room sign.
+        worker, calls = self.worker()
+        label = {'language': 'en', 'lines': [line('THERMAL WATER 45 sodium 165', 120, 100, 0.97)]}
+        worker.record_event('s', 7, label, {'doors': [], 'vector': None, 'carrier': {'label': 'bottle'}})
+        insert = next(params for verb, params in calls if verb == 'INSERT')
+        self.assertEqual(insert[4], 'product_text')
+        self.assertIn('"room_numbers": []', insert[8])
+
     def test_low_confidence_text_creates_no_event(self):
         worker, calls = self.worker()
         weak = {'language': 'en', 'lines': [line('ROOM 204', 120, 100, 0.5)]}

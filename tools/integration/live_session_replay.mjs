@@ -11,7 +11,7 @@
 //
 // Needs a running backend with a throwaway local key (WOL_TEST_KEY) and its loopback origin. No downloads;
 // installed Chrome; disposable profile. Output: ignored data/audit/live-replay-<label>.json
-// Usage: node tools/integration/live_session_replay.mjs <label> [seconds] [--low-power] [--cpu=2] [--video=walk-session-harsh]
+// Usage: node tools/integration/live_session_replay.mjs <label> [seconds] [--low-power] [--cpu=2] [--video=walk-session-harsh] [--portrait]
 //        [--question=path.wav]   one spoken question followed by silence; Chrome loops it as the microphone.
 import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
@@ -23,6 +23,11 @@ const args = process.argv.slice(2);
 const label = args[0] || 'run';
 const seconds = Number(args.find(a => /^\d+$/.test(a)) || 95);
 const lowPower = args.includes('--low-power');
+const portrait = args.includes('--portrait');
+// Wi-Fi-like conditions (Chrome network emulation): --latency=120 adds round-trip latency (ms) with ~20 Mbit/s upload;
+// --outage=30:6 cuts the network 30 s after Start for 6 s (recovery after a brief Wi-Fi drop).
+const latency = Number((args.find(a => a.startsWith('--latency=')) || '--latency=0').slice(10));
+const outage = (args.find(a => a.startsWith('--outage=')) || '').slice(9).split(':').map(Number).filter(Number.isFinite);
 const cpu = Number((args.find(a => a.startsWith('--cpu=')) || '--cpu=2').slice(6));
 const origin = process.env.WOL_BROWSER_ORIGIN || 'https://localhost:8453';
 const key = process.env.WOL_TEST_KEY;
@@ -81,6 +86,11 @@ const INSTRUMENT = `(() => {
   MediaStreamTrack.prototype.getSettings = function () { const s = settings.call(this); return this.kind === 'video' ? { ...s, facingMode: 'environment' } : s; };
   const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async constraints => {
+    // --portrait: iOS Safari held upright answers the app's 1280x720 request with 720x1280 frames; Chrome's fake
+    // camera would crop a portrait video to the requested landscape shape instead, so the request is swapped here.
+    if (window.__wolPortrait && constraints && typeof constraints.video === 'object') {
+      const v = constraints.video; constraints = { ...constraints, video: { ...v, width: v.height, height: v.width } };
+    }
     const stream = await gum(constraints);
     stream.getTracks().forEach(t => log.tracks.push(t));
     const v = stream.getVideoTracks()[0]; if (v) log.track = settings.call(v);
@@ -121,7 +131,9 @@ const INSTRUMENT = `(() => {
                    record.alerts = (a.alerts || []).map(x => ({ id: x.id, text: x.text, kind: x.kind ?? null }));
                    record.why = a.hazard ? a.hazard.why_silent ?? null : undefined;
                    record.obstacles = (a.obstacles || []).map(o => o.label); }
-          if (j.timings_ms) record.server_ms = j.timings_ms.total;
+          if (j.timings_ms) { record.server_ms = j.timings_ms.total; record.timings = j.timings_ms; }
+          if (j.quality) record.issue = j.quality.issue;
+          if (j.awareness && j.awareness.limited) record.limited = j.awareness.limited;
         }).catch(() => {});
         return reply;
       } catch (error) { record.error = error && error.name; record.done = now(); throw error; }
@@ -147,6 +159,11 @@ const INSTRUMENT = `(() => {
     const speak = window.speechSynthesis.speak.bind(window.speechSynthesis);
     window.speechSynthesis.speak = u => { log.synth.push({ t: now(), text: String(u.text).slice(0, 120) }); return speak(u); };
   }
+  // Supervisor preview once a second: shown frames/s, frames HELD (not shown) and its state.
+  log.preview = [];
+  setInterval(() => { const c = document.querySelector('canvas.wl-preview');
+    log.preview.push({ t: now(), fps: c ? Number(c.dataset.fps || 0) : null, held: c ? Number(c.dataset.held || 0) : null, mosaic: c ? Number(c.dataset.mosaic || 0) : null,
+                       hidden: c ? c.hidden : null, frames: log.videoFrames }); }, 1000);
   // Camera frames actually delivered to the page's video element.
   setInterval(() => document.querySelectorAll('video').forEach(v => {
     if (v.__counted || !v.requestVideoFrameCallback) return; v.__counted = true;
@@ -160,7 +177,7 @@ const chrome = spawn(process.env.WOL_BROWSER || 'C:/Program Files/Google/Chrome/
   '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${video}`,
   `--use-file-for-fake-audio-capture=${question || silence}`, '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { windowsHide: true });
 let socket;
-const result = { label, seconds, low_power: lowPower, cpu_throttle: cpu, question: question ? 'looped spoken question' : null,
+const result = { label, seconds, low_power: lowPower, portrait, latency_ms: latency, outage: outage.length === 2 ? { at_s: outage[0], for_s: outage[1] } : null, cpu_throttle: cpu, question: question ? 'looped spoken question' : null,
   video: { name: videoName, fps: meta.fps, seconds: meta.seconds, frames: meta.frames } };
 try {
   const endpoint = await new Promise((ok, fail) => {
@@ -180,6 +197,7 @@ try {
   await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
   await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   if (cpu > 1) await call('Emulation.setCPUThrottlingRate', { rate: cpu });
+  if (portrait) await call('Page.addScriptToEvaluateOnNewDocument', { source: 'window.__wolPortrait = true;' });
   await call('Page.addScriptToEvaluateOnNewDocument', { source: INSTRUMENT });
   if (lowPower) await call('Page.addScriptToEvaluateOnNewDocument', { source: `try { const k='worldoutloud.preferences'; localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k) || '{}'), lowPower: true })); } catch {}` });
   const stamp = Math.floor(Date.now() / 1000);
@@ -191,6 +209,13 @@ try {
   await evaluate(`[...document.querySelectorAll('button')].find(b => /Start Camera/.test(b.textContent)).click()`);
   const started = Date.now();
   const startedPerf = await evaluate('performance.now()');
+  const conditions = offline => ({ offline, latency, downloadThroughput: latency ? 2.5e6 : -1, uploadThroughput: latency ? 2.5e6 : -1 });
+  if (latency) { await call('Network.enable'); await call('Network.emulateNetworkConditions', conditions(false)); }
+  if (outage.length === 2) {
+    await call('Network.enable');
+    setTimeout(() => { result.outage_started_perf_ms = startedPerf + outage[0] * 1000; void call('Network.emulateNetworkConditions', conditions(true)); }, outage[0] * 1000);
+    setTimeout(() => { void call('Network.emulateNetworkConditions', conditions(false)); }, (outage[0] + outage[1]) * 1000);
+  }
   await new Promise(r => setTimeout(r, seconds * 1000));
   const after = await call('Performance.getMetrics');
   const log = await evaluate(`JSON.stringify({ ...window.__wol, tracks: undefined, liveTracks: window.__wol.tracks.filter(t => t.readyState === 'live').length })`);

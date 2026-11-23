@@ -331,7 +331,8 @@ def rank_events(events, question, now, anchor=None, query_vector=None, horizon=9
     if carrier:
         def on(e):
             label = event_carrier(e)
-            return label in PRODUCTS if carrier == 'product' else label == carrier
+            # A "label" is printed on a product: "what did the label say?" also means the text read on the bottle.
+            return label in PRODUCTS if carrier in ('product', 'label') else label == carrier
         matched = [e for e in candidates if on(e)]
         if matched:
             candidates = matched
@@ -521,6 +522,16 @@ CARRIER_NOUNS = {
 }
 
 
+SPOKEN_QUOTE_WORDS = 14
+
+
+def spoken_quote(text, limit=SPOKEN_QUOTE_WORDS):
+    """The stored text as read, cut to its first ``limit`` words (marked "…") so a spoken answer stays short. A real
+    mineral-water label was read as ~35 words of analysis figures (2026-11-23); the Memory screen keeps it all."""
+    words = text.split()
+    return text if len(words) <= limit else ' '.join(words[:limit]) + ' …'
+
+
 def memory_answer(event, language, now, door_question=False, fact=None, carrier_unconfirmed=False):
     """Grounded answer quoting the stored OCR text of one event (never translated or completed).
 
@@ -530,7 +541,7 @@ def memory_answer(event, language, now, door_question=False, fact=None, carrier_
     language = language if language in ('en', 'fr', 'ar') else 'en'
     age = _age(now - event['last_seen'], language)
     on_door = event['details'].get('door') == 'text_on_door'
-    quoted = event['text']
+    quoted = spoken_quote(event['text'])
     unsure = float(event['confidence']) < 0.85
     carrier = None if carrier_unconfirmed else event_carrier(event)
     noun = CARRIER_NOUNS.get(carrier)

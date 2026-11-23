@@ -51,7 +51,7 @@ class SpeechRequest(BaseModel):
     question_id: int | None = None
     alert_id: int | None = None
     # Fixed server phrase (awareness.NOTICES): warning-sound test, limited awareness, session/question state.
-    phrase: Literal['test', 'limited_dark', 'limited_blur', 'limited_stalled', 'restored', 'ready', 'not_heard',
+    phrase: Literal['test', 'limited_dark', 'limited_blur', 'limited_plain', 'limited_bright', 'limited_stalled', 'restored', 'ready', 'not_heard',
                     'view_dark', 'view_unclear', 'view_none', 'failed', 'busy', 'listening_paused',
                     'mic_unavailable', 'camera_stopped', 'on_battery', 'no_memory'] | None = None
 
@@ -189,6 +189,10 @@ async def ingest(request: Request, sid: str,
                  sequence: Annotated[int, Form(ge=0, le=2**53-1)],
                  sampled_at: Annotated[float, Form(allow_inf_nan=False)],
                  camera_facing: Annotated[Literal["forward", "unknown"], Form()] = "unknown",
+                 # Optional phone motion sensor (2026-11-23): camera elevation in degrees (+ up, - down) and whether
+                 # the phone is moving (walking). Absent on laptops or without sensor permission.
+                 camera_pitch: Annotated[float | None, Form(ge=-90, le=90, allow_inf_nan=False)] = None,
+                 device_moving: Annotated[Literal["1", "0"] | None, Form()] = None,
                  token=Depends(authorized)):
     try:
         if image.content_type != "image/jpeg":
@@ -196,7 +200,10 @@ async def ingest(request: Request, sid: str,
         data = await image.read(MAX_IMAGE_BYTES + 1)
     finally:
         await image.close()
-    return await service(request).frame(sid, token, data, sequence, sampled_at, camera_facing)
+    extra = ()
+    if camera_pitch is not None or device_moving is not None:   # only then: older ingest signatures stay valid
+        extra = ({"pitch": camera_pitch, "moving": None if device_moving is None else device_moving == "1"},)
+    return await service(request).frame(sid, token, data, sequence, sampled_at, camera_facing, *extra)
 
 
 @router.get("/{sid}/frames")
@@ -285,6 +292,9 @@ class ScopedProvider:
                 event_id=self.follow_up_event(request.question)
                 self.mode=('historical' if event_id is not None or historical_intent(request.question)
                            or list_intent(request.question) else 'current')
+                # "What is written on the bottle?" after the bottle left the view: remembered text, not the new view.
+                if self.mode=='current' and await self.integration.control('memory_first',self.sid,self.token,request.question):
+                    self.mode='historical'
                 if event_id is not None:
                     result=await self.integration.control('recall_event',self.sid,self.token,event_id)
                 elif self.mode=='historical':

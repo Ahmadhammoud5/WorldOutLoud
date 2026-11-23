@@ -610,6 +610,49 @@ Live stability pass, 2026-11-23 evening ([LIVE_STABILITY.md](LIVE_STABILITY.md))
   judged in landscape-equivalent viewing angles. A portrait 16:9 frame sees 16/9 more
   vertically, so the earlier rules made objects seem farther than they were.
 
+Real-device fixes, 2026-11-23 night ([REAL_DEVICE_FIXES.md](REAL_DEVICE_FIXES.md)). All
+additions are optional and backward compatible:
+- **`POST /sessions/{sid}/frames` optional form fields:**
+  - `camera_pitch`: the back camera's elevation in degrees, −90…90 (+ up), from the
+    phone's orientation sensor;
+  - `device_moving`: `"1"` or `"0"`, from the accelerometer spread over 2 s.
+
+  Both are omitted when the browser has no sensor or permission. Only these two values
+  leave the phone.
+- **`quality.issue`** may also be:
+  - `"plain"`: one featureless surface (wall, door, ceiling, blank paper) fills the
+    view;
+  - `"bright"`: an overexposed view.
+
+  These replace `"blur"`/`"motion_blur"` for such frames, and usability is unchanged.
+  `awareness.limited` may also be `"plain"` or `"bright"`. New `/speech` phrase keys:
+  `limited_plain` and `limited_bright`.
+- **New alert:** `kind: "plain_surface"`, `label: "plain_surface"`, priority `high`,
+  text "Careful, a wall or another plain surface may be right ahead." (in fr and ar
+  too). It is issued only when one plain surface fills the view, the camera direction
+  is forward, and one of these holds:
+  - the camera points roughly level (`camera_pitch` between −40 and +30);
+  - without a tilt reading, the view measurably expanded just before;
+  - without a tilt reading, the phone is moving and its surroundings just left the
+    view.
+
+  Pointing up (ceiling) or down (floor) never warns. It is issued once per situation
+  and shares the 8 s wall/door cooldown. `awareness.hazard.surface` reports
+  `{view, plain_share, saturated, pitch, state}`.
+- **`detail_wanted`** is now also true for 2.5 s after a readable object (bottle, cup,
+  book, phone, laptop, TV…) is detected, without waiting for a first OCR read. A
+  steady, usable view of such an object is read by memory OCR on its enlarged region,
+  with priority over generic new views, at most once every 3 s. New acknowledgement
+  reasons: `reading_object_text`, `object_text_waiting_for_ocr` and
+  `not_saved_object_read_waiting`.
+- **Auto questions about remembered text in the present tense** ("What is written on the
+  bottle?", "شو مكتوب عالقنينة؟") are answered from memory (`evidence_mode:
+  "historical"`) when two things hold:
+  - that object is not in the current fresh view;
+  - a remembered text matches it.
+
+  "Label" questions also match text read on bottles and other products.
+
 Web app sequencing (November 23): the interface language is committed only after
 this call returns the requested `language`. While it runs, the app pauses the
 microphone, aborts any question in flight (its late answer is discarded), drops

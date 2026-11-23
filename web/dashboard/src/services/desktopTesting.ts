@@ -1,13 +1,17 @@
 import { BackendSessionClient, SessionRequestError } from './backendServices';
 import { defaultVad } from './voiceActivity';
 import { greyThumb, makeThumbContext } from './smoothPreview';
+import { MotionSensor } from './deviceMotion';
 
 /** Trailing silence the listener waits for before it treats speech as finished (part of the perceived wait). */
 const END_SILENCE_MS = defaultVad.endSilenceMs;
 
 const MAX_BYTES = 10 * 1024 * 1024;
-/** Upload deadline once the backend has answered a frame (first frame: 120 s while models warm up). */
-const UPLOAD_TIMEOUT_MS = 20000;
+/** Upload deadline once the backend has answered a frame (first frame: 120 s while models warm up). 2026-11-23: was
+ *  20 s, so one stuck Wi-Fi upload blocked fresh frames for up to 20 s; a frame this late is useless for warnings. */
+const UPLOAD_TIMEOUT_MS = 6000;
+/** An analysis that comes back later than this after capture describes an old view (counted as stale). */
+const STALE_ACK_S = 3;
 const NETWORK_RETRY_MS = 2000;
 const NETWORK_ATTEMPTS = 8;
 export interface Perception { objects: {label:string;confidence:number}[]; ocr_text: string; detector?: string | null }
@@ -67,7 +71,7 @@ export interface PrivacyState {
 }
 /** Backend frame-quality report for the latest sample (see backend/integration/selection.py). */
 export interface FrameQuality {
-  usable: boolean; issue: 'blur' | 'motion_blur' | 'dark' | null;
+  usable: boolean; issue: 'blur' | 'motion_blur' | 'dark' | 'plain' | 'bright' | null;
   sharpness: number; baseline: number | null; brightness: number; sharpness_floor: number;
 }
 /** Server-generated obstacle alert for exactly one live frame (backend/integration/awareness.py). */
@@ -123,14 +127,19 @@ export interface DesktopState {
   processed: number; stored: number; dropped: number;
   /** Why samples were lost (busy laptop, network, failed analysis, slow encoding) vs skipped for memory BY DESIGN
    *  (duplicate/interval: still analysed for warnings), and frames analysed while blurred. Diagnostics, 2026-11-23. */
-  counts?: { busy: number; network: number; failed: number; stale: number; skipped: number; degraded: number; detail: number };
+  counts?: { busy: number; network: number; failed: number; stale: number; skipped: number; degraded: number; detail: number;
+    /** Analysed frames by the laptop's quality verdict (all still checked for obstacles except dark). */
+    motion_blur: number; blur: number; plain: number; bright: number; dark: number; timeout: number };
   voiceTiming?: VoiceTiming;
+  /** Screen kept awake while Live runs ('on'), or why not. Without it the phone's auto-lock hides the page, which stops
+   *  Live and deletes the session and its visual memory (2026-11-23: likely cause of a forgotten bottle label). */
+  wakeLock?: 'on' | 'unavailable' | 'refused';
   /** 'lost': frame uploads are failing at the network level (Wi-Fi, laptop asleep); retried for ~20 s. */
   connection?: 'ok' | 'lost';
 }
 export const initialDesktopState: DesktopState = {
   camera:'stopped', voice:'idle', backend:'Not checked', processing:'Idle', speech:'Idle', error:'',
-  processed:0, stored:0, dropped:0, counts:{busy:0,network:0,failed:0,stale:0,skipped:0,degraded:0,detail:0},
+  processed:0, stored:0, dropped:0, counts:{busy:0,network:0,failed:0,stale:0,skipped:0,degraded:0,detail:0,motion_blur:0,blur:0,plain:0,bright:0,dark:0,timeout:0},
 };
 function stopTracks(stream?: MediaStream) { stream?.getTracks().forEach(track=>{track.onended=null;track.stop();}); }
 function mediaMessage(error: unknown, device: string) {
@@ -179,6 +188,8 @@ export class DesktopTestingController {
   touch = false;
   /** Full-resolution samples still to send because the laptop saw text it could not read yet (detail_wanted). */
   private detailLeft = 0;
+  /** Phone tilt/motion (camera elevation, moving): sent with each sample when the browser provides them. */
+  readonly motion = new MotionSensor();
   /** Bytes and count of frames sent to the laptop (Diagnostics: phone workload). */
   uploaded = { frames: 0, bytes: 0, since: 0 };
   onAwareness?: (awareness: AwarenessState) => void;
@@ -250,6 +261,8 @@ export class DesktopTestingController {
       stream.getVideoTracks().forEach(track=>{track.onended=()=>this.fatal('Camera disconnected or permission revoked. Start explicitly after fixing it.');});
       await this.video.play();
       if(!this.isActive(generation)) return;
+      this.motion.start();
+      void this.keepAwake(generation);
       this.update({camera:'running',processing:'Waiting for video pixels'});
       this.schedule(generation,0);
     } catch(error) {
@@ -301,6 +314,10 @@ export class DesktopTestingController {
       const sequence=this.sequence++,body=new FormData();
       body.append('image',jpeg,'desktop.jpg');body.append('sequence',String(sequence));body.append('sampled_at',String(sampledAt));
       body.append('camera_facing',this.cameraFacing);
+      // Tilt of the camera (+ up, - down) and phone movement: a plain view pointing level is a surface in the way.
+      const device=this.motion.reading();
+      if(device.pitch!==undefined)body.append('camera_pitch',String(Math.max(-90,Math.min(90,device.pitch))));
+      if(device.moving!==undefined)body.append('device_moving',device.moving?'1':'0');
       this.update({processing:`Uploading sample ${sequence}`});
       const uploadStarted=performance.now();
       if(!this.uploaded.since)this.uploaded.since=performance.now();
@@ -319,7 +336,9 @@ export class DesktopTestingController {
       if(detail)this.detailLeft--;
       if(ack.detail_wanted===true && !detail)this.detailLeft=3;
       this.count({skipped:!ack.stored && ['duplicate','interval','unchanged_scene'].includes(reason)?1:0,
-        degraded:quality && !quality.usable && quality.issue!=='dark'?1:0,detail:detail?1:0});
+        degraded:quality && !quality.usable && quality.issue!=='dark'?1:0,detail:detail?1:0,
+        ...(quality?.issue && quality.issue in initialDesktopState.counts! ? {[quality.issue]:1} : {}),
+        stale:Date.now()/1000-sampledAt>STALE_ACK_S?1:0});
       this.update({backend:'Backend responded',processed:this.state.processed+1,stored:this.state.stored+(ack.stored?1:0),
         ...(ack.stored ? {storedAt:ack.sampled_at} : {}),
         ...(ready && Number.isFinite(Date.parse(ack.sampled_at)) ? {currentAt:ack.sampled_at} : {}),
@@ -350,7 +369,7 @@ export class DesktopTestingController {
       // Wi-Fi drop, laptop unreachable or upload timeout: keep the camera, retry with new pixels for ~20 s.
       const network=error instanceof TypeError || (error instanceof DOMException && ['TimeoutError','AbortError','NetworkError'].includes(error.name));
       if(network) {
-        if(++this.networkFailures<NETWORK_ATTEMPTS){this.count({network:1});this.update({connection:'lost',dropped:this.state.dropped+1,processing:'Connection to the laptop lost; retrying with new pixels'});return;}
+        if(++this.networkFailures<NETWORK_ATTEMPTS){this.count({network:1,timeout:error instanceof DOMException&&error.name!=='NetworkError'?1:0});this.update({connection:'lost',dropped:this.state.dropped+1,processing:'Connection to the laptop lost; retrying with new pixels'});return;}
         this.fatal('Connection to the laptop was lost. Check that the phone and laptop are on the same Wi-Fi and the laptop is awake, then press Start again.');
         this.update({connection:'lost'});return;
       }
@@ -677,6 +696,18 @@ export class DesktopTestingController {
     this.update({cameraLabel:track?.label||'Camera',cameras,cameraNote:note||undefined,cameraFacingMode:facingMode});
     return stream;
   }
+  private wakeLock?: { release(): Promise<void>; addEventListener?(type: string, listener: () => void): void };
+  /** Keeps the screen on while Live runs (Screen Wake Lock API: Safari 16.4+, Chrome). Never blocks Live. */
+  private async keepAwake(generation: number) {
+    const api = (navigator as unknown as { wakeLock?: { request(type: 'screen'): Promise<NonNullable<DesktopTestingController['wakeLock']>> } }).wakeLock;
+    if (!api) { this.update({ wakeLock: 'unavailable' }); return; }
+    try {
+      const lock = await api.request('screen');
+      if (!this.isActive(generation)) { void lock.release().catch(() => undefined); return; }
+      this.wakeLock = lock; this.update({ wakeLock: 'on' });
+      lock.addEventListener?.('release', () => { if (this.wakeLock === lock) { this.wakeLock = undefined; if (this.isActive(generation)) this.update({ wakeLock: 'refused' }); } });
+    } catch { if (this.isActive(generation)) this.update({ wakeLock: 'refused' }); }
+  }
   /** Switch to another camera; the session and memory continue. */
   async switchCamera(deviceId: string) {
     this.cameraDeviceId=deviceId||undefined;
@@ -750,9 +781,10 @@ export class DesktopTestingController {
   stop() {
     this.generation++;this.active?.abort();this.active=undefined;
     clearTimeout(this.sampleTimer);this.cancelQuestion();
-    stopTracks(this.camera);this.camera=undefined;this.video.pause();this.video.srcObject=null;
+    stopTracks(this.camera);this.camera=undefined;this.video.pause();this.video.srcObject=null;this.motion.stop();
+    const lock=this.wakeLock;this.wakeLock=undefined;void lock?.release().catch(()=>undefined);
     this.analysisFailures=0;this.networkFailures=0;this.analysedOnce=false;this.uploaded={frames:0,bytes:0,since:0};
-    this.update({awareness:undefined,connection:undefined});
+    this.update({awareness:undefined,connection:undefined,wakeLock:undefined});
     this.update({camera:'stopped',processing:'Stopped; no uploads',storedAt:undefined,currentAt:undefined,quality:undefined,answer:undefined,error:'',privacy:undefined,preview:undefined});
   }
   dispose() {this.disposed=true;this.stop();clearTimeout(this.expiryTimer);}

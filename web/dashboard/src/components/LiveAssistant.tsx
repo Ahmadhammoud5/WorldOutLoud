@@ -27,6 +27,11 @@ const PHASE_EXTRA: Record<UiLanguage, Record<'offline' | 'micUnavailable' | 'cam
     cameraUnavailable: ['الكاميرا غير متاحة', 'اسمح بالوصول إلى الكاميرا ثم اضغط تشغيل الكاميرا من جديد.'],
     switching: ['جارٍ تغيير اللغة…', 'الميكروفون متوقف للحظة.'] },
 };
+// The phone could not be kept awake (Safari before 16.4, Low Power Mode on iOS): auto-lock would end Live and erase memory.
+const AWAKE_NOTE: Record<UiLanguage, string> = {
+  en: 'Keep the screen on: if the phone locks, Live stops and what I remembered is deleted. Set Auto-Lock to Never while testing.',
+  fr: 'Gardez l’écran allumé : si le téléphone se verrouille, le direct s’arrête et ce que j’ai mémorisé est effacé. Réglez le verrouillage automatique sur Jamais pendant le test.',
+  ar: 'أبقِ الشاشة مضاءة: إذا قُفل الهاتف يتوقف البث المباشر وتُحذف الأشياء التي تذكرتها. اضبط القفل التلقائي على «أبدًا» أثناء التجربة.' };
 const OFFLINE_LIMITED: Record<UiLanguage, string> = { en: 'No connection to the laptop.', fr: 'Pas de connexion à l’ordinateur.', ar: 'لا يوجد اتصال بالحاسوب.' };
 const PHASES: Record<UiLanguage, Record<Exclude<Phase, keyof typeof PHASE_EXTRA['en']>, [string, string]>> = {
   en: {
@@ -54,11 +59,13 @@ const PHASES: Record<UiLanguage, Record<Exclude<Phase, keyof typeof PHASE_EXTRA[
     recording: ['تسجيل', 'تحدث ثم اضغط إرسال.'], paused: ['متوقف مؤقتًا', 'الاستماع التلقائي متوقف.'],
     stopped: ['الكاميرا متوقفة', 'أعد تشغيل الكاميرا أو اضغط إيقاف.'] },
 };
-const ISSUE: Record<string, string> = { blur: 'Too blurry — hold steady', motion_blur: 'Moving — hold steady', dark: 'Too dark — add light' };
+// Camera overlay: why the current view cannot answer questions. Obstacles are still checked on blurred frames.
+const ISSUE: Record<string, string> = { blur: 'Blurry · obstacles still checked', motion_blur: 'Moving · obstacles still checked', dark: 'Too dark — add light',
+  plain: 'Plain surface fills the view', bright: 'Too bright' };
 const URGENT_HOLD_MS = 1000;      // an urgent warning waits at most this long for the user to finish speaking
 const RESUME_AFTER_SPEECH_MS = 500; // room echo of the last sentence dies away before the microphone reopens
 const STALL_MS = 3000;
-const NOTICE_FOR: Record<string, NoticeKey | undefined> = { dark: 'limited_dark', blur: 'limited_blur', motion_blur: 'limited_blur', stalled: 'limited_stalled' };
+const NOTICE_FOR: Record<string, NoticeKey | undefined> = { dark: 'limited_dark', blur: 'limited_blur', motion_blur: 'limited_blur', plain: 'limited_plain', bright: 'limited_bright', stalled: 'limited_stalled' };
 const speechModelLabel = (name: string) => ({ 'faster-whisper-base': 'Whisper Base', 'faster-whisper-small': 'Whisper Small' } as Record<string, string>)[name] ?? name;
 const SPEECH_MODEL_NOTES: Record<string, string> = {
   arabic_model_skipped_low_memory: 'Not enough free memory to load the Arabic speech model',
@@ -654,6 +661,7 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     {limitedReason && <p className="wl-limited" role="status"><strong>{t.limitedTitle}.</strong> {limitedText}
       {limitedReason === 'dark' && (state.quality?.brightness ?? 99) < 3 && <> {t.blackImage}</>}</p>}
     {state.cameraNote && <p className="wl-note" role="status">{state.cameraNote}</p>}
+    {isTouch() && state.camera === 'running' && state.wakeLock && state.wakeLock !== 'on' && <p className="wl-note" role="status">{AWAKE_NOTE[language]}</p>}
   </>;
   const alertCard = <section className={`wl-alert-card ${banner ? 'active' : ''}`} aria-labelledby="wl-alert-title">
     <h2 id="wl-alert-title">{banner && <Icon name="warning"/>}{t.alertTitle}</h2>
@@ -782,10 +790,10 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
         + (awareness.looming?.ttc ? ` · time to contact ${awareness.looming.ttc} s (${awareness.looming.frames} frames)` : '') : '—'} · camera direction {facingForward ? 'forward' : 'unknown'}{p.facingAuto !== false ? ` (automatic: ${state.cameraFacingMode ?? 'not reported'})` : ' (set by you)'}</dd>
       <dt>Obstacle awareness</dt><dd>{awareness ? `${awareness.status}${awareness.reason ? ` (${awareness.reason})` : ''} · ${awareness.obstacles.map(o => `${o.label} ${o.direction}`).join(', ') || 'none confirmed'} · detector ${awareness.detector_ms ?? '—'} ms · facing ${awareness.facing ?? 'unknown'} · frames usable/unusable ${awareness.stats ? `${awareness.stats.usable}/${awareness.stats.unusable}` : '—'}` : '—'}</dd>
       <dt>Phone workload</dt><dd>{(() => { const u = controller.current?.uploaded; const secs = u?.since ? (performance.now() - u.since) / 1000 : 0;
-        return `${state.cameraLabel ? `camera ${cameraFps ?? '—'} fps requested ${p.lowPower ? '10 (Low Power)' : isTouch() ? '15' : '24'}` : '—'} · uploads ${u && secs > 1 ? (u.frames / secs).toFixed(1) : '—'}/s · `
+        return `${state.cameraLabel ? `camera ${cameraFps ?? '—'} fps requested ${p.lowPower ? '24 (Low Power)' : isTouch() ? '30' : '24'}` : '—'} · uploads ${u && secs > 1 ? (u.frames / secs).toFixed(1) : '—'}/s · `
           + `${u && secs > 1 ? Math.round(u.bytes / 1024 / secs) : '—'} KB/s (${u?.frames ? Math.round(u.bytes / 1024 / u.frames) : '—'} KB per frame) · preview ${p.lowPower ? 'off (Low Power: server-redacted frames)' : `${previewStats.fps} fps, ${previewStats.loopMs ?? '—'} ms per frame`}`
           + `${(performance as unknown as { memory?: { usedJSHeapSize: number } }).memory ? ` · JS heap ${Math.round((performance as unknown as { memory: { usedJSHeapSize: number } }).memory.usedJSHeapSize / 1048576)} MB` : ''}`; })()}</dd>
-      <dt>Camera preview</dt><dd>{previewStats.state === 'live' ? `${previewStats.fps} fps on-device masking (BlazeFace ${previewStats.detectMs} ms, ${previewStats.faces} face(s); ${previewStats.loopMs ?? '—'} ms per frame) + server regions ${previewStats.serverAgeMs} ms old · camera motion ${previewStats.motion ?? 'not measured'}${previewStats.held ? ` · ${previewStats.held} frame(s)/s held (view changed, waiting for the server check)` : ''}` : `server-redacted frames only (${previewStats.state})`} · camera {cameraFps ? `${cameraFps} fps` : '—'} · AI analysis {analysisFps.toFixed(1)}/s · dropped {state.dropped}</dd>
+      <dt>Camera preview</dt><dd>{previewStats.state === 'live' ? `${previewStats.fps} fps on-device masking (BlazeFace ${previewStats.detectMs} ms, ${previewStats.faces} face(s); ${previewStats.loopMs ?? '—'} ms per frame) + server regions ${previewStats.serverAgeMs} ms old · camera motion ${previewStats.motion ?? 'not measured'}${previewStats.mosaic ? ` · ${previewStats.mosaic} frame(s)/s shown as a privacy mosaic (camera moving faster than the server face check)` : ''}${previewStats.held ? ` · ${previewStats.held} frame(s)/s held` : ''}` : `server-redacted frames only (${previewStats.state})`} · camera {cameraFps ? `${cameraFps} fps` : '—'} · AI analysis {analysisFps.toFixed(1)}/s · dropped {state.dropped}</dd>
       <dt>Preview masks (this frame)</dt><dd>{previewStats.state === 'live' ? `${previewStats.devicePct ?? 0}% of view on-device, ${previewStats.serverPct ?? 0}% from ${previewStats.serverShown ?? 0} server region(s)` +
         ((previewStats.masks ?? []).length ? ' · ' + previewStats.masks!.map(m => `${m.source}${m.score !== null ? ` ${m.score.toFixed(2)}` : ''} at ${m.box.map(v => v.toFixed(2)).join(',')}${m.ageMs ? ` ${m.ageMs} ms old` : ''} (${m.reason})`).join(' · ') : ' · none') : '—'}
         <label className="wl-inline"><input type="checkbox" checked={showMaskSources} onChange={e => setShowMaskSources(e.target.checked)}/> Outline each mask's source on the preview</label></dd>
@@ -794,11 +802,17 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
       <dt>Last spoken reply (ms)</dt><dd>{state.voiceTiming ? `end-of-speech wait ${state.voiceTiming.endSilenceMs} · camera upload wait ${state.voiceTiming.waitUploadMs} · request ${state.voiceTiming.requestMs} (server ${state.voiceTiming.serverMs ?? '—'})${state.voiceTiming.firstPhraseMs !== undefined ? ` · first sentence after ${state.voiceTiming.firstPhraseMs}` : ''} · answer to audio ${state.voiceTiming.speechStartMs ?? '—'}${state.voiceTiming.voice ? ` (${state.voiceTiming.voice})` : ''}${state.voiceTiming.warningWaitMs ? `, of which ${state.voiceTiming.warningWaitMs} waiting for a warning` : ''} · perceived wait ${state.voiceTiming.perceivedMs ?? '—'}` : '—'}{answerData ? ` · Whisper ${answerData.speech_device ?? '—'}${answerData.speech_breakdown ? ` (queue ${answerData.speech_breakdown.wait ?? '—'} s, decode ${answerData.speech_breakdown.decode ?? '—'} s${answerData.speech_breakdown.model_loaded_now ? ', model loaded now' : ''})` : ''} · Qwen GPU ${typeof answerData.vision_gpu_fraction === 'number' ? `${Math.round(answerData.vision_gpu_fraction * 100)}%` : '—'}` : ''}</dd>
       <dt>Proposed face masks (latest frame)</dt><dd>{state.privacy?.candidates?.length ? state.privacy.candidates.map(c => `${c.source}${c.score !== null ? ` ${c.score}` : ''} ${c.kept ? 'masked' : 'rejected'}`).join(' · ') : 'none'}</dd>
       <dt>Frame timing (server / round trip)</dt><dd>{state.timings ? `${state.timings.total} ms total · models ${state.timings.models} · privacy ${state.timings.redact_encode} · memory ${state.timings.memory_store} · awareness ${state.timings.awareness}` : '—'}{state.roundTripMs !== undefined ? ` · round trip ${state.roundTripMs} ms` : ''}</dd>
+      <dt>Screen awake / tilt sensor</dt><dd>{state.wakeLock ?? '—'} · {(() => { const r = controller.current?.motion.reading(); return r?.pitch !== undefined ? `camera ${r.pitch > 0 ? '+' : ''}${r.pitch}° from level${r.moving !== undefined ? `, phone ${r.moving ? 'moving' : 'still'}` : ''}` : 'no tilt reading (no sensor or permission)'; })()}</dd>
       <dt>Connection</dt><dd>{state.connection === 'lost' ? 'lost: retrying uploads every 2 s (stops after ~20 s)' : state.camera === 'running' ? 'ok' : '—'} · page {location.host}</dd>
       <dt>Camera motion</dt><dd>{awareness?.camera ? `${awareness.camera.steady ? 'steady' : awareness.camera.reliable ? 'moving' : `unknown (${awareness.camera.reason ?? '—'})`}${typeof awareness.camera.shift === 'number' ? ` · shift ${(awareness.camera.shift * 100).toFixed(1)}% · scale ${awareness.camera.scale} · rotation ${awareness.camera.rotation_deg}°` : ''}` : '—'} · person check {awareness?.person_check ?? '—'}</dd>
       <dt>Face privacy</dt><dd>{state.privacy ? `${state.privacy.status}${state.privacy.status === 'redacted' ? ` · ${state.privacy.regions ?? 0} region(s) on this frame (${state.privacy.faces ?? 0} face, ${state.privacy.pose_heads ?? 0} head, ${state.privacy.small_person_bands ?? 0} small person) · ${state.privacy.milliseconds ?? '—'} ms` : ''} · session ${state.privacy.redacted_frames ?? 0} redacted / ${state.privacy.refused_frames ?? 0} refused` : '—'}</dd>
       <dt>Latest analysed frame</dt><dd>{awareness ? `${Math.max(0, (now - Date.parse(awareness.at)) / 1000).toFixed(1)} s ago` : '—'}</dd>
-      <dt>Frames</dt><dd>{state.processed} analysed ({state.counts?.skipped ?? 0} not saved to memory by design, {state.counts?.degraded ?? 0} blurred but still checked for obstacles, {state.counts?.detail ?? 0} sent at full detail) · {state.stored} saved · lost {state.dropped}: {state.counts?.busy ?? 0} laptop busy, {state.counts?.network ?? 0} network, {state.counts?.failed ?? 0} analysis failed{state.counts?.stale ? `, ${state.counts.stale} slow encoding` : ''}</dd>
+      <dt>Frames</dt><dd>{(() => { const k = state.counts; const n = (v?: number) => v ?? 0;
+        return `${state.processed} analysed: ${state.processed - n(k?.motion_blur) - n(k?.blur) - n(k?.plain) - n(k?.bright) - n(k?.dark)} clear, `
+          + `${n(k?.motion_blur)} motion-blurred, ${n(k?.blur)} blurred, ${n(k?.plain)} plain surface, ${n(k?.bright)} overexposed (all still checked for obstacles), ${n(k?.dark)} dark (not checked)`
+          + ` · ${n(k?.skipped)} not saved to memory by design · ${state.stored} saved · ${n(k?.detail)} sent at full detail`
+          + ` · lost ${state.dropped}: ${n(k?.busy)} laptop busy, ${n(k?.network)} network (${n(k?.timeout)} timed out), ${n(k?.failed)} analysis failed`
+          + ` · ${n(k?.stale)} late (encoding or answer > 3 s) · preview ${previewStats.held ?? 0} frame(s)/s held`; })()}</dd>
       <dt>Last frame decision</dt><dd>{state.lastReason ?? '—'} · {state.processing}</dd>
       <dt>Sharpness (640 px) / stream baseline / floor</dt><dd>{state.quality ? `${state.quality.sharpness} / ${state.quality.baseline ?? '—'} / ${state.quality.sharpness_floor}` : '—'}</dd>
       <dt>Brightness</dt><dd>{state.quality?.brightness ?? '—'}</dd>

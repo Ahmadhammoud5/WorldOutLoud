@@ -78,9 +78,15 @@ time.
    `https://<laptop-ip>:8443/dashboard/#pair=482913` once; the code is removed from
    the address immediately.) The phone stays paired until the laptop app restarts.
 5. Tick the agreement box, press **Start Camera**, and allow camera and microphone.
+   iPhone also asks to use **Motion & Orientation**: allow it. Only the camera's tilt
+   (degrees) and whether the phone is moving are sent. They let the laptop tell a wall
+   straight ahead from a white ceiling or the floor. If you refuse, everything else works,
+   but plain walls are warned about only when an approach was also seen in the image.
    The rear camera is used when the phone has one. You hear *"I'm listening"*.
-6. Keep the screen on while using it. Locking the phone or switching apps stops Live
-   and deletes the session; press Start Camera again when you return.
+6. The app keeps the screen on while Live runs (Safari 16.4 or later). Locking the phone or
+   switching apps stops Live and **deletes the session and everything it remembered**,
+   including text read earlier. If the app shows "Keep the screen on…", set Settings ›
+   Display & Brightness › Auto-Lock to Never while testing.
 7. Hold the phone with the back camera facing where you walk. The camera direction is
    **Automatic** by default: Safari/Chrome report the back camera as "environment", which
    enables named warnings ("a chair ahead", "a wall ahead"). Settings › Obstacle warnings
@@ -92,9 +98,18 @@ time.
    less well. Measured browser main-thread load in the walking replay (phone emulation):
    about 57% normally, 22.5% in Low Power Mode (docs/LIVE_STABILITY.md). Phone
    temperature itself cannot be measured from Safari.
-9. Settings › Developer tools › Frames shows what happens to the samples: how many were
-   analysed, not saved to memory by design, blurred but still checked, or lost because
-   the laptop was busy or the network failed. Please note these numbers when you test.
+9. Settings › Developer tools › Frames shows what happens to the samples:
+   - analysed, split into clear, motion-blurred, blurred, plain surface, overexposed (all
+     still checked for obstacles) and dark;
+   - not saved to memory by design;
+   - lost: laptop busy, network (including timeouts) or analysis failed;
+   - late: answered more than 3 s after capture;
+   - preview frames held.
+
+   "Camera preview" shows how many frames per second appear as a privacy mosaic while the
+   camera moves faster than the laptop's face check. "Screen awake / tilt sensor" shows
+   whether the screen lock and the tilt reading work. Please note these numbers when you
+   test.
 
 Remove the trusted certificate from the phone when the project is over
 (iPhone: Settings › General › VPN & Device Management; Android: Trusted credentials › User).

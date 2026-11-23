@@ -129,6 +129,10 @@ LOOM_WINDOW_MAX = 3.0
 EXPANDED = 1.05           # a reliable frame expanding at least this much is approach evidence for the flat-view cue
 FLAT_AFTER_EXPANSION = 3.0   # s: the view became one featureless surface this soon after measured expansion
 WARNING_GAP = 3.0          # s after a spoken named warning before another NEW object is named (no bursts)
+# One plain surface filling the view (surface.py, 2026-11-23 iPhone test: no warning walking at a white wall).
+PLAIN_CONFIRM = 2          # consecutive plain frames (about 0.8 s) before a warning
+PLAIN_REARM = 2.0          # s of a non-plain view before a new plain-surface situation can be warned about again
+PLAIN_CLOSING = 4.0        # s: the view still showed surroundings this recently (they left the view: closing in)
 # Body-part groups used to verify a detected person (COCO keypoint indices).
 BODY_GROUPS = {'head': (0, 1, 2, 3, 4), 'shoulders': (5, 6), 'hips': (11, 12), 'legs': (13, 14, 15, 16)}
 
@@ -159,6 +163,10 @@ SURFACE_PHRASES = {'wall': {'en': "Careful, there's a wall ahead.", 'fr': 'Atten
                             'ar': 'انتبه، يوجد باب أمامك.'},
                    'unknown': {'en': 'Careful, something is close ahead.', 'fr': 'Attention, quelque chose est proche devant vous.',
                                'ar': 'انتبه، يوجد شيء قريب أمامك.'},
+                   # A plain surface fills the level forward view (surface.py): "may", never a distance.
+                   'plain_surface': {'en': 'Careful, a wall or another plain surface may be right ahead.',
+                                     'fr': 'Attention, un mur ou une autre surface unie est peut-être juste devant vous.',
+                                     'ar': 'انتبه، قد يكون هناك جدار أو سطح أملس أمامك مباشرة.'},
                    # Camera direction not declared: no "ahead", no name (the view expands toward SOMETHING).
                    'close': {'en': 'Careful, something is close.', 'fr': 'Attention, quelque chose est proche.',
                              'ar': 'انتبه، يوجد شيء قريب.'}}
@@ -341,6 +349,11 @@ class AwarenessTracker:
         self.expanded_at: float | None = None   # last reliable expanding frame (approach evidence)
         self.close_surface_at: float | None = None
         self.inspecting_at: float | None = None   # a large held non-obstacle object (bottle, phone...) in view
+        # Plain surface filling the view (surface.py): consecutive plain frames, last textured view, warning state.
+        self.plain_run = 0
+        self.plain_last: float | None = None
+        self.textured_at: float | None = None
+        self.plain_armed = True
 
     def reset(self):
         self.tracks.clear()
@@ -353,16 +366,56 @@ class AwarenessTracker:
     def view_limited(self, captured_at, issue):
         """Record this frame's quality issue; return the issue only when the view has STAYED poor (else None).
 
-        Severe blur (below the absolute sharpness floor) and darkness count; motion blur from walking does not:
-        those frames are still analysed for obstacles."""
-        self.quality.append((captured_at, issue if issue in ('dark', 'blur') else None))
+        Severe blur (below the absolute sharpness floor), darkness, a plain surface filling the view and a dazzled
+        (overexposed) camera count; motion blur from walking does not: those frames are still analysed for obstacles."""
+        self.quality.append((captured_at, issue if issue in ('dark', 'blur', 'plain', 'bright') else None))
         while self.quality and captured_at - self.quality[0][0] > LIMITED_WINDOW:
             self.quality.popleft()
         poor = [t for t, i in self.quality if i]
         if not poor or captured_at - poor[0] < LIMITED_SPAN or len(poor) < LIMITED_SHARE * len(self.quality):
             return None
         recent = [i for _, i in self.quality if i]
-        return 'dark' if recent.count('dark') >= recent.count('blur') else 'blur'
+        return max(('dark', 'bright', 'plain', 'blur'), key=recent.count)   # ties: the more specific reason first
+
+    def plain_surface(self, captured_at, surface, pitch=None, moving=None, forward=False, language='en'):
+        """Warning when ONE plain surface fills the camera view (surface.analyse) and the evidence says it is in the
+        way: the camera points roughly level (motion sensor), or, without a tilt reading, approach was measured just
+        before (expanding view) or the phone is moving while its surroundings just left the view. Up/down: ceiling or
+        floor, never warned. One warning per situation (re-armed after PLAIN_REARM s of a non-plain view)."""
+        from backend.integration.surface import heading
+        view = (surface or {}).get('view')
+        if view != 'plain':
+            if view is None:
+                self.textured_at = captured_at
+            if self.plain_last is not None and captured_at - self.plain_last >= PLAIN_REARM:
+                self.plain_armed = True
+            self.plain_run = 0
+            return [], None
+        self.plain_run += 1
+        self.plain_last = captured_at
+        direction = heading(pitch)
+        if direction in ('up', 'down'):
+            return [], f'plain_{direction}'   # ceiling or floor (measured tilt): not an obstacle
+        closing = self.textured_at is not None and captured_at - self.textured_at <= PLAIN_CLOSING
+        expanded = self.expanded_at is not None and captured_at - self.expanded_at <= FLAT_AFTER_EXPANSION
+        evidence = (direction == 'level' and 'camera pointing level' or expanded and 'view expanded before'
+                    or (closing and moving) and 'moving, surroundings left the view' or None)
+        # Two independent cues (level camera AND the view measurably expanding just before) need no second frame: on
+        # real-photo approaches the view became plain only at the last step twice (evaluate_plain_surfaces.py).
+        needed = 1 if direction == 'level' and expanded else PLAIN_CONFIRM
+        if self.plain_run < needed or not evidence:
+            return [], 'plain_waiting' if evidence else 'plain_no_evidence'
+        if not forward or not self.plain_armed or (self.loom_announced is not None and captured_at - self.loom_announced <= LOOM_COOLDOWN):
+            return [], 'plain_already_warned' if not self.plain_armed or forward else 'plain_camera_direction_unknown'
+        self.plain_armed = False
+        self.loom_announced = captured_at   # shares the wall/door cooldown: no second "wall" warning for the same approach
+        alert = {'id': self.next_alert, 'label': 'plain_surface', 'direction': 'center', 'facing': 'forward', 'closer': True,
+                 'kind': 'plain_surface', 'priority': 'high', 'reason': f'plain surface fills the view ({evidence})',
+                 'text': SURFACE_PHRASES['plain_surface'][language if language in ('en', 'fr', 'ar') else 'en'],
+                 'language': language}
+        self.next_alert += 1
+        self.stats['alerts'] += 1
+        return [alert], 'plain_warned'
 
     def unusable(self, captured_at, issue, expansion=None, forward=False, language='en', namer=None):
         """Black/dark/blurred frame: no object observation; tracks age out instead of persisting.
@@ -764,6 +817,13 @@ NOTICES = {
     'limited_blur': {'en': "My view is blurry. Please hold the camera steady.",
                      'fr': 'Ma vue est floue. Tenez la caméra immobile, s’il vous plaît.',
                      'ar': 'الرؤية غير واضحة. ثبّت الكاميرا من فضلك.'},
+    # A plain surface or a dazzled camera fills the view for several seconds: what is ahead cannot be seen.
+    'limited_plain': {'en': "I can only see a plain surface. I can't see what is ahead.",
+                      'fr': 'Je ne vois qu’une surface unie. Je ne peux pas voir ce qu’il y a devant.',
+                      'ar': 'لا أرى سوى سطح أملس. لا أستطيع رؤية ما أمامك.'},
+    'limited_bright': {'en': "The light is too bright for me to see.",
+                       'fr': 'La lumière est trop forte, je ne vois rien.',
+                       'ar': 'الضوء قوي جدًا ولا أستطيع الرؤية.'},
     'limited_stalled': {'en': "I'm not getting new images. Please check the camera.",
                         'fr': 'Je ne reçois plus d’images. Vérifiez la caméra, s’il vous plaît.',
                         'ar': 'لا تصلني صور جديدة. تحقّق من الكاميرا من فضلك.'},

@@ -1,5 +1,9 @@
 # Live stability pass after the iPhone test (2026-11-23, evening)
 
+> **Follow-up (same night):** the next iPhone test still showed dropped frames while moving, no warning at a plain
+> white wall and a forgotten bottle label. Causes, changes and results:
+> [REAL_DEVICE_FIXES.md](REAL_DEVICE_FIXES.md).
+
 Branch `feature/web-responsive-ui`. Nothing here was validated on a physical iPhone. WorldOutLoud is a
 prototype and must not be relied on for independent navigation.
 

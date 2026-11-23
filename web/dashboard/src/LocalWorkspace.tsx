@@ -1,3 +1,4 @@
+import { requestMotionAccess } from './services/deviceMotion';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BackendSessionClient, type StoredFrame } from './services/backendServices';
 import { LocalRequestError, consumeLaunchCode, localRequest, onPhoneAddress, pairDevice, takePairCode } from './services/localSession';
@@ -86,6 +87,8 @@ export function LocalWorkspace({advanced,demo}:{advanced:()=>void;demo:()=>void}
 
   async function start() {
     if(busy || !consent || cleanupPending || document.hidden || access!=='ready')return;
+    // iOS grants the motion sensor (camera tilt: wall vs ceiling) only from this tap; refusal changes nothing else.
+    void requestMotionAccess();
     intent.current=true;setBusy(true);setError('');setStatus('Connecting to your local application…');
     const ticket=++action.current;
     const abort=new AbortController();operation.current=abort;
