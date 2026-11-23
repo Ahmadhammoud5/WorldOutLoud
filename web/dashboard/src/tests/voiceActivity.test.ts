@@ -9,8 +9,9 @@ it('segments one utterance from speech onset to trailing silence, keeping pre-ro
   expect(vad.process(noise(0.8))).toEqual([]);
   expect(vad.calibrated).toBe(true);
   const events = vad.process(join(noise(0.5), tone(1.2), noise(1.3)));
-  expect(events.map(e => e.type)).toEqual(['start', 'end']);
-  const end = events[1] as Extract<typeof events[number], { type: 'end' }>;
+  // 'pause': the first silence inside the question (the server starts preparing the view then).
+  expect(events.map(e => e.type)).toEqual(['start', 'pause', 'end']);
+  const end = events[2] as Extract<typeof events[number], { type: 'end' }>;
   expect(end.speechMs).toBeGreaterThanOrEqual(1100);
   expect(end.forced).toBe(false);
   // Speech plus pre-roll and ~300 ms of kept trailing silence, without the full pause.
@@ -109,4 +110,13 @@ it('supports push-to-talk through the same capture and reports denied permission
   await denied.start();
   expect(error).toHaveBeenCalledWith(expect.stringMatching(/permission denied/));
   expect(denied.state).toBe('off');
+});
+
+it('reports one pause per silence inside a real question, re-armed when speech resumes', () => {
+  const vad = new VoiceActivityDetector(RATE);
+  vad.process(noise(0.8));
+  const events = vad.process(join(tone(0.8), noise(0.4), tone(0.6), noise(1.3)));
+  expect(events.map(e => e.type)).toEqual(['start', 'pause', 'pause', 'end']);
+  // A click too short to be a question never reports a pause.
+  expect(vad.process(join(tone(0.25), noise(1.2))).map(e => e.type)).toEqual(['start', 'discard']);
 });

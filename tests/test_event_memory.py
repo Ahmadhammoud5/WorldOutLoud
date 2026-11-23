@@ -120,13 +120,13 @@ class RankingTests(unittest.TestCase):
 class AnswerTests(unittest.TestCase):
     def test_grounded_answers_quote_the_stored_text(self):
         answer = memory_answer(SIGNS[0], 'en', NOW, door_question=True)
-        self.assertEqual(answer, 'The sign on the door I saw about 9 minutes ago appeared to say: "ROOM 204 COMPUTER LAB".')
+        self.assertEqual(answer, 'About 9 minutes ago, I saw a sign on a door. It said "ROOM 204 COMPUTER LAB".')
         self.assertIn('« SALLE 112 BIBLIOTHÈQUE »', memory_answer(SIGNS[1], 'fr', NOW))
         self.assertIn('«غرفة ٣١٠ مختبر الفيزياء»', memory_answer(SIGNS[3], 'ar', NOW))
         unsure = memory_answer({**SIGNS[0], 'confidence': 0.75}, 'en', NOW)
         self.assertIn('not sure of every letter', unsure)
         # Without a detected door the sign is named neutrally: no door is claimed or denied.
-        self.assertTrue(memory_answer(SIGNS[2], 'en', NOW, door_question=True).startswith('The sign I saw about 6 minutes ago'))
+        self.assertEqual(memory_answer(SIGNS[2], 'en', NOW, door_question=True).split('.')[0], 'About 6 minutes ago, I saw a sign')
 
     def test_clarification_and_not_recorded(self):
         text = clarify([SIGNS[4], SIGNS[3]], 'en', NOW)

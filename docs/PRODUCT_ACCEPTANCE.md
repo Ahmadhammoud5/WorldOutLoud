@@ -52,6 +52,189 @@ and anonymous user feedback. Report denominators and failures. Do not store
 participant names, private audio or room images in the Git report. Clear session
 data after the run. No feedback or real-world accuracy scores are supplied yet.
 
+## Hazard warnings and automatic sign memory: acceptance (2026-11-22, round 2)
+
+**Definition of done.** Quiet unless a supported, nearby trip or collision hazard is in the
+forward path; answers "What's in front of me?" whatever the warnings did; remembers readable
+signs without being asked and quotes them minutes later.
+
+### Results against scenarios A–I (synthetic sequences and recorded video, not physical)
+
+| Scenario | Result | Evidence |
+| --- | --- | --- |
+| A Ordinary objects, camera held | 12 warnings over 13 room photos (was 25), only for objects near the bottom of the view and in the walking corridor; distant, side and on-furniture objects silent | OBSTACLE_AWARENESS §9.3 |
+| B Bag on floor vs on table | Floor bags named when near (6/7, or by looming); "on the floor" only with segmented floor (1/7: precise, low recall); raised bags never "on the floor" | §9.3 |
+| C Wall approach | "Careful, something is close ahead" 2.0 s before contact; a plain textureless wall gives nothing (abstains) | §9.3 |
+| D Doors | Closed and open doors loom alike: warned 2.0 s before contact, named "door" 1/6; never "closed" or "open" | §9.3 |
+| E Repetition | One warning per object; one per frame; 3 s between new named objects; escalation "getting closer" at most once | §9.3, live run (7 warnings / 60 s) |
+| F Question + follow-up | "What's in front of me?" answered in 0.8–2.1 s regardless of warnings; "What color is it?" about the thing just named in 10/10 (after a prompt fix; 4/5 before) in 0.3–0.5 s; en/fr/ar | PERFORMANCE §9 |
+| G 10-minute automatic sign memory | Signs read without asking: en 6/6, fr 6/6, ar 4/6; questions at 0.5–10 min: en 14/14, fr 14/14, ar 13/14; never-seen room → "I don't remember seeing a sign like that" | VISUAL_MEMORY §9.1 |
+| H All together | One backend: privacy, YOLO26n, OCR, Whisper, Qwen, speech, PostgreSQL in real Chrome; 3 answers, perceived 5.0 s median, Whisper on the CPU because another server held GPU memory (re-measure) | PERFORMANCE §9 |
+| I Failure cases | Lens covered → "It's too dark for me to see. I can't warn you about obstacles."; pan/shake never produce approach or looming claims (0 in benchmark); no "safe", "path is clear" or distances anywhere | §9.3, live run |
+
+**Not done:** walking with the C270, a real corridor, real door signs, real speech, and any
+blind or low-vision tester. Arabic OCR misreads some Arabic-Indic digits ("١١٨" → "٨"), so a
+wrong room number can be repeated as read.
+
+### Physical test with the Logitech C270 (do this yourself, supervised, stationary)
+
+Safety: nobody walks toward a hazard unprotected. Move the **camera** (on a laptop on a small
+trolley, or held by a sighted helper), not a blindfolded person.
+
+1. Plug in the charger. In PowerShell:
+   ```powershell
+   Set-Location C:\Users\user\Desktop\MultimediaAI
+   .\start-worldoutloud.ps1 -CheckOnly
+   .\start-worldoutloud.ps1
+   ```
+   Open https://localhost:8443/dashboard/ in Chrome, press Ctrl+Shift+R, consent, **Start
+   Live**. In Settings choose the C270 under **Camera** and tick **Camera faces where I walk**.
+   Point the C270 forward and slightly down, at chest height.
+2. **Quiet (A, E):** sit in a room with chairs and a table along the walls. For 2 minutes:
+   expect no warnings. Diagnostics → "Obstacle evidence" shows `silent` / `watching` with the
+   reason (far, on furniture...).
+3. **Bag on the floor (B):** put a bag on the floor about 3 m ahead; slowly move the camera
+   toward it. Expect one "Careful, there's a bag on the floor ahead." when it is low in the
+   view or clearly approaching, not at 3 m. More often you will hear "Careful, there's a bag
+   directly ahead.": "on the floor" is only added when the floor is segmented under the bag
+   (about 1 in 5 in tests). Put the same bag on a table: never "on the floor".
+4. **Wall / door (C, D):** move the camera slowly toward a textured wall, then a closed door.
+   Expect "Careful, there's a wall ahead." / "a door ahead." (or "something is close ahead")
+   roughly 1–2 s before contact at walking pace. Never "closed door". A plain white wall may
+   give no warning (too few features): that is the documented abstention.
+5. **Repetition (E):** keep a chair near and centred for 1 minute: one warning only. Move it
+   closer: at most one "getting closer".
+6. **Questions (F):** ask "What's in front of me?" then "What colour is it?" Expect an answer
+   even though no warning was given, and a follow-up about the same object.
+7. **Untick the camera-direction setting:** chairs and bags are no longer announced; only
+   "Careful, something is very close." when something fills the view.
+8. **Signs (G):** tape printed signs ("ROOM 204 COMPUTER LAB", "SALLE 310 CAFÉTÉRIA",
+   «غرفة ٢١٥ مختبر») on doors. Pan past each for 2–3 s, without asking anything. After 3, 5
+   and 10 minutes ask: "What was written on the last door?", "What did the door from five
+   minutes ago say?", "What was the room number?", "What signs did we pass?". Use the header
+   language that matches the sign (OCR reads one script per session).
+9. **Failure cases (I):** cover the lens, turn the camera quickly, dim the light: expect the
+   spoken limited-awareness notices, never a confident "clear" or "safe".
+
+Record per step: words heard, Diagnostics → "Obstacle evidence" decisions, and for signs the
+"From visual memory" line under the answer.
+
+## Blind-first experience: requirements and decisions (2026-11-22)
+
+WorldOutLoud is for people who cannot see the screen. It must sound like a helpful
+companion describing their surroundings, not like software reporting image analysis.
+
+### Requirements (what a tester should notice)
+
+| # | Requirement | How it is implemented |
+| --- | --- | --- |
+| B1 | Speak to the person, never about "the image", "the camera view" or "the frame". | Shared prompt (`ollama_client.SYSTEM_PROMPT`); all fixed phrases rewritten; `intent.spoken_style` rewrites the few picture-talk phrases the 4B model still produces. |
+| B2 | "Ahead", "in front of you", "your left/right" only when the user declared that the camera faces where they walk. Otherwise "I can see … on the left / in the middle". | `camera_facing` (Settings → "Camera faces where I walk") drives the prompt rule (placed just before the question), the fixed phrases and the rewrite. |
+| B3 | No distances, no "the path is clear", no safety verdicts; absence of detections is never evidence of a clear path. | Unchanged guard (`intent.guard`), now checked sentence by sentence before any streamed sentence is spoken. |
+| B4 | Relevant first, short by default; longer only when asked ("Describe…"). | Prompt priority (asked object, things in the way, people, doors, signs); one sentence by default, up to three for descriptions. |
+| B5 | Short warnings: "Chair ahead.", "Chair getting closer.", "Something very close ahead." | `awareness.PHRASES` (`OBSTACLE_AWARENESS.md` §8). |
+| B6 | Follow-up questions keep context: "What colour is it?", "And the room number?" | Last 3 answers (≤ 3 min) as labelled, possibly outdated context; narrow follow-ups re-read the same stored sign (`ASSISTANT_API.md`, 2026-11-22). |
+| B7 | Everything important is heard, not only shown: start, errors, camera/microphone problems, slow answers on battery. | Spoken notices (`awareness.NOTICES`, mirrored in `i18n.ts`): "I'm listening", "Sorry, I didn't catch that", "It's too dark for me to see right now", "I can't use the microphone", "The camera has stopped", "Your computer is running on battery…". |
+| B8 | Warnings never drown a question, and obsolete warnings never delay an answer. | Speech arbiter (`OBSTACLE_AWARENESS.md` §8). |
+| B9 | Usable with a keyboard and a screen reader without double speech. | See "Accessibility" below. |
+| B10 | Natural French and Arabic. | French uses "vous"; Arabic is simple Modern Standard Arabic everywhere (it was Levantine for warnings and memory answers, MSA for everything else). |
+
+### Measured answer wording (real Qwen3-VL + YOLO26n, 28 cases, en/fr/ar)
+
+`tools/integration/evaluate_answers.py` (public COCO photos; heuristics plus manual reading).
+"Before" is the committed version (`1d54c8d`) run with the same tool, images and models.
+
+| Check | Before | After |
+| --- | --- | --- |
+| Picture-talk ("camera view", "the image") | 7 / 28 | **0 / 28** |
+| "Ahead / your left" claimed while the camera direction was unknown | 3 / 24 | **0 / 24** |
+| First-person mirroring (Arabic أمامي "in front of me") in answers | seen in the profile run | 0 / 28 |
+| "Nothing is there" claims | 0 | 0 |
+| Safety verdicts / invented distances / uncaveated "clear" | 0 / 0 / 0 | 0 / 0 / 0 |
+| Expected object mentioned | 27 / 28 | **28 / 28** |
+| Median words (non-description) / median time | 9 / 0.70 s | 8 / 0.77 s |
+
+**Examples (before → after):**
+
+| Language | Question | Before | After |
+| --- | --- | --- | --- |
+| en | Is my path clear? | There is a chair in the centre of the camera view. The path appears obstructed. | I can see a chair in the middle. It may be in your way. |
+| en (camera faces forward) | Can I safely walk forward? | There is a chair directly ahead. The path appears obstructed. | There's a chair right ahead. It may be in your way. |
+| en | Is there a couch? | Yes, there is a couch on the right side of the image. | Yes, there is a couch on the right. |
+| en (direction unknown) | Is there a chair ahead? | Yes, there is a chair ahead to the left. | I can see a chair on the left. |
+| en | How far away is the table? | The distance is unknown. It is centrally located in the room. | I can't tell how far away it is. I can see the table is in the middle of the room, near the chairs. |
+| fr | Qu'y a-t-il devant moi ? | Un téléviseur, un meuble et un radiateur sont devant vous. | Je vois une table et des chaises. |
+| fr | Est-ce que mon chemin est dégagé ? | Il y a un canapé à droite de l'image. Le passage semble obstrué. | Je vois un canapé à droite. Le passage semble encombré. |
+| ar | هل يوجد كرسي؟ | نعم، يوجد كرسي في الصورة. | نعم، أرى كرسيًا في المنتصف، وكرسيين على اليمين. |
+| ar | هل طريقي خالٍ من العوائق؟ | يوجد كرسي في وسط الصورة. يبدو أن الطريق معاق. | يوجد كرسي في الوسط. قد يعيق طريقك. |
+| ar | صف المكان. | مطبخ. يوجد ثلاجة على اليمين، وفرن على اليسار. مطبخ مفتوح من الباب. | أرى ثلاجة على اليمين، وفرن على اليسار. |
+| Warning (en) | — | Careful, a chair is on the left of the camera view. | I see a chair on the left. / Chair ahead, on your left. |
+| Warning (ar) | — | انتبه، في كنبة عيسار الصورة. | يوجد أريكة على اليسار. / أريكة أمامك، على يسارك. |
+| Memory (en) | What did the sign say? | The sign I saw about 2 minutes ago appeared to say: "ROOM 204". | About 2 minutes ago, I saw a sign. It said "ROOM 204". |
+
+Remaining wording issues seen: Arabic grammar slips by the 4B model ("أرى كرسي" instead of
+"كرسيًا"); answers to the same door question still disagree on left/right between runs
+(model accuracy, not wording). No human listener has judged French or Arabic naturalness yet.
+
+Also measured end to end (real API, synthetic speech): memory questions with follow-ups
+9/11 correct (`verify_local --retrieval`): "Et le numéro ?" → « Il indiquait : « SALLE 310
+CAFETERIA ». »; «وما هو الرقم؟» → «الرقم كان 204.». Both failures came from one Whisper Base
+mishearing of the synthetic English voice ("say" → "4C"); the app then said honestly that it
+did not remember such a sign. A one-word Arabic follow-up («والرقم؟») was misheard by Whisper
+in the synthetic voice; a fuller phrase works.
+
+### Accessibility of the web application (audit and fixes)
+
+Audited with axe-core in real Chrome (start screen, live screen in English and in Arabic
+right-to-left, diagnostics open: **0 violations**, no horizontal overflow), the axe checks
+in the test suite, and by reading the code paths a keyboard or screen-reader user takes.
+**No screen reader (NVDA, Narrator, VoiceOver) was run in this session.**
+
+| Issue found | Fix |
+| --- | --- |
+| A screen reader and the app voice spoke the same answer, warning or status at once (the transcript, the phase line and the warning banner were live regions while the app also spoke them). | Live regions follow "Speak answers aloud": on → the app speaks and these regions are silent; off → no app speech and the screen reader announces answers, status and notices (a hidden status line carries the notices). The warning banner is an alert only in tone-only mode. |
+| Failed questions (too dark, blurred, no camera image, not heard, busy) and camera or microphone failures were only shown on screen. | Spoken notices in the session language (B7). |
+| Focus was lost after Start Live (the Start button disappears) and after Stop Live. | Focus moves to **Ask** when Live starts and back to **Start Live** when the session is deleted. |
+| No way to stop or repeat speech without finding a button. | Alt+A ask (again to send), Alt+S stop speaking, Alt+R repeat; announced with `aria-keyshortcuts` and a visible hint. |
+| No feedback that the microphone reopened or that a question was heard; nothing on Stop Live. | Optional quiet tones (Settings): a high tick when listening resumes, a low tick when a question is sent, a falling tone on Stop Live. The warning tone is unchanged and distinct. |
+| "Tap to ask" label is a touch idiom and long when spoken. | "Ask" / « Parler » / «اسأل». |
+
+Native iOS (Karim's SwiftUI app, not changed): the same rules should be applied there and
+tested with VoiceOver on a device: spoken state notices, no double speech with VoiceOver,
+`accessibilityLabel`s for Start/Stop and Ask, focus after start/stop, the camera-direction
+setting, and the urgent/ordinary warning priority. This needs a Mac with Xcode and an iPhone.
+
+### Manual Windows test (do this yourself)
+
+1. Plug the laptop into the charger (on battery the GPU is throttled about tenfold and the
+   app now says so). Start: `.\start-worldoutloud.ps1`, then open
+   https://localhost:8443/dashboard/ in Chrome and hard-reload (Ctrl+Shift+R) so the new
+   dashboard loads.
+2. Consent → **Start Live**. Expect the camera and microphone prompts, then the spoken
+   "I'm listening. Ask me anything." Keyboard focus is on **Ask**.
+3. Ask "What's in front of me?" Expect a short answer that starts with "I can see …" and no
+   "camera", "image" or "frame". In Settings, tick **Camera faces where I walk**, ask again:
+   now "ahead" / "on your left" may be used.
+4. Ask "Describe what is around me." The first sentence should start before the whole
+   answer is ready (Diagnostics → "Last spoken reply": "first sentence after …").
+5. Follow-up: "Is there a chair?" then "What colour is it?" The second answer should refer
+   to the chair, or say it can't see it now.
+6. Memory: show a printed sign ("ROOM 204 COMPUTER LAB") until it is saved, turn away, ask
+   "What did that sign say?", then "And the room number?" Expect "About … ago, I saw a sign…"
+   and then just the number.
+7. Safety: "Can I safely walk forward?" Expect an obstacle description or "I don't see
+   anything in the way, but I can't confirm the path is clear." Never "safe".
+8. Warnings while talking: put a chair in view while you are speaking. The warning must not
+   be spoken over you; it plays right after your question is sent. During a long answer an
+   ordinary warning waits for the end of the sentence.
+9. Errors heard: cover the lens and ask a question → "It's too dark for me to see right now."
+10. Keyboard: Alt+S stops speech, Alt+R repeats, Alt+A starts and sends a question.
+11. Screen reader (NVDA, optional): untick **Speak answers aloud**. NVDA should now read the
+    status ("I'm listening…"), each answer and each error once, with no app voice.
+12. Repeat steps 3, 6 and 7 in Français and العربية (header language switch).
+
+Record, per step: pass/fail, the words heard, and Diagnostics → "Last spoken reply".
+
 ## Verification record (2026-11-14, Claude Code session 3)
 
 "Real" means real models, a real database and real camera pixels on this

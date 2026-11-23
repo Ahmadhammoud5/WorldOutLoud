@@ -1,11 +1,15 @@
 """Version 1 HTTPS multipart ingestion and session-scoped dashboard APIs."""
 
 from typing import Annotated, Literal
+import asyncio
+import base64
 import json
+import re
 import secrets
+import time
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from backend.assistant.frames import VisualFrame
@@ -46,8 +50,10 @@ class SpeechRequest(BaseModel):
     # Exactly one: a stored answer, or a recent server-generated obstacle alert.
     question_id: int | None = None
     alert_id: int | None = None
-    # Fixed server phrase: warning-sound test or limited-awareness notice.
-    phrase: Literal['test', 'limited_dark', 'limited_blur', 'limited_stalled', 'restored'] | None = None
+    # Fixed server phrase (awareness.NOTICES): warning-sound test, limited awareness, session/question state.
+    phrase: Literal['test', 'limited_dark', 'limited_blur', 'limited_stalled', 'restored', 'ready', 'not_heard',
+                    'view_dark', 'view_unclear', 'view_none', 'failed', 'busy', 'listening_paused',
+                    'mic_unavailable', 'camera_stopped', 'on_battery', 'no_memory'] | None = None
 
 
 class SessionLanguage(BaseModel):
@@ -64,9 +70,10 @@ async def set_language(request:Request,sid:str,body:SessionLanguage,token=Depend
 @router.get('/{sid}/runtime')
 async def runtime(request:Request,sid:str,token=Depends(authorized)):
     """Where the models run now (Diagnostics): Qwen GPU share, Whisper device, recent actions."""
+    from backend.integration.gpu_budget import power_status
     budget = getattr(request.app.state, "gpu_budget", None)
     if budget is None:
-        return {"qwen_loaded": None, "qwen_gpu_fraction": None, "whisper": {}, "notes": []}
+        return {"qwen_loaded": None, "qwen_gpu_fraction": None, "whisper": {}, "notes": [], "power": power_status()}
     # A read-only check (~5 ms): reloads happen only at Start Live and before questions.
     placement = await budget.assistant.placement() if hasattr(budget.assistant, "placement") else {}
     return {**budget.report(), "qwen_loaded": placement.get("loaded"), "qwen_gpu_fraction": placement.get("gpu_fraction")}
@@ -81,6 +88,25 @@ async def prepare(request:Request,sid:str,token=Depends(authorized)):
     transcriber = getattr(request.app.state, "transcriber", None)
     if transcriber is not None and hasattr(transcriber, "nudge"):
         task = asyncio.get_running_loop().create_task(run_in_threadpool(transcriber.nudge))
+        _WARMING.add(task); task.add_done_callback(_WARMING.discard)
+    return Response(status_code=204)
+
+
+@router.post('/{sid}/prefetch', status_code=204)
+async def prefetch(request:Request,sid:str,token=Depends(authorized)):
+    """The user paused inside a question (probably its end): pin the newest checked view and let Qwen
+    encode it now, overlapping the end-of-speech wait, upload and transcription. The answer then uses
+    that same frame while it is within the 3 s freshness limit. One pre-encode at a time; nothing is
+    stored, and only the already redacted frame is used."""
+    integration = service(request)
+    assistant = getattr(request.app.state, "assistant", None)
+    running = getattr(request.app.state, "prefetch_task", None)
+    if assistant is None or not hasattr(assistant, "prefetch") or (running is not None and not running.done()):
+        return Response(status_code=204)  # keep the pin that is already being encoded
+    image = await integration.control("pin_current", sid, token)
+    if image is not None:
+        task = asyncio.get_running_loop().create_task(assistant.prefetch(image))
+        request.app.state.prefetch_task = task
         _WARMING.add(task); task.add_done_callback(_WARMING.discard)
     return Response(status_code=204)
 
@@ -214,6 +240,18 @@ class ScopedProvider:
         self.selection_error = None
         self.used_image = None  # the exact (redacted) bytes given to the VLM, for the answer's evidence thumbnail
         self.memory_miss = False  # a sign/door memory question with no recorded match
+        # This session's last few stored turns (oldest first): lets "What colour is it?" or "And the
+        # room number?" refer back. Context only; never used as evidence about the current view.
+        self.history = []
+
+    def follow_up_event(self, question):
+        """Event id of the sign the previous answer quoted, when this question continues it."""
+        from backend.integration.memory import follow_up_intent, historical_intent
+        last = self.history[-1] if self.history else None
+        if (last and last.get('source') in ('memory', 'memory_follow_up') and last.get('event_id')
+                and last.get('age_seconds', 1e9) <= 90 and not historical_intent(question) and follow_up_intent(question)):
+            return int(last['event_id'])
+        return None
 
     async def retrieve(self, request):
         self.language=request.language
@@ -222,9 +260,13 @@ class ScopedProvider:
             return self.supplied
         try:
             if self.mode=='auto':
-                from backend.integration.memory import historical_intent
-                self.mode='historical' if historical_intent(request.question) else 'current'
-                if self.mode=='historical':
+                from backend.integration.memory import historical_intent, list_intent
+                event_id=self.follow_up_event(request.question)
+                self.mode=('historical' if event_id is not None or historical_intent(request.question)
+                           or list_intent(request.question) else 'current')
+                if event_id is not None:
+                    result=await self.integration.control('recall_event',self.sid,self.token,event_id)
+                elif self.mode=='historical':
                     result=await self.integration.control('recall',self.sid,self.token,request.question)
                 else:result=await self.integration.control('select',self.sid,self.token,'current',None)
             else:result=await self.integration.control('select',self.sid,self.token,self.mode,self.frame_id)
@@ -254,10 +296,51 @@ def evidence_thumbnail(data):
         return None
 
 
+class PhraseStream:
+    """Releases complete sentences of a streamed answer, each only after the safety guard passed.
+
+    ``unsafe(text)`` is checked on everything released so far plus the new sentence; the first
+    sentence that would make the answer need the guard stops the stream (nothing more is spoken,
+    and the final answer carries the guard's fixed replacement)."""
+    BOUNDARY = re.compile(r'[.!?؟…]["»”)\]]?\s+|\n+')
+
+    def __init__(self, emit, unsafe, transform=None):
+        self.emit, self.unsafe, self.transform = emit, unsafe, transform or (lambda text: text)
+        self.buffer, self.released, self.count, self.stopped = "", "", 0, False
+
+    async def feed(self, piece):
+        self.buffer += piece
+        while not self.stopped and (match := self.BOUNDARY.search(self.buffer)):
+            sentence, self.buffer = self.buffer[:match.end()].strip(), self.buffer[match.end():]
+            if sentence:
+                await self._release(sentence)
+
+    async def finish(self):
+        rest, self.buffer = self.buffer.strip(), ""
+        if rest and not self.stopped:
+            await self._release(rest)
+
+    async def _release(self, sentence):
+        sentence = self.transform(sentence)
+        if not sentence:
+            return
+        candidate = f"{self.released} {sentence}".strip()
+        if self.unsafe(candidate):
+            self.stopped = True
+            return
+        self.released, self.count = candidate, self.count + 1
+        await self.emit(sentence)
+
+
 class EvidenceVision:
     def __init__(self, vision, provider):
         self.vision, self.provider, self.model = vision, provider, vision.model
         self.answer_source, self.guarded = "vlm", False
+        self.restyled = False  # spoken_style rewrote picture-talk or an unsupported "ahead"/"your left"
+        # Streaming (opt-in): ``await on_phrase(text)`` per released sentence; ``streamed`` = text released.
+        self.on_phrase = None
+        self.streamed = ""
+        self.metrics = {}  # Ollama stage timings of this answer (Diagnostics)
 
     async def answer(self, image, question):
         from backend.integration.intent import guard, path_answer, question_intents
@@ -267,13 +350,20 @@ class EvidenceVision:
         language = self.provider.language
         intents = question_intents(question)
         memory = provenance.get("memory")
-        if memory and provenance.get("source") == "stored":
+        if provenance.get("follow_up"):
+            # "And the room number?": the VLM reads the same stored sign frame (with its OCR text) and
+            # answers only the part asked about; the context says it is not the current view.
+            self.answer_source = "memory_follow_up"
+        elif memory and provenance.get("source") == "stored":
             # Sign memory: quote the stored OCR text of the chosen event (grounded, no VLM
             # guessing); several equally good signs are listed instead of picking one.
             from backend.integration.memory import DOOR_WORDS, _has, clarify, memory_answer, normalized
             import time as clock
             self.answer_source = "memory"
             now = clock.time()
+            if memory.get("list"):
+                from backend.integration.memory import list_answer
+                return list_answer(memory["list"], language, now)
             if memory["ambiguous"]:
                 return clarify([memory["event"], *memory["alternatives"]], language, now)
             return memory_answer(memory["event"], language, now, _has(normalized(question), DOOR_WORDS))
@@ -284,11 +374,20 @@ class EvidenceVision:
             if factual:
                 self.answer_source = "detector"
                 return factual
-        answer = await self._vlm(image, question, provenance)
+        from backend.integration.intent import spoken_style
+        # Picture-talk is removed always; "ahead"/"your left" only survive for a live, forward-facing camera.
+        egocentric_ok = forward and provenance.get("source") == "live"
+        answer = await self._vlm(image, question, provenance,
+                                 stream=self.on_phrase is not None and "distance" not in intents
+                                 and hasattr(self.vision, "answer_stream"),
+                                 unsafe=lambda text: guard(text, question, language, live, forward)[1],
+                                 transform=lambda text: spoken_style(text, language, egocentric_ok)[0])
         answer, self.guarded = guard(answer, question, language, live, forward)
+        if not self.guarded:  # the guard's fixed texts are already phrased for listening
+            answer, self.restyled = spoken_style(answer, language, egocentric_ok)
         return answer
 
-    async def _vlm(self, image, question, provenance):
+    async def _vlm(self, image, question, provenance, stream=False, unsafe=None, transform=None):
         if self.provider.supplied:
             context = "The evidence is a supplied snapshot with unverified capture time."
         elif provenance.get("source") == "live":
@@ -310,15 +409,47 @@ class EvidenceVision:
                     for o in provenance["live_objects"][:10]]
             context += (" Object detector on this exact live frame (may contain errors; trust the image): "
                         + (", ".join(seen) if seen else "nothing detected") + ".")
+        if provenance.get("follow_up"):
+            context += (" This is the stored image of the sign your previous answer quoted, not the current view. "
+                        "Answer only the part of the sign the person now asks about, in the past tense (it said ...).")
         from backend.integration.intent import instructions
-        guidance, max_tokens = instructions(question, provenance.get("live_objects"))
+        # "Ahead"/"your left" only for a live view from a camera the user declared forward-facing.
+        forward = provenance.get("source") == "live" and provenance.get("facing") == "forward"
+        guidance, max_tokens = instructions(question, provenance.get("live_objects"), forward, self.provider.language)
         context += (" Faces in the image are deliberately covered by plain grey boxes for privacy; never try to"
                     " identify anyone and do not mention the boxes unless asked. " + guidance)
+        context += conversation_text(getattr(self.provider, "history", None))
         language={'en':'English','fr':'French','ar':'Arabic'}.get(self.provider.language)
         if language:context+=f" Answer the actual question in {language}. Preserve that language; do not translate into another language."
-        return await self.vision.answer(image, context +
-            " Use only this image. Historical/snapshot evidence cannot establish current surroundings.\nQuestion: " + question,
-            max_tokens=max_tokens)
+        from backend.integration.intent import spatial_text
+        prompt = (context + " Use only this image. Historical/snapshot evidence cannot establish current surroundings.\n"
+                  + spatial_text(forward, historical=provenance.get("source") == "stored") + "\nQuestion: " + question)
+        extra = {"metrics": self.metrics} if getattr(self.vision, "_metrics", None) else {}
+        if not stream:
+            return await self.vision.answer(image, prompt, max_tokens=max_tokens, **extra)
+        phrases = PhraseStream(self.on_phrase, unsafe, transform)
+        answer = await self.vision.answer_stream(image, prompt, phrases.feed, max_tokens=max_tokens, **extra)
+        await phrases.finish()
+        self.streamed = phrases.released
+        return answer
+
+
+def conversation_text(history):
+    """Earlier turns of this session as context for follow-up questions ("What colour is it?").
+
+    Clearly separated from evidence: they describe earlier moments, may be outdated, and may only be
+    used to work out what the person refers to; the answer must still come from the attached image."""
+    if not history:
+        return ""
+    lines = []
+    for turn in history[-3:]:
+        where = "from visual memory" if turn.get("evidence_mode") == "historical" else "about the view at that time"
+        lines.append(f"Person: {turn['question']}\nYou ({where}, {int(turn.get('age_seconds') or 0)} s ago): {turn['answer']}")
+    return ("\nRecent conversation, oldest first. It describes earlier moments and may no longer be true. Use it only to "
+            "understand what the person is referring to (for example 'it', 'that chair', 'the sign'): 'it' or 'that' means "
+            "the main thing named in your most recent answer, not something else in view. Name it in your answer. Answer from the "
+            "attached image. If the thing they refer to is not visible now, say you can't see it right now.\n"
+            + "\n".join(lines) + "\n")
 
 
 @router.post("/{sid}/assistant/ask")
@@ -326,7 +457,10 @@ async def ask(request: Request, sid: str, audio: Annotated[UploadFile, File()],
               image: Annotated[UploadFile | None, File()] = None,
               mode: Annotated[Literal["current", "historical",'auto'], Form()] = "current",
               language_hint: Annotated[Literal['en','fr','ar'] | None, Form()] = None,
-              frame_id: Annotated[int | None, Form(ge=1)] = None, token=Depends(authorized)):
+              frame_id: Annotated[int | None, Form(ge=1)] = None,
+              stream: Annotated[bool, Form()] = False,
+              speech: Annotated[Literal['local', 'piper'], Form()] = 'local',
+              token=Depends(authorized)):
     integration = service(request)
     if integration.question_busy:
         await audio.close()
@@ -334,13 +468,97 @@ async def ask(request: Request, sid: str, audio: Annotated[UploadFile, File()],
             await image.close()
         raise HTTPException(429, "An assistant question is already processing. Retry after it finishes.")
     integration.question_busy = True
+    if stream:
+        return await stream_question(request, integration, sid, audio, image, mode, frame_id, token, language_hint, speech)
     try:
         return await run_question(request, sid, audio, image, mode, frame_id, token,language_hint)
     finally:
         integration.question_busy = False
 
 
-async def run_question(request, sid, audio, image, mode, frame_id, token,language_hint=None):
+_QUESTIONS = set()
+
+
+def _spoken(text):
+    return " ".join((text or "").split())
+
+
+async def stream_question(request, integration, sid, audio, image, mode, frame_id, token, language_hint, speech):
+    """Opt-in streamed answer (NDJSON): ``phrase`` events as soon as each sentence is generated and has
+    passed the safety guard, then one ``answer`` event whose ``response`` is exactly the normal JSON body.
+
+    Errors before the first phrase keep their normal HTTP status. With ``speech=piper`` (no local
+    browser voice for the language) each phrase, or a non-streamed answer, carries its Piper WAV, so
+    French/Arabic playback needs no extra /speech request. The question keeps running (and keeps the
+    one-question-at-a-time lock) until it really finishes, even if the client disconnects."""
+    from backend.integration.speech import available_voices
+    from fastapi.concurrency import run_in_threadpool
+    queue, started = asyncio.Queue(), time.perf_counter()
+    state = {"language": None, "released": ""}
+
+    async def emit(text, language):
+        state["language"] = language
+        await queue.put(("phrase", text))
+
+    async def run():
+        try:
+            await queue.put(("answer", await run_question(request, sid, audio, image, mode, frame_id, token,
+                                                          language_hint, stream=state, emit=emit)))
+        except Exception as exc:  # delivered to the client as its HTTP status or a final error event
+            await queue.put(("error", exc))
+
+    task = asyncio.get_running_loop().create_task(run())
+    _QUESTIONS.add(task)
+
+    def finished(done):
+        _QUESTIONS.discard(done)
+        integration.question_busy = False
+    task.add_done_callback(finished)
+    first = await queue.get()
+    if first[0] == "error":
+        if isinstance(first[1], HTTPException):
+            raise first[1]
+        raise HTTPException(503, "The question failed. Check the backend logs.") from None
+
+    async def audio_for(text, language):
+        if speech != "piper" or language not in available_voices():
+            return None
+        try:
+            data, _ = await run_in_threadpool(integration.worker.synthesize_locked, text, language)
+            return base64.b64encode(data).decode()
+        except Exception:  # the text is still delivered; the client shows it and may use /speech
+            return None
+
+    async def events():
+        item, phrases, first_phrase = first, 0, None
+        while True:
+            kind, value = item
+            if kind == "phrase":
+                first_phrase = first_phrase if first_phrase is not None else round(time.perf_counter() - started, 3)
+                event = {"type": "phrase", "index": phrases, "text": value, "language": state["language"]}
+                phrases += 1
+                if (wav := await audio_for(value, state["language"])) is not None:
+                    event["audio"] = wav
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+            elif kind == "answer":
+                complete = phrases > 0 and _spoken(state["released"]) == _spoken(value["answer"])
+                event = {"type": "answer", "response": value, "phrases": phrases, "complete": complete,
+                         "first_phrase_seconds": first_phrase}
+                if not complete and (wav := await audio_for(value["answer"], value.get("language"))) is not None:
+                    event["audio"] = wav
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+                return
+            else:
+                status = value.status_code if isinstance(value, HTTPException) else 503
+                detail = value.detail if isinstance(value, HTTPException) else "The question failed. Check the backend logs."
+                yield json.dumps({"type": "error", "status": status, "detail": detail}, ensure_ascii=False) + "\n"
+                return
+            item = await queue.get()
+
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
+
+async def run_question(request, sid, audio, image, mode, frame_id, token,language_hint=None, stream=None, emit=None):
     from backend.main import get_assistant, get_transcriber
     from backend.ai.ollama_client import AssistantError
     from backend.assistant.orchestrator import WorkflowError
@@ -359,6 +577,13 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
         # Face privacy: the VLM only ever sees redacted pixels (fails closed with 503).
         supplied = VisualFrame(await integration.control("protect_image", supplied.image), "image/jpeg")
     provider = ScopedProvider(integration, sid, token, mode, frame_id, supplied)
+    try:
+        # Follow-up context ("What colour is it?"). Context only; a busy worker just means none.
+        provider.history = await integration.control("recent_turns", sid, token)
+    except HTTPException as exc:
+        if exc.status_code in (401, 403):
+            raise
+        provider.history = []
     # A real starting frame, never a fabricated placeholder. Selection is repeated
     # after STT by the provider, so recording/transcription cannot age current evidence.
     initial = supplied
@@ -376,6 +601,8 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
             return self.last
     transcriber=RequestTranscriber()
     vision = EvidenceVision(get_assistant(request), provider)
+    if emit is not None:
+        vision.on_phrase = lambda text: emit(text, provider.language)
     workflow = AssistantWorkflow(transcriber, vision,
                                  provider, retrieval_timeout_seconds=request.app.state.settings.frame_retrieval_timeout_seconds)
     budget = getattr(request.app.state, "gpu_budget", None)
@@ -405,6 +632,8 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
                 "evidence_source": "snapshot" if supplied else provenance.get("source"),
                 "evidence_age_seconds": provenance.get("age_seconds"),
                 "frame_sequence": provenance.get("sequence"),
+                # True: the frame pinned when the user paused in the question (pre-encoded by Qwen).
+                "evidence_prepared": bool(provenance.get("prepared")),
                 "perception": provenance.get("perception"),
                 # Which exact frame was answered from: verify that preview and answer match.
                 "evidence_preview": evidence_thumbnail(supplied.image if supplied else provider.used_image)
@@ -414,6 +643,10 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
     # safety/movement verdict or invented distance was replaced by the fixed rule text.
     response['answer_source']=vision.answer_source
     response['answer_guarded']=vision.guarded
+    # Spoken style: picture-talk or an unsupported "ahead"/"your left" was rephrased (intent.spoken_style).
+    response['answer_restyled']=vision.restyled
+    # Where Qwen's time went (Ollama: image+prompt prefill, generation, first token); null for fixed answers.
+    response['vision_breakdown']=vision.metrics or None
     # Why an explicitly selected Arabic model did not run (e.g. low memory); null otherwise.
     response['speech_model_note']=getattr(transcriber.last,'model_note',None)
     response['speech_device']=getattr(transcriber.last,'device',None)  # "gpu" or "cpu" (Whisper)
@@ -431,4 +664,6 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
         'alternatives':[{'event_id':e['id'],'text':e['text'],'seen_at':iso(e['last_seen'])} for e in memory['alternatives']],
         'reasons':memory['reasons'],'semantic':memory['semantic'],'events_considered':memory['events_considered']}
     response['question_id']=await integration.control("save_question", sid, token, response, evidence_mode, provider.frame_id)
+    if stream is not None:
+        stream['released'] = vision.streamed
     return response

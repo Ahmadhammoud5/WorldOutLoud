@@ -301,3 +301,137 @@ unit tests only, because the rerun's synthetic camera failed to start.
   - `WOL_HF_LENIENT=1`: report instead of assert.
 - **Each answer records:** server stage times, Whisper device and Qwen GPU share
   (no transcript text).
+
+## 8. Spoken replies: where the time really goes, and what changed (2026-11-22)
+
+**Setup.** Same laptop. Real backend with the full system: YOLO26n, YuNet + pose privacy,
+PaddleOCR, PostgreSQL (disposable schema), Whisper on the GPU, Qwen3-VL 4B (Ollama), Piper.
+Real Chrome on the GPU with its synthetic camera and a synthetic microphone file (the
+consented English recording, Piper French/Arabic questions, or a Windows-voice question).
+**Before** is the committed version (`1d54c8d`) run from an export of that commit with the
+same harness, models and machine. No physical microphone, speaker or camera was used.
+
+### 8.1 Battery power (found first)
+
+At the start of the session the laptop was on battery. Qwen generated about **4.5 tokens/s**
+and a new camera frame took about **11 s** to encode; answers took 3–27 s. On mains power the
+same calls took 0.2–2.3 s. The app now reports the power source (`GET /runtime` →
+`power`, Diagnostics → Power) and says once per session: "Your computer is running on
+battery, so my answers may be slow. Plug in the charger for faster answers."
+
+### 8.2 Root cause on mains power: encoding each new frame
+
+`tools/integration/profile_vlm.py` and the new per-answer `vision_breakdown` (Ollama's own
+stage timings) show:
+
+| Measurement | Result |
+| --- | --- |
+| Qwen prefill for a **new** camera frame | **1.6–2.0 s** (warm or idle GPU alike) |
+| Same frame already seen by Ollama | 0.03–0.12 s (Ollama caches image encodings) |
+| Image width 640 / 960 / 1280 px | same ~1,500 prompt tokens: Ollama normalises the size, so smaller uploads do not help |
+| Generation, short answer (8–12 tokens) | 0.2–0.4 s; long Arabic answer (24–37 tokens) 0.8–1.3 s |
+| Whisper on the GPU | 0.13–0.4 s (Arabic Small 0.4–0.9 s) |
+| CPU load from the frame pipeline | not the cause: Qwen was as fast under a 16-process CPU load |
+
+Every spoken question carries a brand-new frame, so 1.6–2.0 s of every answer was image
+encoding. Earlier documents' "1.07 s" figures were measured on frames Ollama had already seen.
+
+### 8.3 Changes
+
+1. **Pre-encode the view when the user pauses.** The voice detector reports the first
+   240 ms of silence inside a real question. The browser calls `POST /sessions/{id}/prefetch`;
+   the server pins the newest privacy-checked frame and lets Qwen encode it while the
+   end-of-speech wait (0.8 s), upload and Whisper run. The answer uses that frame while it is
+   within the existing 3 s freshness limit (`evidence_prepared: true`). One pre-encode at a
+   time. Measured: prefill per answer 1.7–1.9 s → **0.19–0.41 s**. Because the pre-encode
+   starts only ~0.9 s before Qwen is called, the question still waits ~0.8–1.3 s for it; the
+   net Qwen time fell from 2.3–2.8 s to 1.3–2.1 s.
+2. **Streamed sentences** (`stream=true`, NDJSON). Each sentence is spoken as soon as it is
+   generated and has passed the safety guard. This matters for descriptions (3 sentences);
+   for one-sentence answers the first sentence is the whole answer.
+3. **Piper audio delivered with the answer** for French/Arabic (no separate `/speech`
+   request): answer-to-sound 0.40 s → 0.07 s (fr), 0.88 s → 0.07 s (ar).
+4. **No wait for the in-flight camera upload** before sending a question (the server already
+   serializes them): 0.02–0.6 s removed.
+5. **Audio priority** (`OBSTACLE_AWARENESS.md` §8): an ordinary warning no longer delays an
+   answer by more than one sentence, and obsolete warnings (> 4 s) are dropped.
+
+**Not done, and why:**
+- **Pre-encoding at the start of speech** would hide the whole 1.6–2.0 s, but the answer
+  would then describe the view from when the user *started* asking (up to ~2.8 s old). Kept
+  for a decision.
+- **A shorter end-of-speech wait** (0.8 s) risks cutting people off; unchanged.
+- **A smaller vision model**: not benchmarked this session (`AI_MODELS_AND_COMPARISONS.md`).
+- **Barge-in** (talking over the app): not safe with laptop speakers without echo testing;
+  Alt+S / Stop speaking instead.
+
+### 8.4 Before / after (perceived = end of speech → first sound, includes the 0.8 s end wait)
+
+Medians per question; "server" = upload + transcription + selection + Qwen as reported by
+the server. Small samples (n in brackets); synthetic microphone and camera.
+
+| Run | Perceived | Server | Qwen | Answer → sound |
+| --- | --- | --- | --- | --- |
+| fr, before (n=9) | 3.76 s (max 4.15) | 2.42 s | 2.0–2.5 s | 0.40 s |
+| fr, after (n=10) | **3.58 s** (max 3.71) | **2.28 s** | 1.3–2.1 s | **0.07 s** |
+| ar, before (n=6) | 7.76 s (max 10.9) | 5.12 s | 2.1–6.8 s | 0.88 s |
+| ar, after (n=5) | **5.29 s** (max 13.3*) | **3.21 s** | 2.0–3.2 s | **0.07 s** |
+| en recording, before (n=2) | 5.35 s | 3.95 s | 2.7–3.4 s | 0.33 s |
+| en recording, after (n=2) | 6.67 s (one 10.1 s*) | 6.16 s | 2.2 / 9.2 s* | −0.6 s (first sentence before the answer was complete) |
+| en "Describe…", before (n=2) | 4.67 s | 3.25 s | 2.6–3.2 s | 0.28 s |
+| en "Describe…", **faces video with many warnings**, before, 4 min (n=4) | 6.36 s (max 8.08) | 3.44 s | 1.7–4.2 s | 1.37 s (max 3.4) |
+| same, **after** (n=8) | **3.33 s** (max 4.15) | **2.05 s** | first sentence released at 1.6 s | **0.44 s** (max 1.7) |
+| 10-minute session, after, faces video, "Describe…" (21 answers; warnings still ahead of answers) | 5.72 s (max 9.5) | 2.23 s (p95 5.5) | prefill 0.41 s median | 0.88 s (max 4.5) → led to "answers before ordinary warnings" |
+
+In 4 minutes the committed version answered 4 description questions and the new one 8.
+
+**10-minute session (after; 22 questions, 21 answered, one honest "no fresh view" 404):**
+- never two questions at once; Qwen 100% on the GPU; all 21 answers streamed (median 2
+  sentences, 24 words) and used the pre-encoded view;
+- server median 2.91 s in the first third and 2.02 s in the last: no drift;
+- GPU memory flat at 5.23 GB (max 5.30 GB) from first to last third; backend processes
+  1.77 → 1.40 GB; Chrome 1.9 GB;
+- whole-machine CPU median 96% (p95 100%), as before; free RAM median 1.2 GB, minimum
+  0.34 GB (16 GB laptop: memory is the tightest resource);
+- preview 5 fps in this run because the test video is 5 fps; AI analysis 2.6/s.
+
+**Preview and analysis rate (mask-audit video, 30 fps):** preview median 12–14 fps in today's
+three runs (19 fps on 2026-11-15), AI analysis 2.4/s. The server detector took 139 ms per
+frame instead of the usual 30–80 ms in these runs, after more than an hour of continuous load
+(GPU 74 °C at idle): thermal throttling is the likely cause. The preview code was not changed.
+
+\* Cold outliers: the slow Arabic question coincided with Whisper Small loading on the GPU
+after the language switch (Qwen generated at 7 tokens/s meanwhile); the slow English one
+waited 7.7 s for its first token with no reload reported. They are included in the maxima.
+
+The earlier 2.5–3.3 s figures (§7) were measured with the consented English recording on a
+different day; today's "before" runs of the same commit were slower (3.8–7.8 s), so only the
+same-day comparisons above are like-for-like.
+
+## 9. Hazard warnings and automatic sign memory: cost and latency (2026-11-22, round 2)
+
+| What | Measured | How |
+| --- | --- | --- |
+| Object enters view → warning spoken | **≈ 0.5–0.6 s** (two confirming frames 0.4 s apart + 215 ms median upload and analysis) | real Chrome + backend, prerecorded scenario video, camera declared forward |
+| Server detector (YOLO26n, CPU) | 196 ms median per analysed frame | same run |
+| Looming warning before contact (synthetic approach, 0.75 m/s) | spoken at a true **2.0 s** before contact (estimate 2.1–2.2 s) | `evaluate_hazards.py`, 7/7 door and wall approaches |
+| YOLOE-26n prompt-free (only when needed) | 0 runs per ordinary frame; one shared pass when the view looms or a bag might be "on the floor" (≈ 160–220 ms CPU). 48 checks in the whole benchmark | conditional inference |
+| Answer to "What's in front of me?" (Qwen3-VL, new view) | 0.8–2.1 s | real Qwen + YOLO26n, production prompt, 5 photos × 2 runs |
+| Follow-up "What color is it?" (same view) | **0.3–0.5 s** (the view is already encoded) | same |
+| Memory ingest per frame with OCR running | 234–239 ms median, 289–324 ms p95 | 10-minute walk, en/fr/ar run alone |
+
+**Hands-free run in this session (all components: privacy, YOLO26n, OCR, Whisper, Qwen,
+speech, PostgreSQL; "What's in front of me?" / "What color is it?" alternating, couch video):**
+perceived wait 5.0 s median (max 5.5 s, n = 3), of which Qwen 0.73–1.09 s and **Whisper 3.0–3.3 s
+on the CPU**. Whisper fell back to the CPU because the user's own WorldOutLoud server (started
+earlier, still running) held GPU memory: free video memory was below Whisper's 600 MB threshold.
+This is the designed fallback, but the run is **not comparable** with §8.4 (Whisper on the GPU:
+3.3–3.6 s perceived median in English and French). Re-measure with a single server running.
+
+**Memory ingest** is higher than the 142–154 ms of §6 (2026-11-15). The new re-reads of
+unreadable text add 23–27 OCR runs per 10 minutes, and the laptop was hot after hours of
+benchmarks; the two were not separated.
+
+Warnings and answers share the audio channel by priority (`speechArbiter.ts`, §8): hazards are
+high priority and may interrupt an answer; the new 3 s gap between new named warnings reduces
+the number of interruptions (14 instead of 34 warnings while panning across the same rooms).

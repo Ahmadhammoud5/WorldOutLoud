@@ -36,17 +36,21 @@ def raw_outputs(redactor, detector, image):
     poses = redactor.poses(image)
     result = detector.predict(image, conf=0.25, device="cpu", verbose=False)[0]
     persons = [(tuple(b.xyxy[0].tolist()), float(b.conf.item())) for b in result.boxes if int(b.cls.item()) == 0]
-    return faces, poses, persons, (width, height)
+    # Every detected object (as the live pipeline has it): lets a rule ask "is this 'face' inside a clock?"
+    objects = [(tuple(b.xyxy[0].tolist()), result.names[int(b.cls.item())], float(b.conf.item())) for b in result.boxes]
+    return faces, poses, (persons, objects), (width, height)
 
 
 def regions_for(rule, faces, poses, persons, size):
     """Masked pixel boxes under a rule (rule keys mirror privacy.py settings)."""
     width, height = size
-    saved = (privacy.FACE_STRONG, privacy.POSE_CONFIDENCE, privacy.FACE_SMALL)
+    persons, objects = persons
+    saved = (privacy.FACE_STRONG, privacy.POSE_CONFIDENCE, privacy.FACE_SMALL, privacy.OBJECT_VETO_CONFIDENCE)
     privacy.FACE_STRONG, privacy.POSE_CONFIDENCE, privacy.FACE_SMALL = rule["strong"], rule["pose_conf"], rule.get("small", 0)
+    privacy.OBJECT_VETO_CONFIDENCE = rule.get("object_veto")  # None: rule off
     try:
         kept_poses = [p for p in poses if p.confidence >= rule["pose_conf"]]
-        boxes = privacy.select_faces(faces, kept_poses, persons, width, height)
+        boxes = privacy.select_faces(faces, kept_poses, persons, width, height, objects=objects)
         regions = [(*b, "face") for b in boxes]
         for pose in kept_poses:
             box = privacy.head_box(pose, width, height)
@@ -61,7 +65,7 @@ def regions_for(rule, faces, poses, persons, size):
             regions.append((*box, "pose_head"))
         return regions
     finally:
-        privacy.FACE_STRONG, privacy.POSE_CONFIDENCE, privacy.FACE_SMALL = saved
+        privacy.FACE_STRONG, privacy.POSE_CONFIDENCE, privacy.FACE_SMALL, privacy.OBJECT_VETO_CONFIDENCE = saved
 
 
 RULES = {
@@ -71,7 +75,30 @@ RULES = {
     "same, but weaker masks < 64 px always kept": {"strong": 0.6, "pose_conf": 0.2, "head_needs_body": True, "small": 64},
     "same, but weaker masks < 96 px always kept": {"strong": 0.6, "pose_conf": 0.2, "head_needs_body": True, "small": 96},
     "YuNet >= 0.5 alone; weaker < 64 px kept": {"strong": 0.5, "pose_conf": 0.2, "head_needs_body": True, "small": 64},
+    # 2026-11-22: a face inside a confidently detected face-free object (clock, pizza, sink...) with no person
+    # evidence nearby is that object (privacy.OBJECT_VETO_CLASSES; screens and vehicles are never vetoed).
+    "previous chosen + object veto >= 0.5": {"strong": 0.6, "pose_conf": 0.2, "head_needs_body": True, "small": 96, "object_veto": 0.5},
+    "previous chosen + object veto >= 0.35": {"strong": 0.6, "pose_conf": 0.2, "head_needs_body": True, "small": 96, "object_veto": 0.35},
 }
+
+
+def attribute(cache_n):
+    """Root cause of every false region on object photos under the previous chosen rule: which detector
+    proposed it, its score/size band, and the detected object (if any) that contains it."""
+    rule = RULES["same, but weaker masks < 96 px always kept"]
+    counts = {}
+    for stem, (f, p, pe, size) in cache_n:
+        if stem.startswith(FACE_LIKE):
+            continue
+        scores = {tuple(item[0] if len(item) == 2 else item): (item[1] if len(item) == 2 else None) for item in f}
+        for x1, y1, x2, y2, source in regions_for(rule, f, p, pe, size):
+            box = (x1, y1, x2, y2)
+            score = next((s for b, s in scores.items() if privacy._overlap(b, box) >= 0.6), None)
+            inside = [label for obox, label, conf in pe[1] if conf >= 0.35 and label != "person" and privacy._contained(box, obox) >= 0.7]
+            band = "" if score is None else (" >=0.9" if score >= 0.9 else " 0.6-0.9" if score >= 0.6 else " <0.6 small")
+            key = f"{source}{band} | inside {inside[0] if inside else 'no detected object'}"
+            counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: -kv[1]))
 
 
 def main():
@@ -93,7 +120,8 @@ def main():
         image = cv2.imread(str(path))
         if image is not None:
             cache_n.append((path.stem, raw_outputs(redactor, detector, image)))
-    report = {}
+    report = {"_false_regions_by_source": attribute(cache_n)}
+    print("false regions on object photos, by source:", json.dumps(report["_false_regions_by_source"]), flush=True)
     for rule_name, rule in RULES.items():
         hits = {"all >=32px": [0, 0], "profile >=32px": [0, 0], "heavy occlusion >=32px": [0, 0], "16-31px": [0, 0]}
         for faces, (f, p, pe, size) in cache_w:

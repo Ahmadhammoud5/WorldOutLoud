@@ -15,36 +15,64 @@ DISTANCE = re.compile(r"\b(how far|distance|how close|meters?|metres?|feet|steps
 BRIEF = ("Answer the exact question first in one short sentence (under 15 words). "
          "Mention only what the question asks about.")
 DESCRIBE_TEXT = ("The user explicitly asked for a description: up to three short sentences, "
-                 "most useful first (obstacles, people, doors, signs), no decor or colours unless asked. "
-                 "Give positions in the image (left, centre, right), never nearness or distance to the user.")
+                 "most useful first (things in the way, people, doors, signs), no decor or colours unless asked. "
+                 "Give positions as allowed above, never nearness or distance to the user.")
 DISTANCE_TEXT = ("Distance question: no calibrated depth sensor is available. Your answer MUST begin by saying, in the answer "
-                 "language, that the distance is unknown. Never give metres, feet or steps. After that you may add one obvious "
-                 "relative observation, such as that it fills much of the view.")
+                 "language, that you can't tell how far away it is (the distance is unknown). Never give metres, feet or steps. "
+                 "After that you may add one obvious relative observation, such as that it looks close because it fills much of the view.")
 PATH_TEXT = ("Path/obstacle question. First look at the lower centre of the image, the floor area someone walking forward would cross. "
-             "If furniture, a person, a box or another object is there, name the object and its position and say the path appears obstructed. "
-             "Only if that area is visibly empty, say you do not see an obstacle in the visible area but cannot confirm the path is clear. "
+             "If furniture, a person, a box or another object is there, name the object and its position and say it may be in the way. "
+             "Only if that area is visibly empty, say you do not see anything in the way but cannot confirm the path is clear. "
              "Never say the path is clear or safe, and never tell the user whether they can walk or move: report only what you see.")
+# Where things are, relative to whom. "Ahead"/"your left" is only true when the camera points where
+# the person walks (declared by the user); otherwise only the position in the view is known.
+FORWARD_TEXT = ("The person has said the camera points the way they are facing, so what you see is in front of them: "
+                "you may say 'ahead', 'in front of you', 'on your left' and 'on your right'.")
+UNKNOWN_FACING_TEXT = ("Which way the person faces compared with the camera is unknown (it may be held, set down or pointing elsewhere). "
+                       "So start with 'I can see' (French 'Je vois', Arabic 'أرى') and say what is visible, with positions such as "
+                       "'on the left', 'on the right' or 'in the middle', even if the question says 'in front of me' or 'ahead'. "
+                       "Never say that nothing is there.")
+LANGUAGE_STYLE = {
+    'en': "Use plain, everyday English.",
+    'fr': "Use natural spoken French and address the person as 'vous'.",
+    'ar': ("Use simple Modern Standard Arabic that sounds natural when read aloud, and address the person directly "
+           "(أمامك، على يسارك). Write numbers as digits."),
+}
+
+
+HISTORICAL_TEXT = ("This image was taken earlier; it is not what is in front of the person now. Speak in the past tense "
+                   "('I saw', 'it said'; French 'j'ai vu', 'il indiquait'; Arabic 'رأيت', 'كان مكتوبًا') and never say "
+                   "'ahead' or 'in front of you'.")
+
+
+def spatial_text(forward, historical=False):
+    if historical:
+        return HISTORICAL_TEXT
+    return FORWARD_TEXT if forward else UNKNOWN_FACING_TEXT
 
 
 # --- Deterministic layers around the 4B VLM (measured unreliable on these cases) ---
 
-VIEW = {'en': {'center': 'in the centre of the camera view', 'left': 'on the left of the camera view', 'right': 'on the right of the camera view'},
-        'fr': {'center': "au centre de l'image", 'left': "à gauche de l'image", 'right': "à droite de l'image"},
-        'ar': {'center': 'في وسط الصورة', 'left': 'في يسار الصورة', 'right': 'في يمين الصورة'}}
-AHEAD = {'en': {'center': 'directly ahead', 'left': 'ahead, to the left', 'right': 'ahead, to the right'},
+# Camera direction unknown: only the position in the view (no "your left").
+VIEW = {'en': {'center': 'in the middle', 'left': 'on the left', 'right': 'on the right'},
+        'fr': {'center': 'au milieu', 'left': 'à gauche', 'right': 'à droite'},
+        'ar': {'center': 'في الوسط', 'left': 'على اليسار', 'right': 'على اليمين'}}
+AHEAD = {'en': {'center': 'right ahead', 'left': 'ahead, on your left', 'right': 'ahead, on your right'},
          'fr': {'center': 'juste devant vous', 'left': 'devant vous, à gauche', 'right': 'devant vous, à droite'},
-         'ar': {'center': 'أمامك مباشرة', 'left': 'أمامك إلى اليسار', 'right': 'أمامك إلى اليمين'}}
-OBSTRUCTED = {'en': 'There is {label} {where}. The path appears obstructed.',
-              'fr': 'Il y a {label} {where}. Le passage semble obstrué.',
-              'ar': 'يوجد {label} {where}. يبدو أن الطريق معاق.'}
-NO_OBSTACLE = {'en': "I don't see an obstacle in the visible area, but I can't confirm the path is clear.",
-               'fr': "Je ne vois pas d'obstacle dans la zone visible, mais je ne peux pas confirmer que le passage est libre.",
-               'ar': 'لا أرى عائقًا في المنطقة المرئية، لكن لا يمكنني التأكد من أن الطريق خالٍ.'}
-NO_SAFETY = {'en': "I can't judge safety from the camera image.",
-             'fr': "Je ne peux pas juger la sécurité à partir de l'image.",
-             'ar': 'لا يمكنني الحكم على السلامة من صورة الكاميرا.'}
-UNKNOWN_DISTANCE = {'en': 'The distance is unknown.', 'fr': 'La distance est inconnue.', 'ar': 'المسافة غير معروفة.'}
-UNKNOWN_MARK = re.compile(r"unknown|can(not|'t) (tell|know|measure|determine|estimate)|inconnue|impossible de (savoir|mesurer)|غير معروفة|لا يمكن(ني)? (معرفة|تحديد|قياس)", re.I)
+         'ar': {'center': 'أمامك مباشرة', 'left': 'أمامك، على يسارك', 'right': 'أمامك، على يمينك'}}
+OBSTRUCTED = {'en': {True: "There's {label} {where}. It may be in your way.", False: 'I can see {label} {where}. It may be in your way.'},
+              'fr': {True: 'Il y a {label} {where}. Le passage semble encombré.', False: 'Je vois {label} {where}. Le passage semble encombré.'},
+              'ar': {True: 'يوجد {label} {where}. قد يعيق طريقك.', False: 'يوجد {label} {where}. قد يعيق طريقك.'}}
+NO_OBSTACLE = {'en': "I don't see anything in the way, but I can't confirm the path is clear.",
+               'fr': "Je ne vois rien sur le passage, mais je ne peux pas confirmer qu'il est libre.",
+               'ar': 'لا أرى شيئًا يعيق الطريق، لكن لا يمكنني التأكد من أنه خالٍ.'}
+NO_SAFETY = {'en': "I can't tell you whether it's safe.",
+             'fr': "Je ne peux pas dire si c'est sûr.",
+             'ar': 'لا يمكنني الحكم على السلامة.'}
+UNKNOWN_DISTANCE = {'en': "I can't tell how far away it is.", 'fr': 'Je ne peux pas savoir à quelle distance c’est.',
+                    'ar': 'لا أستطيع معرفة المسافة.'}
+UNKNOWN_MARK = re.compile(r"unknown|can(not|'t) (tell|know|measure|determine|estimate)|inconnue|impossible de (savoir|mesurer)|"
+                          r"ne (peux|peut) pas (savoir|dire|mesurer|estimer)|غير معروفة|لا (يمكن(ني)?|أستطيع) (معرفة|تحديد|قياس)", re.I)
 DISTANCE_NUMBER = re.compile(r"\d+(?:[.,]\d+)?\s*(m\b|meters?|metres?|mètres?|feet|ft\b|steps?|pas\b|cm\b)|متر|أمتار|خطوات|خطوة", re.I)
 # Safety/movement verdicts in any of the three languages...
 SAFETY_WORDS = re.compile(r"\bsafe(ly|ty)?\b|\bdanger\w*|\bsûr(e|ement)?\b|sécurit\w*|sans risque|آمن|بأمان|أمان|سلامة|خطر|خطير", re.I)
@@ -84,7 +112,7 @@ def path_answer(live_objects, language, forward=False):
     elif language == 'fr':
         name = name[0].lower() + name[1:]
     where = (AHEAD if forward else VIEW)[language][first['position']]
-    return OBSTRUCTED[language].format(label=name, where=where)
+    return OBSTRUCTED[language][bool(forward)].format(label=name, where=where)
 
 
 def guard(answer, question, language, live_objects=None, forward=False):
@@ -104,6 +132,43 @@ def guard(answer, question, language, live_objects=None, forward=False):
     return answer, False
 
 
+# --- Spoken style: remove picture-talk, and egocentric claims the evidence cannot support ---
+# Measured (tools/integration/evaluate_answers.py, 28 cases): after the prompt change the 4B model still
+# said "on the right side of the image" (2/28) and, with the camera direction unknown, "devant vous" /
+# "على يسارك" / "in front of you" (3/24). These rewrites change only how a position is expressed, never
+# what is said to be there. Applied per sentence, so streamed and final text match.
+_PICTURE = {
+    'en': [(r'\b(on|to) the (left|right)(?:-hand)? (?:side|part) of the (?:image|picture|photo|frame|view)\b', r'\1 the \2'),
+           (r'\bin the (?:centre|center|middle) of the (?:image|picture|photo|frame|view)\b', 'in the middle'),
+           (r'\b(?:in|on) (?:the|this) (?:image|picture|photo|frame)\b', ''),
+           (r' of the (?:image|picture|photo|frame)\b', ''),
+           (r'\bthe (?:image|picture|photo) shows\b', 'I can see'),
+           (r'\b[Yy]ou (?:can )?see\b', 'there is')],
+    'fr': [(r"\b(à) (gauche|droite) de l'(?:image|photo)\b", r'\1 \2'), (r"\bau (?:centre|milieu) de l'(?:image|photo)\b", 'au milieu'),
+           (r"\b(?:sur|dans) (?:l'image|la photo)\b", '')],
+    'ar': [(r'(على|في) (يمين|يسار) الصورة', r'\1 ال\2'), (r'في (?:وسط|منتصف) الصورة', 'في الوسط'), (r'في الصورة', '')],
+}
+_EGOCENTRIC = {
+    'en': [(r'\b(?:to|on) your (left|right)\b', r'on the \1'), (r'\b(?:directly|straight|right) ahead\b', 'in the middle'),
+           (r',? (?:in front of|ahead of) you\b', ''), (r'\bahead,? (?=(?:on|to) the)', ''), (r' ahead(?=[.,!?]|$)', '')],
+    'fr': [(r'\bà votre (gauche|droite)\b', r'à \1'), (r'\bjuste devant vous\b', 'au milieu'), (r',? devant vous\b', '')],
+    'ar': [(r'على (يسار|يمين)ك', r'على ال\1'), (r'(?:^|\s)أمامك\s*[:،]?\s*', ' ')],
+}
+
+
+def spoken_style(text, language, forward=False):
+    """Returns (text, changed). Picture-talk always; egocentric words only when the camera direction is unknown."""
+    rules = _PICTURE.get(language, []) + ([] if forward else _EGOCENTRIC.get(language, []))
+    styled = text
+    for pattern, replacement in rules:
+        styled = re.sub(pattern, replacement, styled, flags=re.I)
+    if styled == text:
+        return text, False
+    styled = re.sub(r'\s+([.,!?؟،:;])', r'\1', re.sub(r'[ \t]{2,}', ' ', styled)).strip()
+    styled = re.sub(r'^[,،:]\s*', '', styled)
+    return (styled[0].upper() + styled[1:] if styled else text), True
+
+
 def question_intents(question):
     text = normalized(question)
     intents = []
@@ -116,14 +181,20 @@ def question_intents(question):
     return intents
 
 
-def instructions(question, live_objects=None):
+def instructions(question, live_objects=None, forward=False, language=None):
     """(context text, max answer tokens) for this question.
 
     ``live_objects``: same-frame detector output (see service.observe); used only
     to point a path question at reported obstacle-class objects in the lower centre.
+    ``forward``/``language``: accepted for callers; the spatial rule itself (spatial_text) is placed
+    by the caller right before the question, where the 4B model follows it best (measured).
     """
     intents = question_intents(question)
-    parts = [] if 'describe' in intents else [BRIEF]
+    parts = []
+    if language in LANGUAGE_STYLE:
+        parts.append(LANGUAGE_STYLE[language])
+    if 'describe' not in intents:
+        parts.append(BRIEF)
     if 'distance' in intents:
         parts.append(DISTANCE_TEXT)
     if 'path' in intents:

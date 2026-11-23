@@ -135,6 +135,18 @@ class CalibratedFrameSelector(FrameSelector):
                           "enhanced": False, "reason": quality["issue"]}
         image, meta = super().prepare(frame, seconds)
         fine = fine_signature(frame)
+        retry = getattr(self, "retry", None)
+        if image is None and meta.get("reason") == "duplicate" and retry and seconds <= retry["until"] and retry["left"] > 0:
+            # Re-read window (2026-11-22): OCR saw text on this view but could not read it confidently (far,
+            # blurred). The same view a moment later is often sharper or closer, but would be a "duplicate":
+            # admit a few such frames so OCR can read them. Nothing is stored unless OCR then finds text.
+            retry["left"] -= 1
+            saved, self.last_hash = self.last_hash, None
+            try:
+                image, meta = super().prepare(frame, seconds)
+            finally:
+                self.last_hash = saved
+            meta = meta | {"text_retry": True}
         if image is None and meta.get("reason") == "duplicate" and self.last_fine is not None:
             change = local_change(self.last_fine, fine)
             if change >= LOCAL_CHANGE:

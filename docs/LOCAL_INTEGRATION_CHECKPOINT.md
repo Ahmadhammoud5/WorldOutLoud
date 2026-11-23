@@ -17,6 +17,128 @@ one frame, but `LiveAssistant.onAwareness` consumed only `alerts[0]`.
 The second simultaneous warning can therefore be omitted. This is recorded for
 the user's next improvements discussion; publication preserves the tested code.
 
+## Claude Code session 9: hazard warnings from evidence, automatic sign memory (2026-11-22, round 2)
+
+Uncommitted on `integration/full-system` (base `1d54c8d`, unchanged); session 8 work kept.
+No commit, push, merge, reset or branch. No model downloads (YOLOE-26n was already
+provisioned). Public COCO val2017 photos fetched into ignored `data/audit/hazards/` for the
+benchmark (Wikimedia refused automated access without contact details; none was sent).
+
+### Root causes found
+
+- Nearly every confirmed object in the lower centre was announced, with or without a declared
+  camera direction; no notion of floor vs furniture, corridor or approach.
+- `motion.py` measured translation at the image corner, so walking forward looked like a pan
+  and disabled approach evidence exactly while walking.
+- Walls and doors were never warned (not in YOLO26n's classes).
+- OCR re-reads could take both OCR slots, so a new sign arriving meanwhile was dropped.
+- "What signs did we pass?" answered with one sign, then listed OCR variants of the same sign.
+
+### Implemented
+
+| Area | Files |
+| --- | --- |
+| Risk layer: high/medium/low, ground-plane contact rows, corridor, on-furniture, approach, one warning at a time (3 s gap), new wording en/fr/ar | `integration/awareness.py` |
+| Looming time-to-contact (walls, doors, anything filling the view); centre-based camera translation | `awareness.py` (`_looming`), `motion.py` |
+| YOLOE only when needed: name the looming surface (wall/door, never state); floor segmentation before "on the floor" | `integration/doors.py` (`analyse`, `surface_ahead`, `floor_under`), `service.py` |
+| Re-read window for unreadable text; re-reads never take an OCR slot from a new view | `selection.py`, `service.py` |
+| Sign lists ("What signs did we pass?") in en/fr/ar with variant merging; list routing | `memory.py` (`list_intent`, `distinct_signs`, `list_answer`), `routes.py`, `service.py` |
+| Follow-up referent ("it" = the main thing just named) | `routes.py` (`conversation_text`) |
+| Dashboard: decision/risk diagnostics, "set camera direction" status, looming/priority alerts | `LiveAssistant.tsx`, `i18n.ts`, `desktopTesting.ts` |
+| Tools | `evaluate_hazards.py`, `fetch_hazard_photos.py` (new); `evaluate_memory.py` (lists, re-reads); `verify_local.py` (`WOL_MONITOR_FORWARD`, "question|follow-up" microphone) |
+| Tests | `test_awareness.py` (risk, looming, corridor, one-at-a-time), `test_blind_first.py` (lists, merging, re-reads), `test_transcription.py` (GPU test no longer reads the real GPU) |
+| Docs | `OBSTACLE_AWARENESS.md` §9, `VISUAL_MEMORY.md` §9, `PRODUCT_ACCEPTANCE.md` (round 2 + C270 procedure), `PERFORMANCE.md` §9, `ASSISTANT_API.md`, `AI_MODELS_AND_COMPARISONS.md` |
+
+### Verified
+
+- **Python:** 361 OK (19 database-dependent skips). **Frontend:** 101/101, TypeScript,
+  production build.
+- **Hazard benchmark** (synthetic sequences of 30 real photos, committed vs now): rooms held
+  25 → 12 warnings, panning 34 → 14, shaking 35 → 14; walls/doors 0 → 7/7 warned at a true 2.0 s
+  before contact; unknown camera direction 7 → 1 warning; never "closed", "safe", "clear" or a distance.
+- **Live path** (real Chrome, prerecorded video): one warning per object, ≈ 0.5–0.6 s after it
+  appears.
+- **Memory, 10 minutes, nothing asked while walking:** en 14/14, fr 14/14, ar 13/14 questions;
+  signs read en 6/6, fr 6/6, ar 4/6.
+- **Follow-ups** with real Qwen: 10/10 about the right thing (0.3–0.5 s).
+
+### Not verified / risks
+
+- No physical walk with the C270, real corridor, real signs or real speech; no blind tester.
+- "On the floor" recall about 1 in 5; walls/doors named in 1 of 7 looming warnings; open
+  doorways loom like walls in the synthetic zoom.
+- Arabic OCR can misread room numbers (Arabic-Indic digits).
+- The end-to-end answer latency in this session is contaminated (the user's own server held
+  GPU memory, so Whisper ran on the CPU).
+- **Restart the running WorldOutLoud server (port 8443, started 20:14) to load this code.**
+
+## Claude Code session 8: blind-first speech, faster replies, audio priority, fewer false masks (2026-11-22)
+
+Uncommitted on `integration/full-system` (base `1d54c8d`, unchanged). No commit, push,
+merge or branch. No downloads. Ollama was started locally (`ollama serve`); Qwen stayed
+fully on the GPU. Disposable PostgreSQL schemas only; ports 8447/8448.
+
+### Root causes found (measured)
+
+- **Battery power:** Qwen at ~4.5 tokens/s and ~11 s per new frame on battery. The app now
+  detects it and says so (PERFORMANCE.md §8.1).
+- **Spoken-reply delay on mains power:** encoding each new camera frame costs Qwen 1.6–2.0 s;
+  frames Ollama has seen cost 0.03–0.12 s. Image size does not change it (§8.2).
+- **Picture-talk and unsupported directions** came from the prompt, the fixed phrases and the
+  4B model's habits (7/28 and 3/24 in the answer evaluation).
+- **Double speech for screen-reader users:** live regions repeated what the app voice said.
+- **Errors only on screen:** failed questions and device problems were never spoken.
+- **Lost warnings:** sending a question cut off any speech, including a warning just released.
+- **Remaining false masks:** server YuNet on objects; 5 of 58 inside a detected pizza
+  (PRIVACY.md §9).
+
+### Implemented
+
+| Area | Files |
+| --- | --- |
+| Blind-first prompt, facing-aware spatial rule, conversation context, spoken-style rewrite, natural fixed phrases (en/fr/ar, MSA Arabic) | `ai/ollama_client.py`, `integration/intent.py`, `routes.py`, `awareness.py`, `memory.py`, `service.py` (`recent_turns`, `recall_event`) |
+| Streamed sentences with per-sentence safety guard; Piper audio with the answer; Ollama stage timings | `ai/ollama_client.py` (`answer_stream`, `metrics`), `routes.py` (`PhraseStream`, `stream_question`) |
+| View pre-encoding at the user's pause | `voiceActivity.ts` (`pause` event), `desktopTesting.ts` (`prefetchView`), `routes.py` (`/prefetch`), `service.py` (`pin_current`), `ollama_client.py` (`prefetch`) |
+| Audio priority (urgent / warning / answer / notice), spoken notices, cues, keyboard shortcuts, focus, screen-reader mode | `services/speechArbiter.ts` (new), `components/LiveAssistant.tsx`, `LocalWorkspace.tsx`, `i18n.ts` |
+| Battery detection | `gpu_budget.py` (`power_status`), `/runtime` |
+| Face object check | `privacy.py` (`OBJECT_VETO_*`), `service.py` |
+| Tools | `profile_vlm.py` (new), `evaluate_spoken_arabic.py` (new), `evaluate_answers.py` (blind-first checks, facing), `evaluate_face_precision.py` (object attribution), `verify_local.py` (streamed answers, `WOL_HF_QUESTION`, memory follow-ups) |
+| Tests | `tests/test_blind_first.py` (new), `speechArbiter.test.ts` (new), updated awareness, memory, privacy, live-assistant and VAD tests |
+| Docs | `PERFORMANCE.md` §8, `PRIVACY.md` §9, `OBSTACLE_AWARENESS.md` §8, `PRODUCT_ACCEPTANCE.md` (blind-first requirements, results, manual test), `ASSISTANT_API.md`, `AI_MODELS_AND_COMPARISONS.md` |
+
+### Verified
+
+- **Python:** 350 OK (19 database-dependent skips); was 322. **Frontend:** 101/101 (was 90),
+  TypeScript, production build. `pip check` and `git diff --check` clean.
+- PostgreSQL container suite not rerun; storage code unchanged (the follow-up queries read the
+  existing `wol_questions`/`wol_events` tables). Real PostgreSQL was used by every end-to-end run.
+- **Spoken replies** (real Chrome, full system, synthetic camera/microphone, mains power):
+  faces video, "Describe…": perceived wait median 6.36 → **3.33 s**, server 3.44 → 2.05 s,
+  answers per 4 minutes 4 → 8. French 3.76 → 3.58 s, Arabic 7.76 → 5.29 s; answer → sound
+  0.4–0.9 → 0.07 s (Piper with the answer). Qwen prefill per answer 1.7–1.9 → 0.2–0.5 s.
+- **10-minute session:** 21/22 answered, no drift, GPU memory flat at 5.23 GB, no overlap.
+- **Wording** (28 real-model cases): picture-talk 7 → 0, unsupported "ahead" 3 → 0, safety 0,
+  expected object 27 → 28.
+- **Memory follow-ups:** 9/11 (both misses from one STT error on synthetic speech).
+- **Face masks:** object photos with false masks 30 → 28, false regions 58 → 52, real faces
+  unchanged (4,196/4,372); identical coverage on all video face frames with the new rule.
+- **Accessibility:** axe in real Chrome 0 violations (en, ar RTL, diagnostics).
+
+### Not verified / blocked
+
+- Physical microphone, speakers, camera and people; no blind or low-vision user feedback.
+- No screen reader was run (NVDA, Narrator, VoiceOver); automated axe checks only.
+- iPhone app unchanged (Karim's module); its accessibility requirements are listed in
+  `PRODUCT_ACCEPTANCE.md`.
+- French/Arabic naturalness judged by the developer only; Arabic register check is a
+  synthetic Piper → Whisper proxy.
+
+### Decisions for the user
+
+1. Pre-encode the view at the **start** of the question (saves up to ~1 s more, but the
+   answer describes the view from when the question began, up to ~2.8 s old)?
+2. Benchmark a smaller vision model for the image-encoding cost?
+
 ## Claude Code session 7: preview false masks and slow spoken replies (2026-11-15, late)
 
 Still uncommitted on `integration/full-system`. No new downloads, no cloud services.

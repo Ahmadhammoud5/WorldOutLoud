@@ -12,6 +12,7 @@ export interface VadOptions {
   calibrationMs: number;  // initial noise-floor measurement, no triggering
   startMs: number;        // voiced time (within a short window) needed to start
   endSilenceMs: number;   // trailing silence that ends an utterance
+  pauseMs: number;        // first silence inside a real utterance: the question is probably ending (lets the server start early)
   minSpeechMs: number;    // shorter voiced totals are discarded (clicks, coughs)
   maxUtteranceMs: number; // hard cap; the utterance is submitted when reached
   preRollMs: number;      // audio kept from before speech onset
@@ -20,11 +21,12 @@ export interface VadOptions {
   continueRatio: number;  // lower hysteresis threshold while speaking
 }
 export const defaultVad: VadOptions = {
-  frameMs: 20, calibrationMs: 600, startMs: 200, endSilenceMs: 800, minSpeechMs: 400,
+  frameMs: 20, calibrationMs: 600, startMs: 200, endSilenceMs: 800, pauseMs: 240, minSpeechMs: 400,
   maxUtteranceMs: 25000, preRollMs: 400, minRms: 0.01, startRatio: 3, continueRatio: 1.8,
 };
 export type VadEvent =
   | { type: 'start' }
+  | { type: 'pause' }
   | { type: 'end'; samples: Float32Array; speechMs: number; forced: boolean }
   | { type: 'discard'; speechMs: number };
 
@@ -47,6 +49,7 @@ export class VoiceActivityDetector {
   private speaking = false;
   private voicedMs = 0;
   private silenceMs = 0;
+  private pauseSent = false;
   private totalMs = 0;
 
   constructor(readonly sampleRate: number, readonly options: VadOptions = defaultVad) {
@@ -60,7 +63,7 @@ export class VoiceActivityDetector {
   /** Drop any partial utterance; keep the learned noise floor. */
   reset() {
     this.pending = []; this.recent = []; this.preRoll = []; this.utterance = [];
-    this.speaking = false; this.voicedMs = this.silenceMs = this.totalMs = 0;
+    this.speaking = false; this.voicedMs = this.silenceMs = this.totalMs = 0; this.pauseSent = false;
   }
 
   process(chunk: Float32Array): VadEvent[] {
@@ -104,8 +107,12 @@ export class VoiceActivityDetector {
       return undefined;
     }
     this.utterance.push(frame); this.totalMs += o.frameMs;
-    if (value >= this.continueThreshold()) { this.voicedMs += o.frameMs; this.silenceMs = 0; }
+    if (value >= this.continueThreshold()) { this.voicedMs += o.frameMs; this.silenceMs = 0; this.pauseSent = false; }
     else this.silenceMs += o.frameMs;
+    // Once per pause inside a real utterance (re-armed when speech resumes); never ends the utterance.
+    if (!this.pauseSent && this.silenceMs >= o.pauseMs && this.silenceMs < o.endSilenceMs && this.voicedMs >= o.minSpeechMs) {
+      this.pauseSent = true; return { type: 'pause' };
+    }
     const forced = this.totalMs >= o.maxUtteranceMs;
     if (this.silenceMs < o.endSilenceMs && !forced) return undefined;
     // Keep ~300 ms of the trailing silence; Whisper does not need the rest.
@@ -153,6 +160,8 @@ export interface ListenerCallbacks {
   onState(state: ListenerState): void;
   onUtterance(audio: Blob, speechMs: number): void;
   onDiscard?(speechMs: number): void;
+  /** The user paused inside a question (probably its end): the server may prepare the current view. */
+  onPause?(): void;
   onError(message: string): void;
 }
 
@@ -238,6 +247,7 @@ export class HandsFreeListener {
     if (this.state === 'paused' || this.state === 'off' || this.state === 'starting') return;
     for (const event of vad.process(chunk)) {
       if (event.type === 'start') this.set('hearing');
+      else if (event.type === 'pause') this.callbacks.onPause?.();
       else if (event.type === 'discard') { this.set('listening'); this.callbacks.onDiscard?.(event.speechMs); }
       else {
         // Half-duplex: stop listening until the owner explicitly resumes.

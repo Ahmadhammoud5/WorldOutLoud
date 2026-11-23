@@ -67,9 +67,12 @@ HANDS_FREE=r"""(async()=>{
     const sent=performance.now();
     try{const r=await original(input,init);if(ask){statuses.push(r.status);
       // Server stage times and model placement reported with each answer (no transcript text).
-      if(r.ok)r.clone().json().then(a=>askTimes.push({at:Date.now()/1000,ms:Math.round(performance.now()-sent),stt:a.transcription_seconds,retrieval:a.retrieval_seconds,
+      // Streamed answers (NDJSON): the last line carries the normal response plus first-sentence timing.
+      if(r.ok)r.clone().text().then(t=>{const streamed=(r.headers.get('Content-Type')||'').includes('ndjson');
+        const last=streamed?JSON.parse(t.trim().split(String.fromCharCode(10)).at(-1)):null,a=streamed?last.response:JSON.parse(t);
+        askTimes.push({at:Date.now()/1000,ms:Math.round(performance.now()-sent),stt:a.transcription_seconds,retrieval:a.retrieval_seconds,
         answer:a.answering_seconds,total:a.total_seconds,whisper:a.speech_device,model:a.speech_model,parts:a.speech_breakdown,qwen_gpu:a.vision_gpu_fraction,
-        language:a.language,source:a.answer_source})).catch(()=>{});}
+        language:a.language,source:a.answer_source,streamed,phrases:last?.phrases,first_phrase_s:last?.first_phrase_seconds,vision:a.vision_breakdown,prepared:a.evidence_prepared,age:a.evidence_age_seconds,words:(a.answer||'').split(/\s+/).length});}).catch(()=>{});}
       return r;}finally{if(ask)inFlight--;}};
   const diagText=label=>[...document.querySelectorAll('.wl-diag dt')].find(d=>d.textContent===label)?.nextElementSibling?.textContent;
   const voiceSampler=setInterval(()=>{const v=diagText('Last spoken reply (ms)');if(v&&v!=='—'&&(!voiceLog.length||voiceLog.at(-1).text!==v))voiceLog.push({t:Math.round(performance.now()),text:v.slice(0,400)});},200);
@@ -114,18 +117,30 @@ def hands_free(env,origin,language='en'):
     directory=Path(tempfile.mkdtemp(prefix='wol-fake-mic-'))
     try:
         samples=[]
-        if language in ('fr','ar'):
+        if os.environ.get('WOL_HF_QUESTION'):
+            # SYNTHETIC question text (e.g. a description request that yields a multi-sentence answer).
+            # "Question|Follow-up" alternates the two on the looping microphone (follow-up context).
+            sources=[]
+            for question in os.environ['WOL_HF_QUESTION'].split('|'):
+                if language=='en':sources.append(BytesIO(windows_speech(question)))
+                else:
+                    from backend.integration.speech import LocalSpeech
+                    sources.append(BytesIO(LocalSpeech().synthesize(question,language)[0]))
+            source=sources[0]
+        elif language in ('fr','ar'):
             # SYNTHETIC Piper question; not human/dialect speech.
             from backend.integration.speech import LocalSpeech
             audio,_=LocalSpeech().synthesize({'fr':'Quelle est la couleur du cercle ?','ar':'ماذا يوجد أمامي الآن؟'}[language],language)
             source=BytesIO(audio)
         else:source=str(ROOT/'tests/audio/english.m4a')
-        with av.open(source) as container:
-            resampler=av.AudioResampler(format='s16',layout='mono',rate=48000)
-            for frame in container.decode(audio=0):
-                for out in resampler.resample(frame):samples.append(out.to_ndarray().reshape(-1))
-        speech=np.concatenate(samples).astype(np.int16)
         pad=np.zeros(48000*3,np.int16)  # pauses so automatic end-of-speech can trigger
+        for index,item in enumerate(sources if os.environ.get('WOL_HF_QUESTION') else [source]):
+            if index:samples.extend([pad,pad])
+            with av.open(item) as container:
+                resampler=av.AudioResampler(format='s16',layout='mono',rate=48000)
+                for frame in container.decode(audio=0):
+                    for out in resampler.resample(frame):samples.append(out.to_ndarray().reshape(-1))
+        speech=np.concatenate(samples).astype(np.int16)
         wav=directory/'microphone.wav'
         with wave.open(str(wav),'wb') as out:
             out.setnchannels(1);out.setsampwidth(2);out.setframerate(48000)
@@ -152,12 +167,15 @@ RETRIEVAL_SIGNS=['ROOM 101 LIBRARY','ROOM 204 COMPUTER LAB','EXIT STAIRS','SALLE
 # (language, spoken question, expected sign index or None for "never shown"). SYNTHETIC speech.
 RETRIEVAL_QUESTIONS=[
     ('en','What did the sign for room 204 say?',1),
+    ('en','And the room number?',('follow',1)),   # follow-up: same stored sign, just the number
     ('en','Earlier, what did the room 101 sign say?',0),
     ('en','What was written on the previous sign?',4),
     ('en','What did the sign for room 999 say?',None),
     ('fr','Que disait le panneau de la salle 310 ?',3),
+    ('fr','Et le numéro ?',('follow',3)),
     ('fr','Que disait le panneau précédent ?',4),
     ('ar','ماذا كان مكتوبا على لافتة الغرفة 204؟',1),
+    ('ar','وما هو الرقم؟',('follow',1)),   # one-word "والرقم؟" was misheard by Whisper in the synthetic voice
     ('ar','ماذا كان مكتوبا على اللافتة السابقة؟',4),
 ]
 
@@ -196,6 +214,17 @@ def retrieval(client,require,prefix,auth):
         before=time.perf_counter()
         reply=client.post(prefix+'/assistant/ask',headers=auth,files={'audio':('synthetic.wav',clip,'audio/wav')},
                           data={'mode':'auto','language_hint':language})
+        if isinstance(expected,tuple):
+            # Follow-up: must re-read the sign cited just before (historical) and say its number.
+            from backend.integration.memory import normalized
+            number=RETRIEVAL_SIGNS[expected[1]].split()[1]
+            item={'language':language,'expected':f'follow-up: {number}','status':reply.status_code,'seconds':round(time.perf_counter()-before,2)}
+            if reply.status_code==200:
+                answer=reply.json()
+                item.update(mode=answer['evidence_mode'],source=answer.get('answer_source'),transcript=answer['question'],answer=answer['answer'])
+                item['correct']=answer['evidence_mode']=='historical' and answer.get('answer_source')=='memory_follow_up' and number in normalized(answer['answer'])
+            else:item['correct']=False
+            results.append(item);continue
         item={'language':language,'expected':None if expected is None else RETRIEVAL_SIGNS[expected],'status':reply.status_code,
               'seconds':round(time.perf_counter()-before,2)}
         if reply.status_code==200:
@@ -203,7 +232,9 @@ def retrieval(client,require,prefix,auth):
             chosen=next((sign for sign in RETRIEVAL_SIGNS if sign.split()[1] in ocr),None) if answer['evidence_mode']=='historical' else 'CURRENT VIEW'
             item.update(mode=answer['evidence_mode'],chosen=chosen,speech_model=answer.get('speech_model'),
                         transcript=answer['question'],answer_mentions_key=expected is not None and RETRIEVAL_SIGNS[expected].split()[1] in answer['answer'])
-            item['correct']=expected is not None and chosen==RETRIEVAL_SIGNS[expected]
+            item['source']=answer.get('answer_source')
+            # Never shown: the spoken "I don't remember seeing a sign like that" (status 200) is correct.
+            item['correct']=(expected is not None and chosen==RETRIEVAL_SIGNS[expected]) or (expected is None and item['source']=='memory_not_recorded')
         else:item['correct']=expected is None and reply.status_code==404
         results.append(item)
     return {'material':'SYNTHETIC rendered signs and synthetic speech (Windows English voice, Piper fr/ar)',
@@ -253,6 +284,9 @@ BROWSER_MONITOR=r"""(async()=>{
   document.querySelector('.wl-lang input[value=MON_LANG]')?.click();await sleep(300);
   document.querySelector('.wl-consent input')?.click();await sleep(100);
   document.querySelector('.wl-big-start')?.click();
+  if(MON_FORWARD){  // the user's "Camera faces where I walk" setting (named warnings need it since 2026-11-22)
+    await wait(()=>[...document.querySelectorAll('label')].some(l=>/Camera faces where I walk/.test(l.textContent)),15000);
+    [...document.querySelectorAll('label')].find(l=>/Camera faces where I walk/.test(l.textContent))?.querySelector('input')?.click();}
   await sleep(DURATION_MS);
   const text=document.body.innerText;
   const result={source:'SOURCE',frames:frames.length,statuses,firstFrameAt:frames.length?frames[0].t:null,
@@ -316,7 +350,8 @@ def browser_monitor(env,origin,seconds,real_camera=False,video=None):
     browserenv.update(WOL_BROWSER_ORIGIN=origin,WOL_BROWSER_EXPRESSION=BROWSER_MONITOR
         .replace('LAUNCH_CODE',launch_code(env['WOL_API_KEY'],origin)).replace('DURATION_MS',str(int(seconds*1000)))
         .replace('SOURCE','real camera' if real_camera else f'prerecorded video {Path(video).name}').replace('MON_LANG',os.environ.get('WOL_MONITOR_LANGUAGE','en'))
-        .replace('MASK_AUDIT','true' if os.environ.get('WOL_MONITOR_MASKS')=='1' else 'false'))
+        .replace('MASK_AUDIT','true' if os.environ.get('WOL_MONITOR_MASKS')=='1' else 'false')
+        .replace('MON_FORWARD','true' if os.environ.get('WOL_MONITOR_FORWARD')=='1' else 'false'))
     if real_camera:browserenv['WOL_BROWSER_REAL_MEDIA']='1'
     else:browserenv['WOL_BROWSER_FAKE_VIDEO']=str(video)
     folder=None
@@ -636,6 +671,10 @@ def main():
                     if os.environ.get('WOL_MASK_SAMPLES'):
                         # Optional raw samples for offline policy comparison (mask bits and box positions only).
                         Path(os.environ['WOL_MASK_SAMPLES']).write_text(json.dumps(samples),encoding='utf-8')
+                    if os.environ.get('WOL_DUMP_STORED'):
+                        # Diagnostics only: the REDACTED stored JPEGs (public benchmark pictures) to a folder you choose.
+                        folder=Path(os.environ['WOL_DUMP_STORED']);folder.mkdir(parents=True,exist_ok=True)
+                        for frame_id,item in audit.frames.items():(folder/f'stored-{frame_id}.jpg').write_bytes(item['image'])
                     report={'browser_preview':masks.analyse_browser(truth,samples),
                             'stored_images':masks.analyse_stored(truth,[item['image'] for item in audit.frames.values()]),
                             'server_masks_per_reason':result.get('serverMasks'),

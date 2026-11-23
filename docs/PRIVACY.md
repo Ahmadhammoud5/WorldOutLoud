@@ -325,3 +325,75 @@ Only 23–25 frames are saved per run, so these counts vary between runs.
 - A face entering the view between server analyses, 0.4–0.8 s apart, is covered only if BlazeFace (≥ 0.75, close faces) finds it, or after the next analysis.
 - The edge newly revealed during a pan is covered only by BlazeFace until the next analysis.
 - This is a display aid. Stored, served and VLM images always use the full server redaction.
+
+## 9. Root cause of the remaining false masks, and the object check (2026-11-22)
+
+**Method.** `tools/integration/evaluate_face_precision.py` now keeps every detector object
+(not only people) with the cached model outputs. It reports which detector proposed each
+false region on the 135 photos of ordinary objects, and which detected object (if any)
+contains it. Rules are compared on the same cached outputs; real faces are 1,200 WIDER
+validation images (4,372 faces ≥ 32 px).
+
+**Where the 58 remaining false regions came from** (previous rule):
+
+| Source | Regions |
+| --- | --- |
+| Weak (< 0.6), small YuNet "face", inside no detected object | 22 |
+| YuNet 0.6–0.9, inside no detected object (sockets, manholes, lamps) | 12 |
+| YuNet inside a detected **dining table** | 7 |
+| YuNet inside a detected **pizza** | 5 |
+| Pose "heads" on objects | 7 |
+| Other (YuNet ≥ 0.9; inside car, bus, train, cell phone) | 5 |
+
+So the server's YuNet is the source, not the pose model or the mask expansion. Most cases
+are textures the object detector cannot name (sockets are not a COCO class).
+
+**Fix: object check** (`privacy.select_faces`, `OBJECT_VETO_*`). A face detection is dropped
+when all of these hold:
+- at least 70% of its box lies inside a same-frame detector object of a face-free class
+  (clock, pizza, cake, bowl, cup, sink, oven, toilet, stop sign, fruit…) with confidence ≥ 0.5;
+- and no person corroborates it (no pose head keypoints near it, and it is not in the upper
+  part of a pose or detector person).
+
+Screens (tv, laptop, cell phone) can show real faces, and people sit at tables and in
+vehicles, so those classes never veto a face. The live pipeline already had the detections
+(they now reach the face selector); no new model and no extra time.
+
+| Rule (same cached outputs) | Faces ≥ 32 px | Profile | Heavy occlusion | 16–31 px | Object photos with a false mask | False regions | Object area masked |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Previous | 4196/4372 (96.0%) | 274/310 | 479/561 | 3231/3750 | 30 / 135 | 58 | 1.21% |
+| **+ object check (≥ 0.5)** | **4196/4372 (96.0%)** | **274/310** | **479/561** | **3231/3750** | **28 / 135** | **52** | **1.13%** |
+| + object check (≥ 0.35) | identical to ≥ 0.5 | | | | 28 | 52 | 1.13% |
+
+- No real face was lost in any group; false regions fall by 10%.
+- **Not done, and why.** Dropping the 22 small weak detections would expose about 7% of
+  small faces (measured in §6). Adding "dining table" to the check would risk faces of
+  people seated at a table. The 12 strong socket-like detections have no object evidence
+  to check against.
+
+**Browser preview.** The preview draws the server's regions (§7–8), so it gains the same
+reduction. BlazeFace (≥ 0.75, on-device) is unchanged.
+
+**End to end (real Chrome, backend and PostgreSQL; mask-audit video).**
+
+| | 2026-11-15 | 2026-11-22 (3 runs) |
+| --- | --- | --- |
+| Preview: no-face views falsely masked | 1.29% | 1.20–1.26% |
+| Preview: faces ≥ 32 px covered | 305/359 (85%) | 384/454 (85%), 313/363 (86%) |
+| Preview: faces < 32 px covered | 178/364 (49%) | 276/518 (53%), 185/353 (52%) |
+| Stored images: faces ≥ 32 px | 26/30 | 3/8 – 5/10 |
+| Stored images: faces < 32 px | 15/20 | 0/13 (one crowd frame) |
+
+The stored-image drop was investigated, not assumed. All three new runs stored the same crowd
+picture (frame 726, "small faces"), because the 20-second keyframe timer fell on it; the
+committed version stored other pictures in its run (22/22 and 16/20). Looking at the stored
+image, every front-row face is masked; the unmasked faces are tiny faces under bearskin hats
+that YuNet misses in that picture. On every 5th frame of every face segment of the video
+(1,075 face instances, zoom and pan included; `tools/integration/check_object_veto_video.py`),
+the live redaction path gives **identical** coverage with and without the object check
+(500/544 ≥ 32 px, 384/531 < 32 px; no frame where it reduced a face mask). So this is the
+known small-face limit (§3, §6), exposed by which frame was stored, not a change in redaction.
+
+**Limits.** Photos and synthetic video only; no physical room test with people and household
+objects in this session. Tiny faces in crowds remain the weakest case for stored images. The
+supervised check in `PRODUCT_ACCEPTANCE.md` still applies.

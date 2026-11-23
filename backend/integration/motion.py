@@ -63,11 +63,17 @@ class CameraMotion:
         count = int(inliers.sum())
         ratio = count / int(found.sum())
         a, b = float(matrix[0, 0]), float(matrix[1, 0])
+        # Translation is measured at the IMAGE CENTRE (2026-11-22). The matrix translation is relative to the
+        # top-left corner, so pure forward motion (an expansion about the centre) used to look like a large
+        # shift: walking straight ahead was classed as "camera moving" and approach could not be interpreted.
+        cx, cy = size[0] / 2, size[1] / 2
+        centre_dx = a * cx - b * cy + float(matrix[0, 2]) - cx
+        centre_dy = b * cx + a * cy + float(matrix[1, 2]) - cy
         result = {"features": int(found.sum()), "inlier_ratio": round(ratio, 2),
                   "scale": round(math.hypot(a, b), 3), "rotation_deg": round(math.degrees(math.atan2(b, a)), 2),
-                  "shift": round(math.hypot(float(matrix[0, 2]), float(matrix[1, 2])) / size[0], 3),
-                  # Background translation as image fractions (x of width, y of height), for track prediction.
-                  "dx": round(float(matrix[0, 2]) / size[0], 4), "dy": round(float(matrix[1, 2]) / size[1], 4)}
+                  "shift": round(math.hypot(centre_dx, centre_dy) / size[0], 3),
+                  # Background translation of the image centre as fractions (x of width, y of height), for pans.
+                  "dx": round(centre_dx / size[0], 4), "dy": round(centre_dy / size[1], 4)}
         result["reliable"] = count >= MIN_INLIERS and ratio >= MIN_INLIER_RATIO
         result["reason"] = None if result["reliable"] else "inconsistent_motion"
         return result

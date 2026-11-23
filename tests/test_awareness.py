@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 from fastapi import HTTPException
 
-from backend.integration.awareness import AwarenessTracker, STALE_GAP, in_path, phrase
+from backend.integration.awareness import AwarenessTracker, STALE_GAP, WARNING_GAP, in_path, phrase
 from backend.integration.intent import guard, instructions, path_answer, question_intents
 from backend.integration.service import SessionWorker
 from backend.mira.detectors import Detection
@@ -21,6 +21,13 @@ def det(label, x1, y1, x2, y2, confidence=0.8):
 
 
 CHAIR = det('chair', 0.40, 0.45, 0.62, 0.95)
+
+
+class ForwardTracker(AwarenessTracker):
+    """Most mechanics tests (confirmation, repetition, re-identification, pans) use a camera the user declared
+    forward-facing: since 2026-11-22 named warnings are only spoken then (direction-unknown tests pass forward=False)."""
+    def update(self, *args, forward=True, **options):
+        return super().update(*args, forward=forward, **options)
 STEADY = {'reliable': True, 'shift': 0.0, 'dx': 0.0, 'dy': 0.0, 'scale': 1.0, 'rotation_deg': 0.0}
 
 
@@ -29,59 +36,62 @@ class TrackerTests(unittest.TestCase):
         return [tracker.update(detections, W, H, start + i * step, **options) for i, detections in enumerate(frames)]
 
     def test_needs_confirmation_then_warns_once(self):
-        tracker = AwarenessTracker()
+        tracker = ForwardTracker()
         results = self.feed(tracker, [[CHAIR]] * 4)
         self.assertEqual([len(r['alerts']) for r in results], [0, 1, 0, 0])
-        self.assertEqual(results[1]['alerts'][0]['text'], 'Careful, a chair is in the center of the camera view.')
+        self.assertEqual(results[1]['alerts'][0]['text'], "Careful, there's a chair directly ahead.")
         self.assertEqual([r['candidates'][0]['decision'] for r in results],
                          ['confirming 1/2', 'alert', 'already_announced', 'already_announced'])
 
     def test_every_rejection_is_explained(self):
         frames = [[det('tv', 0.4, 0.5, 0.6, 0.9), det('chair', 0.02, 0.05, 0.15, 0.3), det('chair', 0.4, 0.5, 0.6, 0.9, 0.22)]]
-        decisions = {(c['label'], c['decision']) for c in self.feed(AwarenessTracker(), frames)[0]['candidates']}
+        decisions = {(c['label'], c['decision']) for c in self.feed(ForwardTracker(), frames)[0]['candidates']}
         self.assertEqual(decisions, {('tv', 'not_obstacle_class'), ('chair', 'outside_forward_area'), ('chair', 'low_confidence')})
 
     def test_real_webcam_confidence_range_is_accepted(self):
         # Real webcam chairs often score 0.3-0.5; the old 0.5 floor silently dropped them.
-        results = self.feed(AwarenessTracker(), [[det('chair', 0.40, 0.45, 0.62, 0.95, 0.34)]] * 2)
+        results = self.feed(ForwardTracker(), [[det('chair', 0.40, 0.45, 0.62, 0.95, 0.34)]] * 2)
         self.assertEqual(len(results[1]['alerts']), 1)
 
     def test_single_frame_flicker_never_warns(self):
-        results = self.feed(AwarenessTracker(), [[CHAIR], [], [], [CHAIR], [], []])
+        results = self.feed(ForwardTracker(), [[CHAIR], [], [], [CHAIR], [], []])
         self.assertFalse(any(r['alerts'] for r in results))
 
     def test_background_classes_and_out_of_area_objects_are_ignored(self):
         frames = [[det('tv', 0.4, 0.5, 0.6, 0.9), det('chair', 0.02, 0.05, 0.15, 0.3), det('cup', 0.45, 0.7, 0.5, 0.8)]] * 4
-        self.assertFalse(any(r['alerts'] or r['obstacles'] for r in self.feed(AwarenessTracker(), frames)))
+        self.assertFalse(any(r['alerts'] or r['obstacles'] for r in self.feed(ForwardTracker(), frames)))
         self.assertFalse(in_path((0.85, 0.1, 0.98, 0.35)))
         self.assertTrue(in_path((0.46, 0.51, 0.55, 0.74)))  # narrower central object now counts
 
     def test_direction_and_wording_in_three_languages(self):
         left = det('couch', 0.10, 0.5, 0.48, 0.98)
-        cases = (('en', True, 'Careful, a couch is ahead on the left.'),
-                 ('fr', True, 'Attention, un canapé se trouve devant, à gauche.'),
-                 ('ar', False, 'انتبه، في كنبة عيسار الصورة.'),
-                 ('ar', True, 'انتبه، في كنبة قدامك عاليسار.'))
-        for language, forward, expected in cases:
-            alert = self.feed(AwarenessTracker(), [[left]] * 2, language=language, forward=forward)[1]['alerts'][0]
-            self.assertEqual((alert['text'], alert['direction']), (expected, 'left'))
-            self.assertEqual(alert['facing'], 'forward' if forward else 'unknown')
-        self.assertEqual(phrase('chair', 'center', 'fr', True), 'Attention, une chaise se trouve juste devant.')
-        self.assertEqual(phrase('chair', 'center', 'ar', True), 'انتبه، في كرسي قدامك.')
+        cases = (('en', "Careful, there's a couch ahead, on your left."),
+                 ('fr', 'Attention, il y a un canapé devant vous, à gauche.'),
+                 ('ar', 'انتبه، توجد أريكة أمامك، على يسارك.'))
+        for language, expected in cases:
+            alert = self.feed(ForwardTracker(), [[left]] * 2, language=language, forward=True)[1]['alerts'][0]
+            self.assertEqual((alert['text'], alert['direction'], alert['facing']), (expected, 'left', 'forward'))
+        # Direction not declared: the same near couch is not announced (the path is unknown).
+        quiet = self.feed(ForwardTracker(), [[left]] * 3, forward=False)
+        self.assertEqual([r['alerts'] for r in quiet], [[], [], []])
+        self.assertEqual(quiet[-1]['candidates'][0]['risk_reason'], 'direction_unknown')
+        self.assertEqual(phrase('chair', 'center', 'fr', True), 'Attention, il y a une chaise juste devant vous.')
+        self.assertEqual(phrase('chair', 'center', 'ar', True), 'انتبه، يوجد كرسي أمامك مباشرة.')
 
     def test_a_new_object_of_the_same_class_is_not_suppressed(self):
         first = det('chair', 0.28, 0.5, 0.45, 0.95)
-        second = det('chair', 0.62, 0.5, 0.74, 0.95)
-        alerts = [a['text'] for r in self.feed(AwarenessTracker(), [[first]] * 3 + [[first, second]] * 3) for a in r['alerts']]
-        self.assertEqual(alerts, ['Careful, a chair is on the left of the camera view.',
-                                  'Careful, a chair is on the right of the camera view.'])
+        second = det('chair', 0.56, 0.5, 0.72, 0.95)
+        # (the second waits WARNING_GAP after the first warning: no bursts, but it is not dropped)
+        alerts = [a['text'] for r in self.feed(ForwardTracker(), [[first]] * 3 + [[first, second]] * 8) for a in r['alerts']]
+        self.assertEqual(alerts, ["Careful, there's a chair ahead, on your left.",
+                                  "Careful, there's a chair ahead, on your right."])
 
     def test_same_object_briefly_lost_is_not_announced_again(self):
         frames = [[CHAIR]] * 2 + [[]] * 6 + [[CHAIR]] * 3   # 3 s occlusion: longer than track TTL, within re-identification
-        self.assertEqual(sum(len(r['alerts']) for r in self.feed(AwarenessTracker(), frames)), 1)
+        self.assertEqual(sum(len(r['alerts']) for r in self.feed(ForwardTracker(), frames)), 1)
 
     def test_stale_gap_discards_old_tracks(self):
-        tracker = AwarenessTracker()
+        tracker = ForwardTracker()
         self.assertEqual(len(self.feed(tracker, [[CHAIR]] * 2)[1]['alerts']), 1)
         later = STALE_GAP + 1.5
         first_after_gap = tracker.update([CHAIR], W, H, later)
@@ -89,22 +99,23 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(len(tracker.update([CHAIR], W, H, later + 0.5)['alerts']), 1)
 
     def test_unusable_frames_report_unavailable_and_age_out_tracks(self):
-        tracker = AwarenessTracker()
+        tracker = ForwardTracker()
         self.feed(tracker, [[CHAIR]] * 2)
         dark = tracker.unusable(4.0, 'dark')
         self.assertEqual((dark['status'], dark['reason'], dark['alerts']), ('unavailable', 'dark', []))
         self.assertEqual(tracker.tracks, [])
 
     def test_sustained_growth_warns_once_that_it_appears_closer(self):
-        frames = [[det('person', 0.42, 0.35, 0.56, 0.80)]] * 2 + [[det('person', 0.36, 0.20, 0.62, 0.98)]] * 3
-        alerts = [a['text'] for r in self.feed(AwarenessTracker(), frames, forward=True, motion=STEADY) for a in r['alerts']]
-        self.assertEqual(alerts, ['Careful, a person is in the center ahead.', 'Careful, the person appears to be getting closer.'])
+        # Announced when near; growth after that (camera steady) escalates once to "getting closer".
+        frames = [[det('person', 0.42, 0.45, 0.56, 0.90)]] * 2 + [[det('person', 0.36, 0.25, 0.62, 0.99)]] * 3
+        alerts = [a['text'] for r in self.feed(ForwardTracker(), frames, forward=True, motion=STEADY) for a in r['alerts']]
+        self.assertEqual(alerts, ["Careful, there's a person directly ahead.", 'Careful, the person ahead is getting closer.'])
         # Without a camera-motion measurement, growth is never interpreted as approach.
-        unknown = self.feed(AwarenessTracker(), frames, forward=True)
-        self.assertEqual([a['text'] for r in unknown for a in r['alerts']], ['Careful, a person is in the center ahead.'])
+        unknown = self.feed(ForwardTracker(), frames, forward=True)
+        self.assertEqual([a['text'] for r in unknown for a in r['alerts']], ["Careful, there's a person directly ahead."])
         self.assertEqual(unknown[-1]['candidates'][0]['growth'], 'not_interpreted_camera_moving_or_unknown')
-        self.assertEqual(phrase('dining table', 'center', 'ar', True, closer=True), 'انتبه، الطاولة عم تقرب على ما يبدو.')
-        self.assertEqual(phrase('chair', 'center', 'fr', True, closer=True), 'Attention, la chaise semble se rapprocher.')
+        self.assertEqual(phrase('dining table', 'center', 'ar', True, closer=True), 'انتبه، الطاولة أمامك تقترب.')
+        self.assertEqual(phrase('chair', 'center', 'fr', True, closer=True), 'Attention, la chaise devant vous se rapproche.')
 
     def test_phrases_never_claim_clear_safe_or_distance(self):
         for language in ('en', 'fr', 'ar'):
@@ -131,22 +142,22 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual(instructions('Describe the room.')[1], 160)
 
     def test_path_answer_names_the_in_path_obstacle_factually(self):
-        self.assertEqual(path_answer(self.LIVE, 'en'), 'There is a bed on the right of the camera view. The path appears obstructed.')
-        self.assertEqual(path_answer(self.LIVE, 'fr', forward=True), 'Il y a un lit devant vous, à droite. Le passage semble obstrué.')
-        self.assertEqual(path_answer(self.LIVE, 'ar'), 'يوجد تخت في يمين الصورة. يبدو أن الطريق معاق.')
+        self.assertEqual(path_answer(self.LIVE, 'en'), 'I can see a bed on the right. It may be in your way.')
+        self.assertEqual(path_answer(self.LIVE, 'fr', forward=True), 'Il y a un lit devant vous, à droite. Le passage semble encombré.')
+        self.assertEqual(path_answer(self.LIVE, 'ar'), 'يوجد سرير على اليمين. قد يعيق طريقك.')
         self.assertIsNone(path_answer([self.LIVE[2]], 'en'))  # a TV is not an obstacle
         self.assertIsNone(path_answer(None, 'en'))
 
     def test_guard_replaces_verdicts_and_invented_distances(self):
         for answer, question, language, expected in (
                 ('You cannot walk forward safely as the bed is ahead.', 'Can I walk forward safely?', 'en',
-                 'There is a bed on the right of the camera view. The path appears obstructed.'),
+                 'I can see a bed on the right. It may be in your way.'),
                 ('Yes, it is safe to cross.', 'Is it safe to cross?', 'en',
-                 "I don't see an obstacle in the visible area, but I can't confirm the path is clear."),
-                ('La pièce est sûre.', 'La pièce est-elle sûre ?', 'fr', "Je ne peux pas juger la sécurité à partir de l'image."),
-                ('نعم، يمكنك المشي بأمان.', 'هل يمكنني المشي؟', 'ar', 'لا أرى عائقًا في المنطقة المرئية، لكن لا يمكنني التأكد من أن الطريق خالٍ.'),
-                ('The table is about 3 feet away.', 'How far is the table?', 'en', 'The distance is unknown.'),
-                ('Le canapé est à gauche.', 'À quelle distance est le canapé ?', 'fr', 'La distance est inconnue. Le canapé est à gauche.')):
+                 "I don't see anything in the way, but I can't confirm the path is clear."),
+                ('La pièce est sûre.', 'La pièce est-elle sûre ?', 'fr', "Je ne peux pas dire si c'est sûr."),
+                ('نعم، يمكنك المشي بأمان.', 'هل يمكنني المشي؟', 'ar', 'لا أرى شيئًا يعيق الطريق، لكن لا يمكنني التأكد من أنه خالٍ.'),
+                ('The table is about 3 feet away.', 'How far is the table?', 'en', "I can't tell how far away it is."),
+                ('Le canapé est à gauche.', 'À quelle distance est le canapé ?', 'fr', 'Je ne peux pas savoir à quelle distance c’est. Le canapé est à gauche.')):
             live = self.LIVE if 'bed' in answer else None
             self.assertEqual(guard(answer, question, language, live), (expected, True), answer)
 
@@ -173,7 +184,7 @@ class WorkerAwarenessTests(unittest.TestCase):
         usable = {'usable': True, 'issue': None}
         worker.observe('s', {'language': 'ar'}, frame, 98.0, usable, 'forward')
         result, objects = worker.observe('s', {'language': 'ar'}, frame, 98.5, usable, 'forward')
-        self.assertEqual(result['alerts'][0]['text'], 'انتبه، في كرسي قدامك.')
+        self.assertEqual(result['alerts'][0]['text'], 'انتبه، يوجد كرسي أمامك مباشرة.')
         self.assertEqual([o['label'] for o in objects], ['chair', 'tv'])
         self.assertEqual([o['obstacle_class'] for o in objects], [True, False])
         blurred, none = worker.observe('s', {'language': 'ar'}, frame, 99.0, {'usable': False, 'issue': 'blur'}, 'forward')
@@ -185,10 +196,10 @@ class WorkerAwarenessTests(unittest.TestCase):
 
     def test_alert_speech_only_for_recent_server_alerts_and_cached(self):
         worker = self.worker(None)
-        worker.alerts['s'] = {4: {'text': 'انتبه، في كرسي قدامك.', 'language': 'ar', 'at': 95.0}, 1: {'text': 'old', 'language': 'en', 'at': 50.0}}
+        worker.alerts['s'] = {4: {'text': 'انتبه، يوجد كرسي أمامك مباشرة.', 'language': 'ar', 'at': 95.0}, 1: {'text': 'old', 'language': 'en', 'at': 50.0}}
         self.assertEqual(worker.speech('s', 't', None, 4), (b'RIFF wav', 'ar_JO-kareem-medium'))
         worker.speech('s', 't', None, 4)
-        worker.synthesizer.synthesize.assert_called_once_with('انتبه، في كرسي قدامك.', 'ar')
+        worker.synthesizer.synthesize.assert_called_once_with('انتبه، يوجد كرسي أمامك مباشرة.', 'ar')
         for missing in (1, 9):  # expired, or never issued to this session
             with self.assertRaises(HTTPException) as caught:
                 worker.speech('s', 't', None, missing)
@@ -202,18 +213,21 @@ if __name__ == '__main__':
 
 
 class DeliveryTests(unittest.TestCase):
-    def test_more_than_two_new_obstacles_are_all_delivered_over_successive_frames(self):
-        tracker = AwarenessTracker()
-        scene = [det('couch', 0.55, 0.5, 0.95, 0.98), det('dining table', 0.30, 0.55, 0.50, 0.95), det('potted plant', 0.42, 0.5, 0.58, 0.9)]
-        texts = [[a['text'] for a in tracker.update(scene, W, H, 0.5 * i)['alerts']] for i in range(4)]
-        self.assertEqual([len(t) for t in texts], [0, 2, 1, 0])          # nothing marked announced unless sent
-        self.assertEqual(len(set(sum(texts, []))), 3)
+    def test_several_new_obstacles_are_spoken_one_at_a_time_and_none_is_lost(self):
+        tracker = ForwardTracker()
+        # (The plant stands in front of the table, not over it: a plant over the table would be "on furniture".)
+        scene = [det('couch', 0.55, 0.5, 0.95, 0.98), det('dining table', 0.30, 0.55, 0.50, 0.95), det('potted plant', 0.28, 0.5, 0.42, 0.97)]
+        texts = [[a['text'] for a in tracker.update(scene, W, H, 0.5 * i)['alerts']] for i in range(16)]
+        spoken = [0.5 * i for i, t in enumerate(texts) if t]
+        self.assertTrue(all(len(t) <= 1 for t in texts))               # never a burst in one frame
+        self.assertTrue(all(b - a >= WARNING_GAP for a, b in zip(spoken, spoken[1:])), spoken)
+        self.assertEqual(len(set(sum(texts, []))), 3)                   # nothing marked announced unless sent
 
     def test_identical_sentences_in_one_frame_are_merged(self):
-        tracker = AwarenessTracker()
+        tracker = ForwardTracker()
         two_chairs = [det('chair', 0.42, 0.5, 0.50, 0.95), det('chair', 0.51, 0.5, 0.58, 0.95)]
         alerts = [a['text'] for i in range(4) for a in tracker.update(two_chairs, W, H, 0.5 * i)['alerts']]
-        self.assertEqual(alerts, ['Careful, a chair is in the center of the camera view.'])
+        self.assertEqual(alerts, ["Careful, there's a chair directly ahead."])
 
 
 class BackgroundOcrTests(unittest.TestCase):
@@ -250,13 +264,13 @@ class BackgroundOcrTests(unittest.TestCase):
 
 class ReidentificationTests(unittest.TestCase):
     def test_object_that_moved_during_a_camera_pan_is_not_announced_again(self):
-        tracker = AwarenessTracker()
+        tracker = ForwardTracker()
         before, after = det('couch', 0.55, 0.5, 0.95, 0.98), det('couch', 0.40, 0.5, 0.80, 0.98)   # shifted by 0.15
         frames = [[before]] * 2 + [[]] * 6 + [[after]] * 3
         self.assertEqual(sum(len(r['alerts']) for r in (tracker.update(f, W, H, 0.5 * i) for i, f in enumerate(frames))), 1)
 
     def test_french_plural_and_warm_up_language_phrases(self):
-        self.assertEqual(phrase('toilet', 'center', 'fr', False, closer=True), 'Attention, les toilettes semblent se rapprocher.')
+        self.assertEqual(phrase('toilet', 'center', 'fr', False, closer=True), 'Attention, les toilettes devant vous se rapprochent.')
 
 
 class Pose:
@@ -275,7 +289,7 @@ ARM = (7, 9)                     # elbow + wrist only: a hand held near the came
 
 class VerificationTests(unittest.TestCase):
     def run_frames(self, frames, poses, motion=None, step=0.5):
-        tracker = AwarenessTracker()
+        tracker = ForwardTracker()
         return [tracker.update(d, W, H, i * step, poses=poses, motion=motion) for i, d in enumerate(frames)]
 
     def texts(self, results):
@@ -284,7 +298,7 @@ class VerificationTests(unittest.TestCase):
     def test_person_is_named_only_with_a_body_structure(self):
         person = det('person', 0.42, 0.30, 0.58, 0.95, 0.45)
         verified = self.run_frames([[person]] * 3, [Pose((0.42, 0.30, 0.58, 0.95), BODY)])
-        self.assertEqual(self.texts(verified), ['Careful, a person is in the center of the camera view.'])
+        self.assertEqual(self.texts(verified), ["Careful, there's a person directly ahead."])
         for poses in ([], [Pose((0.42, 0.30, 0.58, 0.95), ARM)]):
             results = self.run_frames([[person]] * 3, poses)
             self.assertEqual(self.texts(results), [])
@@ -296,31 +310,31 @@ class VerificationTests(unittest.TestCase):
                  [[det('person', 0.15, 0.05, 0.85, 1.0, 0.6)]] * 3
         results = self.run_frames(frames, [Pose((0.2, 0.1, 0.8, 1.0), ARM)], motion=STEADY)
         texts = self.texts(results)
-        self.assertEqual(texts, ['Careful, something is very close to the camera.'])
+        self.assertEqual(texts, ['Careful, something is very close ahead.'])
         self.assertFalse(any('person' in t or 'closer' in t for t in texts))
         self.assertEqual(results[1]['alerts'][0]['kind'], 'near_field')
 
     def test_near_field_wording_in_three_languages(self):
-        for language, text in (('fr', 'Attention, quelque chose est très près de la caméra.'),
-                               ('ar', 'انتبه، في شي كتير قريب من الكاميرا.')):
-            tracker = AwarenessTracker()
+        for language, text in (('fr', 'Attention, quelque chose est tout près devant vous.'),
+                               ('ar', 'انتبه، يوجد شيء قريب جدًا أمامك.')):
+            tracker = ForwardTracker()
             frame = [det('chair', 0.05, 0.05, 0.95, 0.99)]
             alerts = [a['text'] for i in range(3) for a in tracker.update(frame, W, H, i * 0.5, language=language)['alerts']]
             self.assertEqual(alerts, [text])
 
     def test_growth_is_not_interpreted_while_the_camera_shakes_or_the_box_is_cut_off(self):
         shaking = {**STEADY, 'shift': 0.09}
-        frames = [[det('chair', 0.42, 0.45, 0.56, 0.80)]] * 2 + [[det('chair', 0.36, 0.30, 0.62, 0.98)]] * 3
+        frames = [[det('chair', 0.42, 0.50, 0.56, 0.90)]] * 2 + [[det('chair', 0.36, 0.30, 0.62, 0.98)]] * 3
         results = self.run_frames(frames, None, motion=shaking)
         self.assertEqual(len(self.texts(results)), 1)
         self.assertEqual(results[-1]['candidates'][0]['growth'], 'not_interpreted_camera_moving_or_unknown')
-        cut = [[det('chair', 0.30, 0.45, 0.56, 0.80)]] * 2 + [[det('chair', 0.0, 0.30, 0.62, 0.98)]] * 3
+        cut = [[det('chair', 0.30, 0.50, 0.56, 0.90)]] * 2 + [[det('chair', 0.0, 0.30, 0.62, 0.98)]] * 3
         results = self.run_frames(cut, None, motion=STEADY)
         self.assertEqual(len(self.texts(results)), 1)
         self.assertEqual(results[-1]['candidates'][0]['growth'], 'not_interpreted_box_cut_off')
 
     def test_camera_pan_is_followed_without_a_second_warning(self):
-        tracker = AwarenessTracker()
+        tracker = ForwardTracker()
         pan = {**STEADY, 'dx': -0.12, 'shift': 0.12}
         texts = []
         for i, x in enumerate((0.55, 0.55, 0.43, 0.31)):
@@ -332,30 +346,115 @@ class VerificationTests(unittest.TestCase):
 
 class NearFieldTests(unittest.TestCase):
     def test_something_very_close_is_one_state_not_repeated_while_it_persists(self):
-        tracker = AwarenessTracker()
+        tracker = ForwardTracker()
         boxes = [(0.2, 0.1, 0.8, 0.95), (0.05, 0.0, 0.95, 1.0), (0.3, 0.2, 0.9, 1.0), (0.0, 0.0, 0.7, 1.0)] * 3
         texts = [a['text'] for i, b in enumerate(boxes)
                  for a in tracker.update([det('person', *b, 0.5)], W, H, i * 0.5, poses=[])['alerts']]
-        self.assertEqual(texts, ['Careful, something is very close to the camera.'])
+        self.assertEqual(texts, ['Careful, something is very close ahead.'])
         # After the view has been clear for longer than the cooldown, a new close-up is announced again.
         for i in range(20):
             tracker.update([], W, H, 6.0 + i * 0.5, poses=[])
         again = [a['text'] for i in range(3) for a in tracker.update([det('chair', 0.05, 0.05, 0.95, 0.99)], W, H, 17 + i * 0.5)['alerts']]
-        self.assertEqual(again, ['Careful, something is very close to the camera.'])
+        self.assertEqual(again, ['Careful, something is very close ahead.'])
 
     def test_a_verified_person_close_to_the_camera_keeps_its_name(self):
-        tracker = AwarenessTracker()
+        tracker = ForwardTracker()
         box = (0.1, 0.0, 0.9, 1.0)
         texts = [a['text'] for i in range(3) for a in tracker.update([det('person', *box, 0.8)], W, H, i * 0.5,
                                                                        poses=[Pose(box, BODY)])['alerts']]
-        self.assertEqual(texts, ['Careful, a person is in the center of the camera view.'])
+        self.assertEqual(texts, ["Careful, there's a person directly ahead."])
 
 
 class SceneCutTests(unittest.TestCase):
     def test_a_larger_box_after_a_cut_is_not_getting_closer(self):
-        tracker = AwarenessTracker()
+        tracker = ForwardTracker()
         small, large = det('chair', 0.42, 0.45, 0.56, 0.80), det('chair', 0.36, 0.30, 0.62, 0.98)
         cut = {'reliable': False, 'reason': 'inconsistent_motion'}
         frames = [([small], STEADY), ([small], STEADY), ([large], cut), ([large], STEADY), ([large], STEADY), ([large], STEADY)]
         texts = [a['text'] for i, (d, m) in enumerate(frames) for a in tracker.update(d, W, H, i * 0.5, motion=m)['alerts']]
         self.assertFalse(any('closer' in t for t in texts))
+
+
+class HazardRiskTests(unittest.TestCase):
+    """Layer B/C (2026-11-22): seeing an object is not a reason to speak (docs/OBSTACLE_AWARENESS.md §9)."""
+    TABLE = det('dining table', 0.30, 0.50, 0.70, 0.80)
+
+    def feed(self, frames, forward=True, motion=None, namer=None, step=0.5, floor=True):
+        tracker = AwarenessTracker()
+        check = lambda box: floor                               # the segmented-floor check (doors.floor_under)
+        return [tracker.update(f, W, H, i * step, forward=forward, motion=motion, namer=namer, floor_check=check)
+                for i, f in enumerate(frames)]
+
+    def texts(self, results):
+        return [a['text'] for r in results for a in r['alerts']]
+
+    def test_bag_on_the_floor_near_is_announced_but_a_bag_on_a_table_is_not(self):
+        bag = det('handbag', 0.44, 0.78, 0.58, 0.97)
+        self.assertEqual(self.texts(self.feed([[bag]] * 3)), ["Careful, there's a bag on the floor ahead."])
+        # No floor surface segmented at its base: still a warning, but never "on the floor" from the label alone.
+        self.assertEqual(self.texts(self.feed([[bag]] * 3, floor=False)), ["Careful, there's a bag directly ahead."])
+        on_table = det('handbag', 0.44, 0.38, 0.56, 0.62)     # its base lies on the table top
+        results = self.feed([[on_table, self.TABLE]] * 3)
+        self.assertEqual(self.texts(results), [])
+        bag_entry = next(c for c in results[-1]['candidates'] if c['label'] == 'handbag')
+        self.assertTrue(bag_entry['on_surface'])
+
+    def test_far_or_raised_objects_and_background_people_stay_quiet(self):
+        far_chair = det('chair', 0.42, 0.30, 0.58, 0.60)       # floor contact high in the view
+        person = det('person', 0.45, 0.20, 0.55, 0.62)
+        results = self.feed([[far_chair, person]] * 4)
+        self.assertEqual(self.texts(results), [])
+        self.assertEqual({c['risk_reason'] for c in results[-1]['candidates'] if 'risk_reason' in c}, {'far'})
+
+    def test_watched_object_is_announced_once_when_it_becomes_near(self):
+        mid = det('chair', 0.42, 0.50, 0.58, 0.80)
+        near = det('chair', 0.40, 0.55, 0.60, 0.93)
+        results = self.feed([[mid]] * 3 + [[near]] * 4)
+        self.assertEqual([c['decision'] for c in (r['candidates'][0] for r in results[1:3])], ['watching', 'watching'])
+        self.assertEqual(self.texts(results), ["Careful, there's a chair directly ahead."])   # once, on escalation
+
+    def test_approach_needs_growth_and_a_falling_floor_contact_with_a_steady_camera(self):
+        steady = {'reliable': True, 'shift': 0.0, 'dx': 0.0, 'dy': 0.0, 'scale': 1.02, 'rotation_deg': 0.0}
+        approach = [[det('suitcase', 0.45, 0.50, 0.55, 0.70)], [det('suitcase', 0.44, 0.52, 0.56, 0.74)],
+                    [det('suitcase', 0.43, 0.53, 0.57, 0.76)], [det('suitcase', 0.42, 0.54, 0.58, 0.79)],
+                    [det('suitcase', 0.41, 0.55, 0.59, 0.82)]]
+        results = self.feed(approach, motion=steady)
+        self.assertEqual(self.texts(results), ["Careful, there's a suitcase on the floor ahead."])
+        self.assertEqual(results[-1]['alerts'][0]['reason'] if results[-1]['alerts'] else
+                         next(a['reason'] for r in results for a in r['alerts']), 'approaching')
+        # Same growth while the camera turns or shakes is not approach evidence.
+        self.assertEqual(self.texts(self.feed(approach, motion={**steady, 'shift': 0.09})), [])
+
+    def test_looming_names_a_wall_only_with_a_forward_camera_and_consistent_expansion(self):
+        expanding = {'reliable': True, 'shift': 0.01, 'dx': 0.0, 'dy': 0.0, 'scale': 1.25, 'rotation_deg': 0.0}
+        calls = []
+        def namer():
+            calls.append(1); return 'wall'
+        results = self.feed([[]] * 5, motion=expanding, namer=namer, step=0.4)
+        self.assertEqual(self.texts(results), ["Careful, there's a wall ahead."])
+        self.assertEqual(len(calls), 1)                        # the door/wall detector runs only when needed
+        self.assertAlmostEqual(results[3]['looming']['ttc'], 0.4 / 0.2231, places=1)   # 0.4 s / ln(1.25)
+        self.assertEqual(self.texts(self.feed([[]] * 5, motion=expanding, forward=False)), [])
+        slow = {**expanding, 'scale': 1.05}                     # time to contact ~8 s: not yet relevant
+        self.assertEqual(self.texts(self.feed([[]] * 6, motion=slow, step=0.4)), [])
+        turning = {**expanding, 'shift': 0.12}
+        self.assertEqual(self.texts(self.feed([[]] * 6, motion=turning, step=0.4)), [])
+        self.assertEqual(self.texts(self.feed([[]] * 5, motion=expanding, step=0.4)), ['Careful, something is close ahead.'])
+
+    def test_near_objects_beside_the_walking_corridor_stay_quiet(self):
+        beside = det('chair', 0.60, 0.55, 0.85, 0.98)          # at the bottom edge, mostly right of the corridor
+        results = self.feed([[beside]] * 3)
+        self.assertEqual(self.texts(results), [])
+        self.assertEqual(results[-1]['candidates'][0]['risk_reason'], 'beside_path')
+
+    def test_looming_survives_one_unmeasurable_frame_but_not_a_pan(self):
+        expanding = {'reliable': True, 'shift': 0.01, 'dx': 0.0, 'dy': 0.0, 'scale': 1.25, 'rotation_deg': 0.0}
+        lost = {'reliable': False, 'reason': 'tracking_lost'}
+        panning = {**expanding, 'shift': 0.12}
+        tracker = AwarenessTracker()
+        motions = [expanding, expanding, expanding, lost, expanding]   # the first frame has no interval
+        texts = [a['text'] for i, m in enumerate(motions) for a in tracker.update([], W, H, i * 0.4, forward=True, motion=m)['alerts']]
+        self.assertEqual(texts, ['Careful, something is close ahead.'])
+        tracker = AwarenessTracker()
+        motions = [expanding, expanding, expanding, panning, expanding]
+        self.assertEqual([a for i, m in enumerate(motions) for a in tracker.update([], W, H, i * 0.4, forward=True, motion=m)['alerts']], [])

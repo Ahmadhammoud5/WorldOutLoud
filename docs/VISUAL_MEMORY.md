@@ -302,3 +302,72 @@ against protected local files with fsync. Values are median / p95.
 
 The old-policy hour shows the risk of saving everything: deleting the session
 exceeded the 10 s statement limit.
+
+## 9. Automatic sign memory: audit and changes (2026-11-22)
+
+**Is text remembered without being asked? Yes; this is how it works (verified in code and in
+the run below):**
+
+1. Every live frame passes the privacy step, then Mira's frame selection (sharpness, brightness,
+   "new view" check). A frame showing a new view becomes a *candidate*. Questions play no role.
+2. Each candidate is read by PaddleOCR in a background process (≤ 2 waiting; 1.5–3.7 s each).
+   The obstacle loop never waits for it.
+3. After OCR: if a confident line (≥ 0.7, ≥ 3 characters) was read, the frame and its OCR
+   evidence are stored and a **sign event** is created or merged (same text within 45 s → one
+   event, the better reading kept). Door relation (YOLOE-26n) and a multilingual-E5 vector are
+   added. Otherwise the frame is dropped (or kept as a 20 s keyframe).
+4. Event frames are protected from rolling pruning (100 frames) until the event is released
+   (60 events per session). Everything is deleted at Stop Live or session expiry.
+
+**Weaknesses found and fixed:**
+
+- **A sign first seen too far away or blurred was never read again.** The next, clearer
+  frames of the same view were rejected as duplicates, so OCR never retried; the sign was only
+  caught if the view changed enough. Now, when OCR sees text it cannot read confidently
+  (lines ≥ 0.3 confidence), the next 3 frames of the same view within 6 s are let through to OCR
+  (at most one per second, still nothing stored without confident text). Event merging keeps
+  the best reading. (`selection.py` re-read window, `service.finish_candidate`.)
+- **"What signs did we pass?"** was answered as a single sign. It now lists every recorded
+  sign of the last 15 minutes, newest first, quoted exactly with how long ago each was read
+  (en/fr/ar), without claiming the person walked past them.
+
+- **"What signs did we pass?" repeated the same sign.** Real photos in the walk show the same
+  university signage several times, read with small OCR variants ("Aalto-yliopisto
+  Aalto-universitetet", "… ot2igoiv"). The list now merges readings of one sign text, quotes the
+  clearest one (highest OCR confidence) and gives the latest time. Two readings with different
+  room numbers, or one that lost its number ("غرفة  مختبر اليزياء"), are never merged.
+
+Not changed (measured adequate or a deliberate limit): the OCR queue bound of 2, one OCR
+script per session (mixed-script signs are read only in the session language), the 0.7
+confidence floor for search, and exact quoting (never completed or translated).
+
+### 9.1 Measured: 10-minute simulated walk (`tools/integration/evaluate_memory.py`, 2026-11-22)
+
+Real backend path (privacy, frame selection, PaddleOCR subprocess, YOLOE door relation, E5,
+PostgreSQL), 1,194 frames at 2 fps: six printed door signs per language between public real
+photos (corridors, distractor signage), **no question asked while walking**. Questions at 0.5,
+3, 3 to 5, 5, 8 and 10 minutes, including follow-ups ("And the one before that?"), Levantine
+Arabic and a "which signs" list. Each language was run alone on an otherwise quiet laptop (a
+first run alongside the hazard benchmark missed signs: OCR could not keep up; see the fix below).
+
+| | English | French | Arabic |
+| --- | --- | --- | --- |
+| Signs read exactly, without being asked | **6/6** | **6/6** | 4/6 (digits: "٢٠٦" dropped, "١١٨" → "٨") |
+| Questions answered from event memory (hybrid) | **14/14** | **14/14** | 13/14 |
+| Same, lexical only | 13/14 | 13/14 | 11/14 |
+| Previous rolling-frame lookup | 4/14 | 4/14 | 3/14 |
+| "Room 999" (never seen) | not recorded ✔ | not recorded ✔ | not recorded ✔ |
+| Candidates OCR'd / stored with text / keyframes | 567 / 27 / 30 | 567 / 26 / 30 | 567 / 23 / 30 |
+| Re-reads after unreadable text | 27 | 23 | 23 |
+| Ingest median / p95 (with OCR running) | 235 / 289 ms | 239 / 305 ms | 234 / 324 ms |
+
+The Arabic miss ("What was on room 206's door?") follows from OCR: the number was never read,
+and the system answered "I don't remember seeing a sign like that" instead of guessing. The
+"١١٨" → "٨" misreading is quoted as read: **a wrong room number can be repeated from OCR** in
+Arabic (PaddleOCR Arabic recognition of Arabic-Indic digits; also in Karim's evaluation). This
+is unchanged from round 1 and remains the main memory risk.
+
+**Fix found by this run (OCR starvation).** The re-read window could fill both OCR slots with
+re-reads of one view, so the next new sign was dropped while OCR was busy. Re-reads are now
+skipped whenever any OCR job is pending (`text_retry_skipped_busy`): new views always win.
+Before the fix, under CPU contention, English answered 9/14 and French 10/14 with signs missed.

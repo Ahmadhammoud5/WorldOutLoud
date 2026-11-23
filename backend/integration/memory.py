@@ -56,7 +56,7 @@ def normalized(text):
     return arabic_numbers_to_digits(text) if any('؀'<=c<='ۿ' for c in text) else text
 
 
-PAST=(r'\b(earlier|previous|previously|passed|remember|ago|was|were|did .{0,60}(say|see|read)|before (now|this|that|i|we))\b',
+PAST=(r'\b(earlier|previous|previously|passed|remember|ago|was|were|did .{0,60}(say|see|read)|did\b.{0,40}\bsigns?|before (now|this|that|i|we))\b',
       r'\b(avant|precedent|precedente|souviens|je suis passe|je viens de passer|auparavant|tout a l.heure|etait|avais|avait|disait|indiquait|affichait|montrait|ai vu|as vu|avons vu|avez vu)\b',
       # MSA plus Levantine past forms ("كان مكتوب", "مرقنا" = we passed, "شفنا" = we saw).
       r'(قبل قليل|قبل شوي|من قبل|سابق|مررت|مررنا|مرقنا|مرقت|مرينا|رايت|شفنا|تتذكر|مكتوبا|منذ|كان|كانت)')
@@ -73,6 +73,30 @@ OBJECTS={
 def historical_intent(question):
     text=normalized(question)
     return any(re.search(pattern,text) for pattern in PAST)
+
+
+# A short continuation of the previous answer ("And the room number?", "Et le numéro ?", "والرقم؟",
+# "What else did it say?"). Deliberately narrow: pronouns alone ("Is that a door?") are NOT follow-ups,
+# because they usually point at something new in the current view.
+FOLLOW_UP=re.compile(r"^\s*(and|also|what about|how about|et|aussi|quoi d.autre)\b|^\s*و(ال|ماذا|شو|كم|ما\s)|"
+                     r"\b(numbers?|numero|what else|anything else|autre chose|quoi d.autre)\b|"
+                     r"(^|\s)(رقم|الرقم|رقمها|رقمه|وبعد|ايضا|كمان)(\s|$|[؟?.])|ماذا ايضا|شو كمان")
+# The question is clearly about the present view: never routed to an earlier sign.
+NOW_WORDS=re.compile(r"\b(now|right now|in front|ahead|around me|maintenant|devant|autour)\b|الان|هلا|هلق|امامي|قدامي|حولي")
+
+
+# "What signs did we pass?" / "Quels panneaux avons-nous vus ?" / "شو اللافتات اللي شفناها؟": list them all.
+LIST_SIGNS=re.compile(r"\b(what|which|all|list|every)\b.{0,15}\b(signs|doors|notices)\b|\b(quels|quelles|tous les|toutes les)\b.{0,15}\b(panneaux|portes|affiches)\b|"
+                      r"(اللافتات|لافتات|الابواب|ابواب|اللوحات)")
+
+
+def list_intent(question):
+    return bool(LIST_SIGNS.search(normalized(question)))
+
+
+def follow_up_intent(question):
+    text=normalized(question)
+    return bool(FOLLOW_UP.search(text)) and not NOW_WORDS.search(text)
 
 
 def choose(rows,question,now):
@@ -367,34 +391,37 @@ def text_question(question):
 def _age(seconds, language):
     minutes = round(seconds / 60)
     if seconds < 45:
-        return {'en': 'just now', 'fr': "à l'instant", 'ar': 'هلأ'}[language]
+        return {'en': 'just now', 'fr': "à l'instant", 'ar': 'قبل لحظات'}[language]
     if minutes <= 1:
-        return {'en': 'about a minute ago', 'fr': 'il y a environ une minute', 'ar': 'من حوالي دقيقة'}[language]
+        return {'en': 'about a minute ago', 'fr': 'il y a environ une minute', 'ar': 'قبل دقيقة تقريبًا'}[language]
     if language == 'fr':
         return f'il y a environ {minutes} minutes'
     if language == 'ar':
-        return f'من حوالي {minutes} ' + ('دقايق' if minutes <= 10 else 'دقيقة')
+        return f'قبل {minutes} ' + ('دقائق' if minutes <= 10 else 'دقيقة') + ' تقريبًا'
     return f'about {minutes} minutes ago'
 
 
 def memory_answer(event, language, now, door_question=False):
-    """Grounded answer quoting the stored OCR text of one event (never translated or completed)."""
+    """Grounded answer quoting the stored OCR text of one event (never translated or completed).
+
+    Two short spoken sentences: when, then what it said. The text is quoted exactly; uncertain OCR
+    is said so in words a listener understands."""
     language = language if language in ('en', 'fr', 'ar') else 'en'
     age = _age(now - event['last_seen'], language)
     on_door = event['details'].get('door') == 'text_on_door'
     quoted = event['text']
     unsure = float(event['confidence']) < 0.85
     if language == 'fr':
-        subject = 'Le panneau sur la porte' if on_door else 'Le panneau'
-        sentence = f'{subject} vu {age} semblait indiquer : « {quoted} ».'
-        return sentence + (" Je ne suis pas sûr de chaque lettre." if unsure else '')
+        seen = f"{age[0].upper()}{age[1:]}, j'ai vu un panneau" + (' sur une porte.' if on_door else '.')
+        said = f' Il semblait indiquer : « {quoted} », mais je ne suis pas sûr de chaque lettre.' if unsure else f' Il indiquait : « {quoted} ».'
+        return seen + said
     if language == 'ar':
-        subject = 'اللافتة اللي عالباب' if on_door else 'اللافتة'
-        sentence = f'{subject} اللي شفتها {age} كان مكتوب عليها: «{quoted}».'
-        return sentence + (' بس مش متأكد من كل الحروف.' if unsure else '')
-    subject = 'The sign on the door' if on_door else 'The sign'
-    sentence = f'{subject} I saw {age} appeared to say: "{quoted}".'
-    return sentence + (' I am not sure of every letter.' if unsure else '')
+        seen = f'{age}، رأيت لافتة' + (' على باب.' if on_door else '.')
+        said = f' كان يبدو أنه مكتوب عليها: «{quoted}»، لكنني لست متأكدًا من كل الحروف.' if unsure else f' كان مكتوبًا عليها: «{quoted}».'
+        return seen + said
+    seen = f"{age[0].upper()}{age[1:]}, I saw a sign" + (' on a door.' if on_door else '.')
+    said = f' It seemed to say "{quoted}", but I\'m not sure of every letter.' if unsure else f' It said "{quoted}".'
+    return seen + said
 
 
 def clarify(events, language, now):
@@ -405,12 +432,60 @@ def clarify(events, language, now):
     if language == 'fr':
         return f"J'ai vu {len(items)} panneaux : " + ' ; '.join(items) + '. Lequel voulez-vous ?'
     if language == 'ar':
-        return f'شفت {len(items)} لافتات: ' + '؛ '.join(items) + '. أي وحدة بتقصد؟'
+        return f'رأيت {len(items)} لافتات: ' + '؛ '.join(items) + '. أيّها تقصد؟'
     return f'I saw {len(items)} signs: ' + '; '.join(items) + '. Which one do you mean?'
 
 
+def _same_sign(a, b):
+    """Two readings of one sign text (OCR variants, a partial reading), never two different room numbers."""
+    from backend.integration.events import fold, similar
+    words = [{w for w in re.findall(r'\w+', fold(t)) if len(w) >= 3 or w.isdigit()} for t in (a, b)]
+    if {w for w in words[0] if w.isdigit()} != {w for w in words[1] if w.isdigit()}:
+        return False   # "ROOM 204" and "ROOM 206", or a reading that lost its number, stay separate
+    shared = words[0] & words[1]
+    return similar(a, b) or (len(shared) >= 3 and len(shared) / min(len(words[0]), len(words[1])) >= 0.75)
+
+
+def distinct_signs(events):
+    """One entry per sign text: repeated or variant readings of the same sign are merged. The
+    clearest reading (highest OCR confidence) is quoted, with the most recent time it was seen."""
+    groups = []
+    for event in sorted(events, key=lambda e: -e['last_seen']):
+        group = next((g for g in groups if any(_same_sign(e['text'], event['text']) for e in g)), None)
+        if group is None:
+            groups.append([event])
+        else:
+            group.append(event)
+    result = []
+    for group in groups:
+        best = dict(max(group, key=lambda e: (round(float(e.get('confidence') or 0), 2), len(e['text']))))
+        best['last_seen'] = max(e['last_seen'] for e in group)
+        result.append(best)
+    return result
+
+
+def list_answer(events, language, now, limit=5):
+    """All recorded signs, newest first, quoted exactly with when they were seen (no claim that anyone passed them)."""
+    language = language if language in ('en', 'fr', 'ar') else 'en'
+    events = sorted(distinct_signs(events), key=lambda e: -e['last_seen'])
+    shown = events[:limit]
+    if language == 'fr':
+        items = [f'« {e["text"]} », {_age(now - e["last_seen"], language)}' for e in shown]
+        head = f"J'ai lu {len(events)} panneau{'x' if len(events) > 1 else ''}, du plus récent au plus ancien : "
+    elif language == 'ar':
+        items = [f'«{e["text"]}» {_age(now - e["last_seen"], language)}' for e in shown]
+        head = f'قرأت {len(events)} ' + ('لافتة' if len(events) == 1 or len(events) > 10 else 'لافتات') + '، من الأحدث إلى الأقدم: '
+    else:
+        items = [f'"{e["text"]}", {_age(now - e["last_seen"], language)}' for e in shown]
+        head = f"I read {len(events)} sign{'s' if len(events) > 1 else ''}, most recent first: "
+    more = {'en': f' And {len(events) - limit} older.', 'fr': f' Et {len(events) - limit} plus anciens.',
+            'ar': f' و{len(events) - limit} أقدم.'}[language] if len(events) > limit else ''
+    separator = {'ar': '؛ ', 'fr': ' ; '}.get(language, '; ')
+    return head + separator.join(items) + '.' + more
+
+
 def not_recorded(language):
-    return {'en': 'I have no recorded sign that matches. The camera may not have captured it clearly.',
-            'fr': "Je n'ai aucun panneau enregistré qui corresponde. La caméra ne l'a peut-être pas capté nettement.",
-            'ar': 'ما عندي لافتة مسجلة بتطابق سؤالك. يمكن الكاميرا ما لقطتها بوضوح.'}.get(language, None) or \
-        'I have no recorded sign that matches. The camera may not have captured it clearly.'
+    return {'en': "I don't remember seeing a sign like that. I may not have seen it clearly.",
+            'fr': "Je ne me souviens pas d'avoir vu un tel panneau. Je ne l'ai peut-être pas vu nettement.",
+            'ar': 'لا أتذكر أنني رأيت لافتة كهذه. ربما لم أرها بوضوح.'}.get(language, None) or \
+        "I don't remember seeing a sign like that. I may not have seen it clearly."

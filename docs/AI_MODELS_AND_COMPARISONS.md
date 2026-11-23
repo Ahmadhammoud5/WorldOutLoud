@@ -86,6 +86,7 @@ Model weights are never committed. Section 6 lists how each one is provisioned.
 | Latency (measured) | 1.07 s per answer fully on the GPU, and **15.3 s when Ollama loaded it 22% on the CPU**. In the app: 1.2–1.9 s; 10-minute session median 1.59 s, p95 2.33 s (after the OCR priority fix). Cold call after unloading: 6–9 s. |
 | Quality (measured, small sets) | Arabic: 6/6 correct on a rendered sign. Qualitative answer checks are in `PRODUCT_ACCEPTANCE.md`. There is no large accuracy benchmark. |
 | Weaknesses | Splits onto the CPU when VRAM is short at load time (now guarded by `gpu_budget.py`). Can still hallucinate. Cannot measure distance. Answer quality is limited by the 4B size. |
+| Where the time goes (2026-11-22) | **Encoding a new camera frame costs 1.6–2.0 s of prefill**; a frame Ollama has already encoded costs 0.03–0.12 s. Ollama normalises the image size (the same ~1,500 prompt tokens at 640, 960 and 1280 px), so sending smaller frames does not help. The app now **pre-encodes the view when the user pauses in a question** (`/prefetch`) and answers from that frame. Generation adds 0.2–0.5 s for short answers (≈ 1 s for long Arabic answers). On battery power the card is throttled about tenfold (`PERFORMANCE.md` §8). |
 | Why chosen | Best quality that fits fully in 6 GB next to Whisper; multilingual (en/fr/ar); local and offline. |
 | Code | `backend/ai/ollama_client.py`, `backend/integration/gpu_budget.py`, `backend/config.py` |
 | Install | `ollama pull qwen3-vl:4b-instruct` (manual; the backend never pulls models) |
@@ -237,12 +238,12 @@ Model weights are never committed. Section 6 lists how each one is provisioned.
 | Install | `pip install --target data/runtime/tts piper-tts==1.8.0 pathvalidate==3.3.1` plus `tools/integration/provision_speech.py` |
 | License | Developer-reported: Piper 1.x is GPL-3.0; the voices follow their model cards (SIWIS CC-BY 4.0). Keep the MODEL_CARD files. |
 
-### 2.11 YOLOE-26n-seg prompt-free — door relation in memory only
+### 2.11 YOLOE-26n-seg prompt-free — door relation in memory; naming and floor checks for warnings
 
 | Item | Details |
 | --- | --- |
 | Name and version | `yoloe-26n-seg-pf.pt`, Ultralytics assets v8.4.0 (4,585 classes) |
-| Purpose | Only in the background memory path, on frames whose OCR found text: records "text on a detected door". **Never used for warnings.** |
+| Purpose | (1) Memory path, on frames whose OCR found text: records "text on a detected door". (2) Since 2026-11-22, **conditionally** in the warning path, never as a trigger: once the view is measured to loom, it names what fills the centre (wall / door, never door state); before saying a bag is "on the floor", its segmentation must show floor at the bag's base. One pass per frame at most, only when one of these checks is needed (OBSTACLE_AWARENESS §9). |
 | Size | 16 MB |
 | Latency (measured) | 159–166 ms per frame on CPU |
 | Accuracy (measured, 62 Commons photos) | Doors 7/20 (conf 0.25), 0/12 false doors; stairs **1/17**; boxes 2/3; odd labels ("orangutan", "dragon") indoors |
@@ -274,7 +275,7 @@ Legend:
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **YOLO26n** | B, in use | 80-class detection | Frames with a false close-up "person": hands + camera 12/12, hand + bottle **3/12** | **34–37 ms** | ~5 MB weights | Fast; mature | No hazard classes | **Selected** |
 | RF-DETR Nano (ONNX, `onnx-community/rfdetr_nano-ONNX`) | B | 80-class detection | Hand + bottle **11/12** false person; more spurious chairs in awareness | 89–92 ms | 108 MB | Apache-2.0 license | 2.5× slower; more false people | **Rejected (latency + accuracy)** |
-| YOLOE-26n-seg-pf | B | Open vocabulary | Doors 7/20, stairs 1/17 | 159–166 ms | 16 MB | Door/box classes | Unreliable for hazards; slow | **Memory only, not warnings** |
+| YOLOE-26n-seg-pf | B | Open vocabulary | Doors 7/20, stairs 1/17 | 159–166 ms | 16 MB | Door/box classes | Unreliable as a hazard trigger; slow | **Memory; and since 2026-11-22 only to name a looming surface and check floor under a bag (never a trigger)** |
 | YOLO-World / text-prompted YOLOE | R | Prompted detection | — | — | Needs a CLIP text encoder of several hundred MB | Could target "stairs" | Not evaluated | Future work |
 | Depth Anything V2 Small | R | Relative monocular depth | — | — | Extra GPU/CPU | Distance cues | Relative only, not metric | Future work |
 
@@ -332,7 +333,12 @@ video, `PRIVACY.md` §8):
 | Option | Status | Notes | Decision |
 | --- | --- | --- | --- |
 | **Qwen3-VL 4B Instruct** (Ollama) | B, in use | 1.07 s fully on the GPU; fits 6 GB with Whisper | **Selected** |
-| Larger or smaller VLMs (e.g. other Qwen3-VL sizes) | Not benchmarked | A smaller model could reach the 1.4 s goal, but accuracy would need re-evaluation | Open decision (`PERFORMANCE.md` §7) |
+| Larger or smaller VLMs (e.g. other Qwen3-VL sizes) | Not benchmarked | The fixed cost is image encoding (1.6–2.0 s per new frame on the RTX 3060); a smaller vision encoder would cut it, but answer accuracy and Arabic/French quality would need re-evaluation on the same cases (`tools/integration/evaluate_answers.py`, `profile_vlm.py`). Not replaced in 2026-11-22: pre-encoding and streaming were tried first because they keep accuracy. | Open decision (`PERFORMANCE.md` §8) |
+
+**Face detectors (2026-11-22).** No replacement. The remaining server false masks were traced to
+YuNet on objects; a same-frame object check removed 10% of them with no face lost
+(`PRIVACY.md` §9). SCRFD remains excluded by its non-commercial weights; no other candidate
+was downloaded or benchmarked this session.
 
 ### 3.7 Embeddings
 
@@ -355,6 +361,9 @@ embedding model was not evaluated.
 | Qwen answer when split CPU/GPU vs fixed | 15.3 s | 1.07–1.9 s | PERFORMANCE §7 |
 | 10-minute p95 request time | 4.54 s | 2.70 s | PERFORMANCE §7 |
 | Arabic STT WER (human FLEURS) | 44.3% (Base) | 22.3% (Small, when it fits) | PRODUCT_ACCEPTANCE |
+| Warnings, 13 room photos held / panned (synthetic) | 25 / 34 | 12 / 14 | OBSTACLE_AWARENESS §9.3 |
+| Walls and doors warned before contact (synthetic approach) | 0/7 | 7/7 at 2.0 s | OBSTACLE_AWARENESS §9.3 |
+| Sign-memory questions, 10-minute walk (en+fr+ar) | 37/39 (2026-11-15 set) | 41/42 (set with lists and Levantine Arabic) | VISUAL_MEMORY §9.1 |
 
 ---
 
@@ -367,8 +376,10 @@ embedding model was not evaluated.
     BlazeFace.
   - Remaining false masks: about 1.3% of views without faces, from YuNet on
     sockets, pizza and similar textures. Face-like artworks are also masked.
-- **Objects.** COCO classes only. Doors, stairs, steps, curbs, walls and drop-offs
-  are **not detected** for warnings. Misclassifications occur.
+- **Objects.** COCO classes only for named warnings. Walls, doors and anything filling the
+  view are warned from looming (time to contact, not class), named "wall"/"door" by YOLOE in
+  about 1 of 7 cases. Stairs, steps, curbs and drop-offs are **not detected**. "On the floor"
+  needs YOLOE floor segmentation (about 1 in 5 floor bags). Misclassifications occur.
 - **Preview vs analysis.**
   - The preview is about 19 fps, but AI analysis is about 2.5 frames/s.
   - Warnings and answers come from the analysed frames, not the preview.
@@ -389,7 +400,8 @@ embedding model was not evaluated.
 - **CPU.** About 95% total CPU during live sessions on the test laptop; OCR is
   now lower priority.
 - **Depth.** No metric distance. The camera is monocular, and "getting closer"
-  is inferred from box growth while the camera is steady. iPhone LiDAR and
+  is inferred from box growth plus a lower floor contact while the camera is steady; looming
+  gives a time to contact, which equals distance only at a known walking speed. iPhone LiDAR and
   monocular depth models are only researched.
 - **Not a safety device.** WorldOutLoud never says a path is safe. It does not
   replace a white cane or a guide dog, and it is not certified. Most accuracy

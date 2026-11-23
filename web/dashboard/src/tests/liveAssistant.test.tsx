@@ -16,7 +16,7 @@ const speak = vi.fn((utterance: { onend: (() => void) | null }) => { utterances.
 
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-14T10:00:00Z'));
-  utterances = []; speak.mockClear(); FakeAudioContext.instances = []; awarenessQueue.length = 0; frameExtras.length = 0;
+  utterances = []; readyDone = false; speak.mockClear(); FakeAudioContext.instances = []; awarenessQueue.length = 0; frameExtras.length = 0;
   vi.stubGlobal('isSecureContext', true); vi.stubGlobal('location', new URL('https://localhost:8443/dashboard/'));
   vi.stubGlobal('AudioContext', FakeAudioContext);
   vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} voice = null; lang = ''; onend = null; onerror = null; });
@@ -56,6 +56,14 @@ function fixture() {
   return { camera, mic, media, fetcher, asks, pendingAnswers, client: new BackendSessionClient(id, token, fetcher) };
 }
 const phase = () => document.querySelector('.wl-phase strong')?.textContent;
+const READY = "I'm listening. Ask me anything.";
+let readyDone = false;
+/** The app first says it is listening; let that notice finish so the microphone reopens. */
+const listenReady = () => act(async () => {
+  const notice = utterances.find(u => u.text === READY);
+  if (notice && !readyDone) { readyDone = true; notice.onend?.(); }
+  await vi.advanceTimersByTimeAsync(600);
+});
 const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 const feed = (samples: Float32Array) => act(async () => { FakeAudioContext.instances[0].feed(samples); await vi.advanceTimersByTimeAsync(0); });
 const reply = (question: string, answer: string) => json({ question, answer, language: 'en', evidence_mode: 'current', frame_id: null,
@@ -68,7 +76,7 @@ it('runs repeated hands-free questions: listen → think → speak → listen, w
   // Camera first, then microphone with echo cancellation: one permission at a time.
   expect(f.media.mock.calls.map(([c]) => c.audio ? 'mic' : 'camera')).toEqual(['camera', 'mic']);
   expect(screen.getByText('LIVE')).toBeInTheDocument();
-  await feed(noise(0.8));
+  await feed(noise(0.8)); await listenReady();
   expect(phase()).toBe('Listening');
   expect(screen.getByText(/Ready · /)).toBeInTheDocument();
 
@@ -86,12 +94,12 @@ it('runs repeated hands-free questions: listen → think → speak → listen, w
   await act(async () => { f.pendingAnswers[0].resolve(reply('What is in front of me?', 'A desk with a laptop.')); await vi.advanceTimersByTimeAsync(0); });
   expect(screen.getByText('A desk with a laptop.')).toBeInTheDocument();
   expect(screen.getByText(/Live camera view, 0.8 s old/)).toBeInTheDocument();
-  expect(speak).toHaveBeenCalledTimes(1);
+  expect(speak.mock.calls.map(([u]) => (u as unknown as { text: string }).text)).toEqual([READY, 'A desk with a laptop.']);
   expect(phase()).toBe('Speaking');
   await feed(join(tone(1.5), noise(1.3)));         // the spoken answer leaking into the mic
   expect(f.asks()).toHaveLength(1);
 
-  await act(async () => { utterances[0].onend?.(); await vi.advanceTimersByTimeAsync(700); });
+  await act(async () => { utterances[1].onend?.(); await vi.advanceTimersByTimeAsync(700); });
   expect(phase()).toBe('Listening');
   await feed(join(tone(1), noise(1.3)));
   expect(f.asks()).toHaveLength(2);
@@ -109,18 +117,22 @@ it('recovers from unrecognized speech without retrying, and pauses after repeate
   const f = fixture();
   render(<LiveAssistant client={f.client}/>);
   await settle(); await settle();
-  await feed(noise(0.8));
+  await feed(noise(0.8)); await listenReady();
   for (let attempt = 1; attempt <= 3; attempt++) {
     await feed(join(tone(1), noise(1.3)));
     expect(f.asks()).toHaveLength(attempt);
-    await act(async () => { f.pendingAnswers[attempt - 1].resolve(json({ detail: 'Processing is busy.' }, 429)); await vi.advanceTimersByTimeAsync(1300); });
+    await act(async () => { f.pendingAnswers[attempt - 1].resolve(json({ detail: 'Processing is busy.' }, 429)); await vi.advanceTimersByTimeAsync(0); });
+    if (attempt === 1) expect(spoken().at(-1)).toBe("I'm still working on your last question.");
+    await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(1300); });
   }
   expect(screen.getByText(/paused after three failed questions/)).toBeInTheDocument();
+  expect(spoken().at(-1)).toBe("I've stopped listening after several problems. Press Ask to try again.");
+  await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(600); });
   expect((screen.getByLabelText('Hands-free listening') as HTMLInputElement).checked).toBe(false);
   await feed(join(tone(1), noise(1.3)));
   expect(f.asks()).toHaveLength(3);                 // no automatic retries or new questions
   // Manual fallback still works through the same microphone.
-  fireEvent.click(screen.getByRole('button', { name: 'Tap to ask' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
   await feed(tone(1));
   fireEvent.click(screen.getByRole('button', { name: 'Send question' }));
   await settle();
@@ -129,15 +141,15 @@ it('recovers from unrecognized speech without retrying, and pauses after repeate
 
 it('pauses microphone input during explicit answer replay, then resumes listening',async()=>{
   const f=fixture();const view=render(<LiveAssistant client={f.client}/>);
-  await settle();await settle();await feed(noise(.8));await feed(join(tone(1),noise(1.3)));
+  await settle();await settle();await feed(noise(0.8)); await listenReady();await feed(join(tone(1),noise(1.3)));
   await act(async()=>{f.pendingAnswers[0].resolve(reply('Question','Answer'));await vi.advanceTimersByTimeAsync(0);});
-  await act(async()=>{utterances[0].onend?.();await vi.advanceTimersByTimeAsync(700);});
+  await act(async()=>{utterances[1].onend?.();await vi.advanceTimersByTimeAsync(700);});
   expect(phase()).toBe('Listening');
   fireEvent.click(screen.getByRole('button',{name:'Speak again'}));
   expect(phase()).toBe('Speaking');
   expect((f.mic as unknown as {enabled:boolean}).enabled).toBe(false);
   await feed(join(tone(1),noise(1.3)));expect(f.asks()).toHaveLength(1);
-  await act(async()=>{utterances[1].onend?.();await vi.advanceTimersByTimeAsync(700);});
+  await act(async()=>{utterances[2].onend?.();await vi.advanceTimersByTimeAsync(700);});
   expect(phase()).toBe('Listening');expect((f.mic as unknown as {enabled:boolean}).enabled).toBe(true);
   view.unmount();
 });
@@ -147,7 +159,7 @@ it('has no axe violations in the live answering state with details open', async 
   const f = fixture();
   const view = render(<LiveAssistant client={f.client}/>);
   await settle(); await settle();
-  await feed(noise(0.8)); await feed(tone(0.6)); await feed(noise(1.3));
+  await feed(noise(0.8)); await listenReady(); await feed(tone(0.6)); await feed(noise(1.3));
   await act(async () => { f.pendingAnswers[0].resolve(reply('What is in front of me?', 'A desk with a laptop.')); await vi.advanceTimersByTimeAsync(0); });
   view.container.querySelectorAll('details').forEach(d => { d.open = true; });
   vi.useRealTimers();
@@ -159,7 +171,7 @@ it('shows which Whisper model transcribed the question and an explicit Arabic-mo
   const f = fixture();
   render(<LiveAssistant client={f.client}/>);
   await settle(); await settle();
-  await feed(noise(0.8)); await feed(tone(0.6)); await feed(noise(1.3));
+  await feed(noise(0.8)); await listenReady(); await feed(tone(0.6)); await feed(noise(1.3));
   const arabic = (model: string, note: string | null) => json({ question: 'ماذا يوجد أمامي؟', answer: 'أرى طاولة.', language: 'ar', evidence_mode: 'current',
     frame_id: null, evidence_source: 'live', evidence_age_seconds: 0.5, sampled_at: new Date().toISOString(), perception: null,
     speech_model: model, speech_model_note: note, total_seconds: 2 });
@@ -169,7 +181,7 @@ it('shows which Whisper model transcribed the question and an explicit Arabic-mo
   // Finish speaking, listen again, ask a second time; this time memory was too low.
   act(() => { utterances.at(-1)?.onend?.(); });
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-  await feed(noise(0.8)); await feed(tone(0.6)); await feed(noise(1.3));
+  await feed(noise(0.8)); await listenReady(); await feed(tone(0.6)); await feed(noise(1.3));
   expect(f.asks()).toHaveLength(2);
   await act(async () => { f.pendingAnswers[1].resolve(arabic('faster-whisper-base', 'arabic_model_skipped_low_memory')); await vi.advanceTimersByTimeAsync(0); });
   expect(screen.getByText(/Heard by Whisper Base/)).toBeInTheDocument();
@@ -180,46 +192,66 @@ const alertAck = (id: number, text: string, extra: Record<string, unknown> = {})
   obstacles: [{ label: 'chair', direction: 'center' }], detector_ms: 30,
   alerts: [{ id, label: 'chair', direction: 'center', facing: 'unknown', closer: false, text, language: 'en', ...extra }] });
 const warning = () => document.querySelector('.wl-warning')?.textContent;
-const spoken = () => speak.mock.calls.map(([u]) => (u as unknown as { text: string }).text);
+const spoken = () => speak.mock.calls.map(([u]) => (u as unknown as { text: string }).text).filter(text => text !== READY);
 const next = () => act(async () => { await vi.advanceTimersByTimeAsync(500); });
 
 it('speaks a confirmed obstacle warning while listening, pausing then resuming the microphone', async () => {
   const f = fixture();
   render(<LiveAssistant client={f.client}/>);
-  await settle(); await settle(); await feed(noise(0.8));
+  await settle(); await settle(); await feed(noise(0.8)); await listenReady();
   expect(phase()).toBe('Listening');
   awarenessQueue.push(alertAck(1, 'Chair in the middle of the camera view.'));
   await next();
   expect(warning()).toBe('Chair in the middle of the camera view.');
-  expect(screen.getByRole('alert')).toHaveTextContent('Chair in the middle');
+  expect(screen.queryByRole('alert')).toBeNull();   // the app voice says it; a screen reader would say it twice
   expect(spoken()).toEqual(['Chair in the middle of the camera view.']);
   expect(phase()).toBe('Obstacle warning');
   expect(screen.getByText('Muted while busy')).toBeInTheDocument();   // microphone paused during the warning
   act(() => { utterances.at(-1)?.onend?.(); });
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
   expect(phase()).toBe('Listening');
-  expect(screen.getByText('Watching')).toBeInTheDocument();   // later frames: nothing confirmed, never reused
+  // Camera direction not declared: the status says named warnings need it (later frames never reuse alerts).
+  expect(screen.getByText('Only "very close": set camera direction')).toBeInTheDocument();
 });
 
-it('lets a warning interrupt a spoken answer and keeps the answer on screen', async () => {
+it('an ordinary warning waits for the answer sentence; it is not cut off and the answer stays on screen', async () => {
   const f = fixture();
   render(<LiveAssistant client={f.client}/>);
   await settle(); await settle();
-  await feed(noise(0.8)); await feed(tone(0.6)); await feed(noise(1.3));
+  await feed(noise(0.8)); await listenReady(); await feed(tone(0.6)); await feed(noise(1.3));
   await act(async () => { f.pendingAnswers[0].resolve(reply('What is in front of me?', 'A desk with a laptop and a window behind it.')); await vi.advanceTimersByTimeAsync(0); });
   expect(phase()).toBe('Speaking');
-  awarenessQueue.push(alertAck(2, 'Person in the middle of the camera view.'));
+  awarenessQueue.push(alertAck(2, 'I see a person in the middle.'));
   await next();
-  expect(window.speechSynthesis.cancel).toHaveBeenCalled();
-  expect(spoken().at(-1)).toBe('Person in the middle of the camera view.');
+  expect(warning()).toBe('I see a person in the middle.');        // shown (and toned) at once ...
+  expect(spoken().at(-1)).toBe('A desk with a laptop and a window behind it.');   // ... spoken after the sentence
+  await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(0); });
+  expect(spoken().at(-1)).toBe('I see a person in the middle.');
   expect(phase()).toBe('Obstacle warning');
   expect(screen.getByText('A desk with a laptop and a window behind it.')).toBeInTheDocument();
+});
+
+it('an urgent warning interrupts the answer at once, then the interrupted sentence is spoken again', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle();
+  await feed(noise(0.8)); await listenReady(); await feed(tone(0.6)); await feed(noise(1.3));
+  await act(async () => { f.pendingAnswers[0].resolve(reply('What is in front of me?', 'A desk with a laptop and a window behind it.')); await vi.advanceTimersByTimeAsync(0); });
+  awarenessQueue.push(alertAck(3, 'Person getting closer.', { label: 'person', closer: true }));
+  await next();
+  expect(window.speechSynthesis.cancel).toHaveBeenCalled();
+  expect(spoken().slice(-2)).toEqual(['A desk with a laptop and a window behind it.', 'Person getting closer.']);
+  expect(phase()).toBe('Obstacle warning');
+  await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(0); });
+  expect(spoken().at(-1)).toBe('A desk with a laptop and a window behind it.');   // resumed
+  await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(600); });
+  expect(phase()).toBe('Listening');
 });
 
 it('never talks over the user: a warning during their question is spoken right after it is sent', async () => {
   const f = fixture();
   render(<LiveAssistant client={f.client}/>);
-  await settle(); await settle(); await feed(noise(0.8));
+  await settle(); await settle(); await feed(noise(0.8)); await listenReady();
   await feed(tone(0.6));
   expect(phase()).toBe('Hearing you…');
   awarenessQueue.push(alertAck(3, 'Chair in the middle of the camera view.'));
@@ -240,7 +272,7 @@ it('never talks over the user: a warning during their question is spoken right a
 it('queues warnings instead of dropping them, honours tone-only and alerts-off, and sends the declared camera facing', async () => {
   const f = fixture();
   render(<LiveAssistant client={f.client}/>);
-  await settle(); await settle(); await feed(noise(0.8));
+  await settle(); await settle(); await feed(noise(0.8)); await listenReady();
   awarenessQueue.push(alertAck(4, 'Chair in the middle of the camera view.'), alertAck(5, 'Person on the left of the camera view.'));
   await next(); await next();
   expect(spoken()).toEqual(['Chair in the middle of the camera view.']);       // second waits its turn ...
@@ -267,7 +299,7 @@ it('queues warnings instead of dropping them, honours tone-only and alerts-off, 
 it('stops warnings with the camera: no banner, no speech, no stale awareness after Stop', async () => {
   const f = fixture();
   const view = render(<LiveAssistant client={f.client}/>);
-  await settle(); await settle(); await feed(noise(0.8));
+  await settle(); await settle(); await feed(noise(0.8)); await listenReady();
   awarenessQueue.push(alertAck(8, 'Chair in the middle of the camera view.'));
   await next();
   expect(warning()).toBeTruthy();
@@ -299,7 +331,7 @@ it('falls back to another camera when the default cannot start (laptop camera di
 it('speaks both warnings of one frame in order (the second simultaneous alert is never lost)', async () => {
   const f = fixture();
   render(<LiveAssistant client={f.client}/>);
-  await settle(); await settle(); await feed(noise(0.8));
+  await settle(); await settle(); await feed(noise(0.8)); await listenReady();
   const both = alertAck(8, 'Careful, a chair is in the center of the camera view.');
   both.alerts.push({ id: 9, label: 'person', direction: 'center', facing: 'unknown', closer: false,
     text: 'Careful, a person is on the left of the camera view.', language: 'en' });
@@ -330,4 +362,100 @@ it('shows only the server-redacted preview and reports the face-privacy state', 
   await next(); await next();
   expect(screen.getByText('Check failed: image not kept')).toBeInTheDocument();
   expect(document.querySelector('img.wl-preview')).toBeNull();           // no stale image after a failure
+});
+
+const answerBody = (question: string, answer: string) => ({ question, answer, language: 'en', evidence_mode: 'current', frame_id: null,
+  evidence_source: 'live', evidence_age_seconds: 0.5, sampled_at: new Date().toISOString(), perception: null, total_seconds: 1.2, question_id: 7 });
+async function askOnce(f: ReturnType<typeof fixture>) {
+  await settle(); await settle();
+  await feed(noise(0.8)); await listenReady(); await feed(tone(0.6)); await feed(noise(1.3));
+  expect(f.asks()).toHaveLength(1);
+}
+
+it('speaks each streamed sentence as soon as it arrives, and does not repeat the answer at the end', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await askOnce(f);
+  const form = f.asks()[0][1]!.body as FormData;
+  expect([form.get('stream'), form.get('speech')]).toEqual(['true', 'local']);   // local English voice: no server audio
+  let push!: (event: unknown) => void, close!: () => void;
+  const body = new ReadableStream<Uint8Array>({ start(controller) {
+    const encode = new TextEncoder();
+    push = event => controller.enqueue(encode.encode(JSON.stringify(event) + '\n')); close = () => controller.close();
+  } });
+  await act(async () => { f.pendingAnswers[0].resolve(new Response(body, { headers: { 'Content-Type': 'application/x-ndjson' } })); await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { push({ type: 'phrase', index: 0, text: 'I can see a sofa on the right.', language: 'en' }); await vi.advanceTimersByTimeAsync(0); });
+  expect(spoken()).toEqual(['I can see a sofa on the right.']);       // before the answer is complete
+  expect(phase()).toBe('Speaking');
+  await act(async () => { push({ type: 'phrase', index: 1, text: 'A TV is in the middle.', language: 'en' }); await vi.advanceTimersByTimeAsync(0); });
+  expect(spoken()).toHaveLength(1);                                   // waits for the first sentence
+  await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(0); });
+  expect(spoken().at(-1)).toBe('A TV is in the middle.');
+  await act(async () => {
+    push({ type: 'answer', complete: true, phrases: 2, response: answerBody('Describe what is around me.', 'I can see a sofa on the right. A TV is in the middle.') });
+    close(); await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(screen.getByText('I can see a sofa on the right. A TV is in the middle.')).toBeInTheDocument();
+  await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(700); });
+  expect(spoken()).toHaveLength(2);                                   // never spoken twice
+  expect(phase()).toBe('Listening');
+});
+
+it('says out loud why a question could not be answered, not only on screen', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await askOnce(f);
+  await act(async () => { f.pendingAnswers[0].resolve(json({ detail: 'The current camera view is too dark. Hold the camera steady on the scene with enough light, then ask again.' }, 404)); await vi.advanceTimersByTimeAsync(0); });
+  expect(spoken().at(-1)).toBe("It's too dark for me to see right now.");
+  expect(screen.getByText(/too dark/)).toBeInTheDocument();
+});
+
+it('with the app voice off, the screen reader announces status and answers instead (never both at once)', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle();
+  fireEvent.click(screen.getByLabelText('Speak answers aloud'));
+  await feed(noise(0.8)); await listenReady();
+  expect(speak).not.toHaveBeenCalled();
+  expect(document.querySelector('.wl-visually-hidden[aria-live="polite"]')).toHaveTextContent(READY);
+  expect(phase()).toBe('Listening');
+  expect(document.querySelector('.wl-phase')).toHaveAttribute('aria-live', 'polite');
+  await feed(tone(0.6)); await feed(noise(1.3));
+  await act(async () => { f.pendingAnswers[0].resolve(reply('What is in front of me?', 'A desk with a laptop.')); await vi.advanceTimersByTimeAsync(700); });
+  expect(speak).not.toHaveBeenCalled();
+  expect(screen.getByRole('list', { name: 'Conversation' })).toHaveAttribute('aria-live', 'polite');
+  expect(screen.getByText('A desk with a laptop.')).toBeInTheDocument();
+});
+
+it('moves keyboard focus to Ask when Live starts, and Alt+S / Alt+A work without finding the buttons', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle();
+  const ask = screen.getByRole('button', { name: 'Ask' });
+  expect(document.activeElement).toBe(ask);
+  expect(ask).toHaveAttribute('aria-keyshortcuts', 'Alt+A');
+  await feed(noise(0.8));
+  expect(spoken()).toEqual([]); expect(speak).toHaveBeenCalledTimes(1);   // the ready notice is playing
+  await act(async () => { fireEvent.keyDown(window, { code: 'KeyS', altKey: true }); await vi.advanceTimersByTimeAsync(600); });
+  expect(phase()).toBe('Listening');                                        // stopped; microphone open again
+  act(() => { fireEvent.keyDown(window, { code: 'KeyA', altKey: true }); });
+  expect(phase()).toBe('Recording');
+  await feed(tone(1));
+  await act(async () => { fireEvent.keyDown(window, { code: 'KeyA', altKey: true }); await vi.advanceTimersByTimeAsync(0); });
+  expect(f.asks()).toHaveLength(1);
+});
+
+it('drops an ordinary warning that became obsolete while the user was still asking a long question', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle(); await feed(noise(0.8)); await listenReady();
+  await feed(tone(0.6));
+  awarenessQueue.push(alertAck(11, 'I see a chair in the middle.'));
+  await next();
+  expect(warning()).toBe('I see a chair in the middle.');   // shown at once
+  await act(async () => { await vi.advanceTimersByTimeAsync(6500); });   // the question goes on for a while
+  await feed(tone(0.5));
+  await feed(noise(1.3));
+  expect(f.asks()).toHaveLength(1);
+  expect(spoken()).toEqual([]);                              // too old to be useful: not spoken
 });

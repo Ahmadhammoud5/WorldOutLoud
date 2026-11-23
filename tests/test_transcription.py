@@ -217,7 +217,10 @@ class WhisperDeviceTests(unittest.TestCase):
             if device == "cuda":
                 raise RuntimeError("cublas64_12.dll not found")
             return Mock()
-        with patch.dict("os.environ", {"WOL_WHISPER_DEVICE": "auto"}), patch.dict(module._GPU_STATE, {"usable": True}),                 patch("backend.speech.transcriber.WhisperModel", side_effect=factory):
+        # free_gpu_memory is patched: the test must not depend on how much video memory this machine has
+        # free right now (with Qwen loaded it was sometimes below the 600 MB rule, making the test flaky).
+        with patch.dict("os.environ", {"WOL_WHISPER_DEVICE": "auto"}), patch.dict(module._GPU_STATE, {"usable": True}),                 patch("backend.speech.transcriber.WhisperModel", side_effect=factory), \
+                patch("backend.speech.transcriber.free_gpu_memory", return_value=4 * 2**30):
             SpeechTranscriber._load(Path("models/whisper-base"))
             self.assertEqual(calls, ["cuda", "cpu"])
             self.assertFalse(module._GPU_STATE["usable"])

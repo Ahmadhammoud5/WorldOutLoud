@@ -125,6 +125,8 @@ class SessionWorker:
         self.db = database_factory()
         self.pipelines, self.latest, self.extractors = {}, {}, {}
         self.current = {}  # sid -> newest quality-checked live frame (memory only)
+        # self.pinned (property): sid -> the live frame pinned when the user paused in a question (memory
+        # only; same redacted bytes as `current`). Qwen pre-encodes it: the answer skips ~1.6-2.0 s.
         self.awareness = {}  # sid -> AwarenessTracker (live obstacle alerts, memory only)
         self.motion = {}  # sid -> CameraMotion (previous small grayscale frame only, memory only)
         self.privacy_stats = {}  # sid -> counters of redacted / refused frames (no pixels)
@@ -192,6 +194,9 @@ class SessionWorker:
         for sid, item in list(self.current.items()):
             if now - item["captured_at"] > CURRENT_MAX_AGE:
                 del self.current[sid]
+        for sid, item in list(self.pinned.items()):
+            if now - item["captured_at"] > CURRENT_MAX_AGE:
+                del self.pinned[sid]
         self.release_unused_ocr()
 
     def create(self, language):
@@ -269,6 +274,7 @@ class SessionWorker:
         self.pipelines.pop(sid, None)
         self.latest.pop(sid, None)
         self.current.pop(sid, None)
+        self.pinned.pop(sid, None)
         self.awareness.pop(sid, None)
         self.motion.pop(sid, None)
         self.privacy_stats.pop(sid, None)
@@ -381,6 +387,10 @@ class SessionWorker:
                                                      d.box[3] * scale_y])
                    for d in detections if float(d.confidence) >= MEMORY_OBJECT_CONFIDENCE]
         candidate = {"image": image, "meta": meta, "captured_at": captured_at, "objects": objects}
+        if meta.get("text_retry") and self.ocr_pending:
+            # A re-read of an unreadable view never takes an OCR slot from a new view (it waits for an idle queue).
+            stats["not_saved"] += 1
+            return {"stored": False, "reason": "text_retry_skipped_busy"}
         if self.settings.ocr and row["language"] in self.extractors and len(self.ocr_pending) < OCR_MAX_PENDING:
             # OCR (1.5-3.7 s CPU) runs beside the worker; the decision to save waits for it.
             from backend.integration import doors, embeddings
@@ -427,13 +437,15 @@ class SessionWorker:
         stats = self.privacy_stats.setdefault(sid, {"redacted_frames": 0, "refused_frames": 0, "regions": 0})
         height, width = bgr.shape[:2]
         persons = [(d.box, float(d.confidence)) for d in detections if d.label == "person"]
+        # Same-frame objects: a "face" inside a detected clock/pizza/sink without a person is that object.
+        objects = [(d.box, d.label, float(d.confidence)) for d in detections if d.label != "person"]
         try:
             if isinstance(faces, Exception) or isinstance(poses_found, Exception):
                 raise PrivacyError(type(faces if isinstance(faces, Exception) else poses_found).__name__)
             if faces is not None or poses_found is not None:
-                result = self.redactor.redact(bgr, persons, faces=faces, poses=poses_found)
+                result = self.redactor.redact(bgr, persons, faces=faces, poses=poses_found, objects=objects)
             else:
-                result = self.redactor.redact(bgr, persons)
+                result = self.redactor.redact(bgr, persons, objects=objects)
             safe_jpeg = encode_jpeg(result.image)
         except PrivacyError as exc:
             stats["refused_frames"] += 1
@@ -454,6 +466,7 @@ class SessionWorker:
                                    (sequence, captured_at, sid))
         self.latest.pop(sid, None)
         self.current.pop(sid, None)  # never fall back to an older frame as current evidence
+        self.pinned.pop(sid, None)
         from backend.integration.selection import DARK_FLOOR, SHARPNESS_FLOOR, measure
         sharpness, brightness = measure(bgr)
         issue = "dark" if brightness < DARK_FLOOR else "blur" if sharpness < SHARPNESS_FLOOR else None
@@ -483,7 +496,8 @@ class SessionWorker:
             bgr = np.asarray(ImageOps.exif_transpose(decoded).convert("RGB"))[:, :, ::-1].copy()
         detections = self.awareness_detections(bgr) if self.detector is not None else []
         try:
-            result = self.redactor.redact(bgr, [(d.box, float(d.confidence)) for d in detections if d.label == "person"])
+            result = self.redactor.redact(bgr, [(d.box, float(d.confidence)) for d in detections if d.label == "person"],
+                                          objects=[(d.box, d.label, float(d.confidence)) for d in detections if d.label != "person"])
             return encode_jpeg(result.image)
         except PrivacyError:
             raise HTTPException(503, "Face privacy processing failed; the image was not analysed.") from None
@@ -512,8 +526,20 @@ class SessionWorker:
             started = time.perf_counter()
             motion = self.motion.setdefault(sid, CameraMotion()).update(bgr, captured_at, objects)
             motion["milliseconds"] = round((time.perf_counter() - started) * 1000, 1)
+        from backend.integration import doors
+        detector = doors.shared() if isinstance(bgr, np.ndarray) else None
+        # Conditional inference: the door/wall model (~200 ms CPU) runs only when the forward view looms.
+        cache = {}
+
+        def analysed():   # one prompt-free pass per frame at most, and only when a check is needed
+            if "result" not in cache:
+                cache["result"] = detector.analyse(bgr)
+            return cache["result"]
+        namer = (lambda: detector.surface_ahead(bgr, analysed())) if detector is not None else None
+        floor_check = (lambda box: detector.floor_under(bgr, box, analysed())) if detector is not None else None
         result = tracker.update(detections, width, height, captured_at,
-                                language=row["language"], forward=facing == "forward", poses=poses, motion=motion)
+                                language=row["language"], forward=facing == "forward", poses=poses, motion=motion,
+                                namer=namer, floor_check=floor_check)
         result["detector_ms"] = detector_ms
         recent = self.alerts.setdefault(sid, {})
         for alert in result["alerts"]:
@@ -583,7 +609,18 @@ class SessionWorker:
         if sid not in self.pipelines:
             return  # session stopped or deleted meanwhile: the candidate is simply dropped
         try:
-            if evidence is not None and sign_text(evidence)[0]:
+            readable = evidence is not None and sign_text(evidence)[0]
+            # Text seen but not read confidently (far, blurred, partly visible): let the next few frames of the
+            # same view through to OCR, up to 6 s / 3 frames. The best reading is kept by event merging.
+            hinted = evidence is not None and not readable and any(
+                0.3 <= float(line.get("confidence", 0)) and len(line.get("text", "").strip()) >= 2
+                for line in evidence.get("lines", []))
+            pipeline = self.pipelines.get(sid)
+            if hinted and pipeline is not None and not candidate["meta"].get("text_retry"):
+                pipeline.selector.retry = {"until": candidate["captured_at"] + 6.0, "left": 3}
+                if stats is not None:
+                    stats["text_retries"] = stats.get("text_retries", 0) + 1
+            if readable:
                 self.save_candidate(sid, candidate, text, evidence, extras[0] if extras else None)
             elif self.keyframe_due(sid, candidate["captured_at"]):
                 self.save_candidate(sid, candidate)
@@ -679,6 +716,10 @@ class SessionWorker:
             # The newest real camera pixels that passed decoding, sequence/time and
             # quality checks. Never an older or rejected frame, never a fabrication.
             item = self.current.get(sid)
+            pinned = self.pinned.get(sid)
+            if pinned is not None and now - pinned["captured_at"] <= CURRENT_MAX_AGE:
+                # The frame from the moment the user paused in the question, already encoded by Qwen.
+                item = pinned
             if item is None or now - item["captured_at"] > CURRENT_MAX_AGE:
                 latest = self.latest.get(sid)
                 if latest and now - latest["received_epoch"] <= CURRENT_MAX_AGE and latest.get("issue"):
@@ -691,7 +732,8 @@ class SessionWorker:
             provenance = {"source": "live", "sequence": item["sequence"],
                           "age_seconds": round(max(0.0, now - item["captured_at"]), 3), "perception": None,
                           # Same-frame live detections (may be wrong); None without a detector.
-                          "live_objects": item.get("objects"), "facing": item.get("facing", "unknown")}
+                          "live_objects": item.get("objects"), "facing": item.get("facing", "unknown"),
+                          "prepared": item is self.pinned.get(sid)}
             if item["frame_id"] is not None:
                 rows = self.db.search(stream=sid, start=item["captured_at"], end=item["captured_at"], limit=5)
                 row = next((r for r in rows if r["id"] == item["frame_id"]), None)
@@ -723,8 +765,21 @@ class SessionWorker:
         """Historical evidence: sign events first (hybrid ranking), else Mira's frame lookup."""
         from backend.integration.memory import choose, rank_events, specific_terms, text_question, _folded_question
         now=self.clock()
-        if text_question(question):
+        from backend.integration.memory import list_intent
+        if text_question(question) or list_intent(question):
             events=self.events(sid,token,since=now-900)
+            if list_intent(question):
+                # "What signs did we pass?": every recorded sign of the last 15 minutes, newest first.
+                if not events:
+                    raise HTTPException(404,'No matching sign was recorded in this session.')
+                keys=('id','frame_id','first_seen','last_seen','kind','text','confidence','language','details')
+                listed=[{**{k:e[k] for k in keys},'others':e.get('others',[])} for e in sorted(events,key=lambda e:-e['last_seen'])]
+                result=self.select(sid,token,'historical',listed[0]['frame_id'])
+                result[3]['memory']={'event':listed[0],'alternatives':[],'ambiguous':False,'list':listed,
+                                     'reasons':['list of recorded signs'],'semantic':False,'embedding_ms':None,
+                                     'events_considered':len(events)}
+                result[3]['retrieval_method']='event memory: all recorded signs'
+                return result
             if anchor is None:
                 cited=self.db.connection.execute(
                     "SELECT response->'memory'->>'event_id' AS event FROM wol_questions WHERE session_id=%s "
@@ -756,8 +811,28 @@ class SessionWorker:
         result[3]['retrieval_method']='scoped time/text/object lookup'
         return result
 
+    @property
+    def pinned(self):
+        """sid -> pinned live frame (created lazily, so partially constructed test workers have it too)."""
+        return self.__dict__.setdefault("_pinned", {})
+
+    @pinned.setter
+    def pinned(self, value):
+        self.__dict__["_pinned"] = value
+
+    def pin_current(self, sid, token):
+        """The user paused inside a question: pin the newest checked live frame and return its (redacted)
+        bytes for pre-encoding, or None when there is no fresh frame. Memory only; cleared like `current`."""
+        self.authorize(sid, token)
+        item = self.current.get(sid)
+        if item is None or self.clock() - item["captured_at"] > CURRENT_MAX_AGE:
+            return None
+        self.pinned[sid] = item
+        return item["image"]
+
     def save_question(self, sid, token, response, mode, frame_id):
         self.authorize(sid, token)  # Recheck expiry/revocation after model await.
+        self.pinned.pop(sid, None)  # the next question pins its own view
         with self.db.connection.transaction():
             question_id = self.db.connection.execute(
                 "INSERT INTO wol_questions (session_id,received_at,frame_id,evidence_mode,response) "
@@ -767,6 +842,43 @@ class SessionWorker:
                 "DELETE FROM wol_questions WHERE session_id=%s AND id NOT IN "
                 "(SELECT id FROM wol_questions WHERE session_id=%s ORDER BY id DESC LIMIT 100)", (sid, sid))
         return question_id
+
+    def recent_turns(self, sid, token, window=180.0, limit=3):
+        """The last few questions/answers of THIS session (oldest first), for follow-up questions.
+
+        Only text the session already stored (its own answers); bounded in number and age so an
+        old exchange is never treated as context. Each turn says where its answer came from."""
+        self.authorize(sid, token)
+        now = self.clock()
+        rows = self.db.connection.execute(
+            "SELECT received_at, response FROM wol_questions WHERE session_id=%s ORDER BY id DESC LIMIT %s",
+            (sid, limit)).fetchall()
+        turns = []
+        for row in reversed(rows):
+            response, age = row["response"] or {}, now - float(row["received_at"])
+            if age > window or not response.get("question") or not response.get("answer"):
+                continue
+            memory = response.get("memory") or {}
+            turns.append({"question": str(response["question"])[:300], "answer": str(response["answer"])[:400],
+                          "age_seconds": round(max(0.0, age), 1), "evidence_mode": response.get("evidence_mode"),
+                          "source": response.get("answer_source"), "event_id": memory.get("event_id")})
+        return turns
+
+    def recall_event(self, sid, token, event_id):
+        """The stored frame of one sign event of this session (a follow-up to the answer that cited it)."""
+        now = self.clock()
+        event = next((e for e in self.events(sid, token, since=now - 900) if e["id"] == event_id), None)
+        if event is None:
+            raise HTTPException(404, "That sign is no longer in this session's memory.")
+        result = self.select(sid, token, "historical", event["frame_id"])
+        public = {**{k: event[k] for k in ("id", "frame_id", "first_seen", "last_seen", "kind", "text", "confidence",
+                                           "language", "details")}, "others": event.get("others", [])}
+        result[3]["memory"] = {"event": public, "alternatives": [], "ambiguous": False,
+                               "reasons": ["follow-up to the previous answer"], "semantic": False,
+                               "embedding_ms": None, "events_considered": 1}
+        result[3]["follow_up"] = True
+        result[3]["retrieval_method"] = "follow-up: the sign cited by the previous answer"
+        return result
 
     def speech(self, sid, token, question_id, alert_id=None, phrase=None):
         row_session = self.authorize(sid, token)
@@ -858,6 +970,7 @@ class SessionWorker:
                         close()
             self.latest.clear()
             self.current.clear()
+            self.pinned.clear()
             self.awareness.clear()
             self.motion.clear()
             self.privacy_stats.clear()

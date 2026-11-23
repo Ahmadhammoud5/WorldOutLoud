@@ -64,7 +64,8 @@ QUESTIONS = {
            (600, "What did the exit sign say earlier?", 2),
            (600, "What did the door of room 999 say?", None),
            (600, "What was written on the door we passed earlier?", "ambiguous"),
-           (600, "What sign did I pass between three and five minutes ago?", {3, 4})],
+           (600, "What sign did I pass between three and five minutes ago?", {3, 4}),
+           (600, "What signs did we pass?", "list")],
     "fr": [(30, "Qu'est-ce qui était écrit sur la dernière porte ?", 0),
            (190, "Qu'est-ce qui était écrit sur la porte que je viens de passer ?", 2),
            (480, "Que disait la porte d'il y a trois minutes ?", 3),
@@ -77,7 +78,8 @@ QUESTIONS = {
            (600, "Que disait le panneau de sortie tout à l'heure ?", 2),
            (600, "Que disait la porte de la salle 999 ?", None),
            (600, "Qu'est-ce qui était écrit sur la porte précédente ?", 5),
-           (600, "Quel panneau ai-je vu entre trois et cinq minutes ?", {3, 4})],
+           (600, "Quel panneau ai-je vu entre trois et cinq minutes ?", {3, 4}),
+           (600, "Quels panneaux avons-nous vus ?", "list")],
     "ar": [(30, "شو كان مكتوب عآخر باب؟", 0),
            (190, "شو كان مكتوب عالباب اللي مرقنا من عنده هلأ قبل شوي؟", 2),
            (480, "شو كان مكتوب عالباب من تلات دقايق؟", 3),
@@ -90,7 +92,8 @@ QUESTIONS = {
            (600, "شو كانت لافتة المخرج؟", 2),
            (600, "شو كان مكتوب على باب الغرفة ٩٩٩؟", None),
            (600, "شو كان مكتوب عالباب اللي مرقنا من عنده؟", "ambiguous"),
-           (600, "أي لافتة شفت بين تلات وخمس دقايق؟", {3, 4})],
+           (600, "أي لافتة شفت بين تلات وخمس دقايق؟", {3, 4}),
+           (600, "شو اللافتات اللي شفناها؟", "list")],
 }
 
 
@@ -265,6 +268,7 @@ def run_language(language, schema):
         report["storage"].update({
             "candidates": memory.get("candidates"), "saved_with_text": memory.get("saved_with_text"),
             "saved_keyframes": memory.get("saved_keyframes"), "not_saved": memory.get("not_saved"),
+            "text_retries": memory.get("text_retries", 0),
             "bytes_written": memory.get("bytes_written"),
             "save_ms_median": round(statistics.median(memory["write_ms"]), 1) if memory.get("write_ms") else None,
             "save_ms_max": max(memory["write_ms"]) if memory.get("write_ms") else None,
@@ -278,6 +282,19 @@ def run_language(language, schema):
             now = start + asked
             clock["now"] = now
             visible = [e for e in events if e["first_seen"] <= now]
+            if expected == "list":
+                # "What signs did we pass?" lists every recorded event: correct if every sign shown so far is in it.
+                from backend.integration.memory import list_answer, list_intent
+                shown = {i for i, t in enumerate(DOOR_TIMES) if t <= asked}
+                listed = {ids.get(e["id"]) for e in visible}
+                ok = list_intent(question) and shown <= listed
+                outcome = {"asked_at": asked, "question": question, "expected": "list", "frames_lookup": False,
+                           "events_lexical": ok, "events_hybrid": ok, "answer": list_answer(visible, language, now) if visible else "NOT RECORDED",
+                           "reasons": ["list"]}
+                for key in results:
+                    results[key] += bool(outcome[key])
+                report["questions"].append(outcome)
+                continue
             vector = embedder.embed([question], "query")[0] if embedder and specific_terms(_folded_question(question)) else None
             lexical = rank_events(visible, question, now, anchor=anchor)
             hybrid = rank_events(visible, question, now, anchor=anchor, query_vector=vector)

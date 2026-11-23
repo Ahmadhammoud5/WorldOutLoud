@@ -470,7 +470,7 @@ No firewall, machine trust, driver or database password changes are needed.
    **Thinking…** (Whisper → current view → Qwen), then the answer appears and is
    **Spoken** with a local Windows voice; listening resumes afterwards. The
    microphone is ignored while thinking/speaking, so the answer cannot re-trigger it.
-4. **Tap to ask** / **Send question** is the manual fallback; **Hands-free
+4. **Ask** (Alt+A; it was "Tap to ask") / **Send question** is the manual fallback; **Hands-free
    listening** and **Speak answers aloud** toggles are below it. Unrecognized speech,
    busy or no-evidence replies are explained and never retried; three failures in a
    row switch hands-free off until you turn it back on. Diagnostics (counters,

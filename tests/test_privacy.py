@@ -243,3 +243,33 @@ class MaskReasonTests(unittest.TestCase):
                                    ('small_person', 'small detector person: head band')])
         self.assertEqual(summary['masks'][0]['score'], 0.9)
         self.assertNotIn('image', json.dumps(summary))
+
+
+class ObjectVetoTests(unittest.TestCase):
+    """A YuNet "face" inside a detected face-free object, with no person evidence, is that object."""
+    FACE = ((200, 100, 260, 160), 0.75)   # strong enough to be masked on its own
+
+    def test_face_inside_a_clock_without_a_person_is_not_masked(self):
+        clock = ((180, 80, 290, 190), 'clock', 0.8)
+        self.assertEqual(privacy.select_faces([self.FACE], [], [], 640, 360, objects=[clock]), [])
+
+    def test_a_person_or_a_screen_keeps_the_face_masked(self):
+        clock = ((180, 80, 290, 190), 'clock', 0.8)
+        person = ((170, 60, 300, 360), 0.6)
+        self.assertEqual(privacy.select_faces([self.FACE], [], [person], 640, 360, objects=[clock]), [self.FACE[0]])
+        for label in ('tv', 'laptop', 'cell phone', 'car', 'chair', 'dining table'):
+            self.assertEqual(privacy.select_faces([self.FACE], [], [], 640, 360, objects=[((180, 80, 290, 190), label, 0.9)]),
+                             [self.FACE[0]], label)
+
+    def test_weak_object_detections_and_partial_overlap_do_not_veto(self):
+        self.assertEqual(privacy.select_faces([self.FACE], [], [], 640, 360, objects=[((180, 80, 290, 190), 'clock', 0.3)]), [self.FACE[0]])
+        self.assertEqual(privacy.select_faces([self.FACE], [], [], 640, 360, objects=[((230, 80, 290, 190), 'pizza', 0.9)]), [self.FACE[0]])
+
+    def test_live_pipeline_passes_same_frame_objects(self):
+        item = redactor(faces=[(200, 100, 60, 60)])
+        clock = Detection('clock', 0.9, (180, 80, 290, 190))
+        worker = SessionWorker.__new__(SessionWorker)
+        worker.redactor, worker.privacy_stats = item, {}
+        image, jpeg, report, _ = SessionWorker.protect(worker, 's', textured(), [clock])
+        self.assertEqual(report['status'], 'redacted')
+        self.assertEqual(report['regions'], 0)

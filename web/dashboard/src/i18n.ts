@@ -2,12 +2,16 @@
 export type UiLanguage = 'en' | 'fr' | 'ar';
 
 const en = {
-  ui: { tapToAsk: 'Tap to ask', send: 'Send question', speakAgain: 'Speak again', stopSpeaking: 'Stop speaking', restartCamera: 'Restart camera',
+  ui: { tapToAsk: 'Ask', send: 'Send question', speakAgain: 'Speak again', stopSpeaking: 'Stop speaking', restartCamera: 'Restart camera',
     retryMic: 'Retry microphone', hide: 'Hide', show: 'Show', live: 'Live', off: 'Off', starting: 'Starting', listening: 'Listening',
     muted: 'Muted while busy', hearing: 'Hearing speech', paused: 'Paused', unavailable: 'Unavailable', recording: 'Recording', tapOnly: 'Tap to ask only',
-    watching: 'Watching', notWatching: 'Not watching', alertsOff: 'Alerts off', inView: 'in view', limited: 'Limited',
+    watching: 'Watching', directionNeeded: 'Only "very close": set camera direction', notWatching: 'Not watching', alertsOff: 'Alerts off', inView: 'in view', limited: 'Limited',
     alertsToggle: 'Obstacle alerts', speakAlertsToggle: 'Speak alerts (off: tone only)', facingToggle: 'Camera faces where I walk',
-    handsFreeToggle: 'Hands-free listening', speakAnswersToggle: 'Speak answers aloud' },
+    handsFreeToggle: 'Hands-free listening', speakAnswersToggle: 'Speak answers aloud',
+    cuesToggle: 'Short sounds when I start listening and when I heard you',
+    speakAnswersHint: 'Turn this off if you use a screen reader: answers, warnings and status are then announced by your screen reader instead of the app voice.',
+    shortcuts: 'Keyboard: Alt+A to ask (press again to send), Alt+S to stop speaking, Alt+R to repeat the last answer.',
+    battery: 'Running on battery: answers may be much slower. Plug in the charger.' },
   status: {} as Record<string, string>,
   appTagline: 'Voice-first visual assistant',
   languageLabel: 'Language',
@@ -34,18 +38,22 @@ const en = {
   cameraChoice: 'Camera',
   blackImage: 'The camera image is black: it may be covered, switched off (privacy key or shutter), or the wrong camera. Choose another camera in Settings.',
   safetyShort: 'Not a mobility aid: keep using your cane or guide dog. No warning does not mean the way is clear.',
-  limited: { dark: 'The camera view is too dark.', blur: 'The camera view is blurred.', motion_blur: 'The camera is moving too fast.',
+  limited: { dark: 'Too dark for me to see.', blur: 'My view is blurry.', motion_blur: 'Moving too fast for me to see clearly.',
              stalled: 'No new camera images.', no_detector: 'The obstacle detector is unavailable.', off: 'Obstacle alerts are off.' },
 };
 type Strings = typeof en;
 
 const fr: Strings = {
-  ui: { tapToAsk: 'Appuyer pour parler', send: 'Envoyer la question', speakAgain: 'Répéter', stopSpeaking: 'Arrêter la voix', restartCamera: 'Relancer la caméra',
+  ui: { tapToAsk: 'Parler', send: 'Envoyer la question', speakAgain: 'Répéter', stopSpeaking: 'Arrêter la voix', restartCamera: 'Relancer la caméra',
     retryMic: 'Réessayer le micro', hide: 'Masquer', show: 'Afficher', live: 'En direct', off: 'Arrêté', starting: 'Démarrage', listening: 'À l’écoute',
     muted: 'En pause (occupé)', hearing: 'Parole détectée', paused: 'En pause', unavailable: 'Indisponible', recording: 'Enregistrement', tapOnly: 'Appui pour parler uniquement',
-    watching: 'Surveillance', notWatching: 'Inactif', alertsOff: 'Alertes désactivées', inView: 'en vue', limited: 'Limité',
+    watching: 'Surveillance', directionNeeded: 'Seulement « tout près » : réglez la direction', notWatching: 'Inactif', alertsOff: 'Alertes désactivées', inView: 'en vue', limited: 'Limité',
     alertsToggle: 'Alertes d’obstacles', speakAlertsToggle: 'Énoncer les alertes (sinon : son seul)', facingToggle: 'La caméra regarde là où je marche',
-    handsFreeToggle: 'Écoute mains libres', speakAnswersToggle: 'Lire les réponses à voix haute' },
+    handsFreeToggle: 'Écoute mains libres', speakAnswersToggle: 'Lire les réponses à voix haute',
+    cuesToggle: 'Petits sons quand j’écoute et quand je vous ai entendu',
+    speakAnswersHint: 'Désactivez si vous utilisez un lecteur d’écran : réponses, alertes et état seront annoncés par votre lecteur d’écran au lieu de la voix de l’application.',
+    shortcuts: 'Clavier : Alt+A pour parler (de nouveau pour envoyer), Alt+S pour arrêter la voix, Alt+R pour répéter la dernière réponse.',
+    battery: 'Sur batterie : les réponses peuvent être beaucoup plus lentes. Branchez le chargeur.' },
   status: { 'Ready to start': 'Prêt à démarrer', 'Connecting to your local application…': 'Connexion à l’application locale…',
     'Session ready; requesting camera permission': 'Session prête ; autorisation de la caméra demandée',
     'Live session connected. Showing actual stored evidence.': 'Session en direct connectée.',
@@ -76,17 +84,21 @@ const fr: Strings = {
   cameraChoice: 'Caméra',
   blackImage: 'L’image de la caméra est noire : elle est peut-être couverte, désactivée (touche ou volet de confidentialité) ou ce n’est pas la bonne caméra. Choisissez une autre caméra dans les Réglages.',
   safetyShort: 'Pas une aide à la mobilité : gardez votre canne ou votre chien guide. L’absence d’alerte ne signifie pas que le passage est libre.',
-  limited: { dark: 'L’image est trop sombre.', blur: 'L’image est floue.', motion_blur: 'La caméra bouge trop vite.',
+  limited: { dark: 'Trop sombre pour que je voie.', blur: 'Ma vue est floue.', motion_blur: 'Ça bouge trop vite pour que je voie bien.',
              stalled: 'Plus d’images de la caméra.', no_detector: 'Le détecteur d’obstacles est indisponible.', off: 'Les alertes d’obstacles sont désactivées.' },
 };
 
 const ar: Strings = {
-  ui: { tapToAsk: 'اضغط للسؤال', send: 'إرسال السؤال', speakAgain: 'أعد القراءة', stopSpeaking: 'أوقف الكلام', restartCamera: 'أعد تشغيل الكاميرا',
+  ui: { tapToAsk: 'اسأل', send: 'إرسال السؤال', speakAgain: 'أعد القراءة', stopSpeaking: 'أوقف الكلام', restartCamera: 'أعد تشغيل الكاميرا',
     retryMic: 'أعد محاولة الميكروفون', hide: 'إخفاء', show: 'إظهار', live: 'مباشر', off: 'متوقف', starting: 'يبدأ', listening: 'يستمع',
     muted: 'متوقف أثناء الانشغال', hearing: 'يسمع كلامًا', paused: 'متوقف مؤقتًا', unavailable: 'غير متاح', recording: 'تسجيل', tapOnly: 'الضغط للسؤال فقط',
-    watching: 'يراقب', notWatching: 'لا يراقب', alertsOff: 'التنبيهات متوقفة', inView: 'في الصورة', limited: 'محدود',
+    watching: 'يراقب', directionNeeded: 'فقط «قريب جدًا»: حدّد اتجاه الكاميرا', notWatching: 'لا يراقب', alertsOff: 'التنبيهات متوقفة', inView: 'في الصورة', limited: 'محدود',
     alertsToggle: 'تنبيهات العوائق', speakAlertsToggle: 'نطق التنبيهات (وإلا نغمة فقط)', facingToggle: 'الكاميرا موجهة إلى حيث أمشي',
-    handsFreeToggle: 'الاستماع التلقائي', speakAnswersToggle: 'قراءة الإجابات بصوت عالٍ' },
+    handsFreeToggle: 'الاستماع التلقائي', speakAnswersToggle: 'قراءة الإجابات بصوت عالٍ',
+    cuesToggle: 'أصوات قصيرة عندما أبدأ الاستماع وعندما أسمعك',
+    speakAnswersHint: 'أوقف هذا الخيار إذا كنت تستخدم قارئ شاشة: سيعلن قارئ الشاشة الإجابات والتنبيهات والحالة بدلًا من صوت التطبيق.',
+    shortcuts: 'لوحة المفاتيح: Alt+A للسؤال (ومرة أخرى للإرسال)، Alt+S لإيقاف الكلام، Alt+R لإعادة آخر إجابة.',
+    battery: 'يعمل الحاسوب على البطارية: قد تتأخر الإجابات كثيرًا. صِل الشاحن.' },
   status: { 'Ready to start': 'جاهز للبدء', 'Connecting to your local application…': 'جارٍ الاتصال بالتطبيق المحلي…',
     'Session ready; requesting camera permission': 'الجلسة جاهزة؛ جارٍ طلب إذن الكاميرا',
     'Live session connected. Showing actual stored evidence.': 'الجلسة المباشرة متصلة.',
@@ -117,7 +129,7 @@ const ar: Strings = {
   cameraChoice: 'الكاميرا',
   blackImage: 'صورة الكاميرا سوداء: قد تكون مغطاة أو معطلة (زر أو غطاء الخصوصية) أو أنها الكاميرا الخطأ. اختر كاميرا أخرى من الإعدادات.',
   safetyShort: 'ليس وسيلة تنقل: استمر في استخدام العصا أو الكلب المرشد. عدم وجود تنبيه لا يعني أن الطريق خالٍ.',
-  limited: { dark: 'الصورة معتمة جدًا.', blur: 'الصورة غير واضحة.', motion_blur: 'الكاميرا تتحرك بسرعة.',
+  limited: { dark: 'المكان مظلم جدًا ولا أستطيع الرؤية.', blur: 'الرؤية غير واضحة.', motion_blur: 'الحركة سريعة جدًا ولا أرى بوضوح.',
              stalled: 'لا توجد صور جديدة من الكاميرا.', no_detector: 'كاشف العوائق غير متاح.', off: 'تنبيهات العوائق متوقفة.' },
 };
 
@@ -125,12 +137,25 @@ export const STRINGS: Record<UiLanguage, Strings> = { en, fr, ar };
 export const LANGUAGE_NAMES: Record<UiLanguage, string> = { en: 'English', fr: 'Français', ar: 'العربية' };
 export const strings = (language: UiLanguage) => STRINGS[language] ?? en;
 
-/** Fixed spoken notices; identical to backend/integration/awareness.py NOTICES (server speaks them by key). */
-export const NOTICES: Record<'test' | 'limited_dark' | 'limited_blur' | 'limited_stalled' | 'restored', Record<UiLanguage, string>> = {
-  test: { en: 'Warning sound test. This is not an obstacle warning.', fr: "Test du son d'alerte. Ce n'est pas une alerte d'obstacle.", ar: 'تجربة صوت التنبيه. هذا ليس تنبيهًا لوجود عائق.' },
-  limited_dark: { en: 'Obstacle awareness is limited: the camera view is too dark.', fr: "Détection d'obstacles limitée : l'image est trop sombre.", ar: 'كشف العوائق محدود: الصورة معتمة جدًا.' },
-  limited_blur: { en: 'Obstacle awareness is limited: the camera view is blurred.', fr: "Détection d'obstacles limitée : l'image est floue.", ar: 'كشف العوائق محدود: الصورة غير واضحة.' },
-  limited_stalled: { en: 'Obstacle awareness is paused: no new camera images.', fr: "Détection d'obstacles en pause : plus d'images de la caméra.", ar: 'كشف العوائق متوقف: لا توجد صور جديدة من الكاميرا.' },
-  restored: { en: 'Obstacle awareness restored.', fr: "Détection d'obstacles rétablie.", ar: 'عاد كشف العوائق للعمل.' },
+/** Fixed spoken notices; identical to backend/integration/awareness.py NOTICES (server speaks them by key with Piper).
+ *  First person and brief; the camera is named only when the user must act on it (tests/test_blind_first.py checks the copy). */
+export const NOTICES: Record<'test' | 'limited_dark' | 'limited_blur' | 'limited_stalled' | 'restored' | 'ready' | 'not_heard' | 'view_dark' | 'view_unclear' | 'view_none' | 'failed' | 'busy' | 'listening_paused' | 'mic_unavailable' | 'camera_stopped' | 'no_memory' | 'on_battery', Record<UiLanguage, string>> = {
+  test: { en: "This is a test of the warning sound.", fr: "Ceci est un test du son d'alerte.", ar: "هذه تجربة لصوت التنبيه." },
+  limited_dark: { en: "It's too dark for me to see. I can't warn you about obstacles.", fr: "Il fait trop sombre, je ne vois rien. Je ne peux pas signaler les obstacles.", ar: "المكان مظلم جدًا ولا أستطيع الرؤية. لا يمكنني تنبيهك إلى العوائق." },
+  limited_blur: { en: "My view is blurry. Please hold the camera steady.", fr: "Ma vue est floue. Tenez la caméra immobile, s’il vous plaît.", ar: "الرؤية غير واضحة. ثبّت الكاميرا من فضلك." },
+  limited_stalled: { en: "I'm not getting new images. Please check the camera.", fr: "Je ne reçois plus d’images. Vérifiez la caméra, s’il vous plaît.", ar: "لا تصلني صور جديدة. تحقّق من الكاميرا من فضلك." },
+  restored: { en: "I can see again.", fr: "Je vois de nouveau.", ar: "عادت الرؤية." },
+  ready: { en: "I'm listening. Ask me anything.", fr: "Je vous écoute. Posez votre question.", ar: "أنا أستمع إليك. اسألني ما تشاء." },
+  not_heard: { en: "Sorry, I didn't catch that. Please ask again.", fr: "Pardon, je n’ai pas compris. Pouvez-vous répéter ?", ar: "عذرًا، لم أفهم. أعد السؤال من فضلك." },
+  view_dark: { en: "It's too dark for me to see right now.", fr: "Il fait trop sombre pour que je voie en ce moment.", ar: "المكان مظلم جدًا ولا أستطيع الرؤية الآن." },
+  view_unclear: { en: "I can't see clearly right now. Hold the camera steady and ask again.", fr: "Je ne vois pas bien en ce moment. Tenez la caméra immobile et reposez la question.", ar: "لا أرى بوضوح الآن. ثبّت الكاميرا وأعد السؤال." },
+  view_none: { en: "I'm not getting images from the camera. Please check it and ask again.", fr: "Je ne reçois pas d’images de la caméra. Vérifiez-la et reposez la question.", ar: "لا تصلني صور من الكاميرا. تحقّق منها وأعد السؤال." },
+  failed: { en: "Sorry, something went wrong. Please ask again.", fr: "Désolé, un problème est survenu. Reposez la question.", ar: "عذرًا، حدث خطأ. أعد السؤال من فضلك." },
+  busy: { en: "I'm still working on your last question.", fr: "Je traite encore votre question précédente.", ar: "ما زلت أعالج سؤالك السابق." },
+  listening_paused: { en: "I've stopped listening after several problems. Press Ask to try again.", fr: "J'ai arrêté d'écouter après plusieurs problèmes. Appuyez sur Parler pour réessayer.", ar: "توقفت عن الاستماع بعد عدة مشكلات. اضغط زر اسأل للمحاولة من جديد." },
+  mic_unavailable: { en: "I can't use the microphone. Please check its permission.", fr: "Je ne peux pas utiliser le micro. Vérifiez son autorisation.", ar: "لا أستطيع استخدام الميكروفون. تحقّق من الإذن من فضلك." },
+  camera_stopped: { en: "The camera has stopped. I can no longer see.", fr: "La caméra s'est arrêtée. Je ne vois plus rien.", ar: "توقفت الكاميرا. لم أعد أستطيع الرؤية." },
+  no_memory: { en: "I don't remember seeing anything like that.", fr: "Je ne me souviens pas d'avoir vu cela.", ar: "لا أتذكر أنني رأيت شيئًا كهذا." },
+  on_battery: { en: "Your computer is running on battery, so my answers may be slow. Plug in the charger for faster answers.", fr: "L'ordinateur fonctionne sur batterie, mes réponses peuvent être lentes. Branchez le chargeur pour des réponses plus rapides.", ar: "الحاسوب يعمل على البطارية، لذلك قد تتأخر إجاباتي. صِل الشاحن لإجابات أسرع." },
 };
 export type NoticeKey = keyof typeof NOTICES;

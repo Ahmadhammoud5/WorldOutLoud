@@ -274,3 +274,175 @@ boxes remain **not detected**, as the Settings text says.
 - iPhone LiDAR (§5).
 
 All of these need supervised evaluation before any fall-hazard claim.
+
+## 8. Blind-first wording and audio priority (2026-11-22)
+
+**Wording.** Warnings are short, spoken to the person, and claim a direction relative
+to the body only when the user declared that the camera faces where they walk
+(Settings → "Camera faces where I walk"). The warning tone already says "attention",
+so the old "Careful, …" prefix was removed.
+
+| | Camera faces where I walk | Direction unknown (default) |
+| --- | --- | --- |
+| English | "Chair ahead." · "Chair ahead, on your left." · "Chair getting closer." · "Something very close ahead." | "I see a chair in the middle." · "I see a chair on the left." · "Something is very close." |
+| French | « Une chaise devant vous, à gauche. » · « La chaise se rapproche. » | « Je vois une chaise à gauche. » · « Quelque chose est très proche. » |
+| Arabic | «كرسي أمامك، على يسارك.» · «الطاولة تقترب.» | «يوجد كرسي على اليسار.» · «يوجد شيء قريب جدًا.» |
+
+- Previous wording: "Careful, a chair is on the left of the camera view." /
+  «انتبه، في كنبة عيسار الصورة.»
+- Arabic is now simple Modern Standard Arabic (it was Levantine colloquial). Qwen's
+  answers and the interface were already MSA, so one conversation no longer mixed
+  two registers. A synthetic Piper → Whisper round trip
+  (`tools/integration/evaluate_spoken_arabic.py`, 8 phrases) gave a mean character
+  error of 0.149 for the old wording and 0.132 for the new: no loss of
+  intelligibility. This is a proxy, not a listening test with Arabic speakers.
+- Distances, "safe" and "clear" are still never said (unit test over every label,
+  position, direction and language).
+
+**Audio priority** (`web/dashboard/src/services/speechArbiter.ts`). One voice at a
+time, most important first:
+
+| Kind | Examples | Behaviour |
+| --- | --- | --- |
+| Urgent warning | "Person getting closer.", "Something very close ahead." | Interrupts an answer or notice at once; the interrupted answer sentence is said again afterwards. |
+| Answer | each streamed sentence | In order. A new question cancels an older answer still playing. |
+| Warning | "Chair ahead." | Spoken whenever nothing more important waits (for example while the answer is being prepared); never cut off; never jumps ahead of an answer the user is waiting for. Dropped if it could not start within 6 s (obsolete). |
+| Notice | "I'm listening.", "My view is blurry." | Lowest; interrupted by any warning; dropped after 8 s. |
+
+- The same warning or notice sentence is not repeated within 8 s.
+- **Why answers go before ordinary warnings (measured):** in a 10-minute session on a video
+  with many people, when warnings went first the first answer sound came a median 0.9 s (max
+  4.5 s) after the answer was ready. Urgent warnings still go first.
+- **While the user is speaking:** ordinary warnings wait until the question has
+  been sent, then play while the answer is prepared (the speaker is free then).
+  An urgent warning waits at most 1 s, then interrupts the question ("A warning
+  interrupted your question. Please ask again.").
+- **Half-duplex:** the microphone is closed whenever anything is playing and
+  reopens 0.5 s after the last sound, with a soft "ready" tick. The assistant can
+  therefore never transcribe itself. Speaking over the assistant is not heard
+  (no barge-in); use Alt+S or "Stop speaking", then speak.
+- A latent bug was removed: sending a question used to cancel any speech, which
+  could cut off a warning that had just been released after the user finished
+  speaking.
+
+## 9. Quiet by default: hazard warnings from evidence, not detections (2026-11-22, round 2)
+
+**Problem reported after physical testing:** the assistant announced most objects it saw
+(any confirmed chair, table, person or plant in the central lower part of the view), even
+when the camera did not point where the user walks.
+
+### 9.1 Three layers (`backend/integration/awareness.py`)
+
+| Layer | What it does | Evidence used |
+| --- | --- | --- |
+| A. Perception | YOLO26n objects (now including **handbag**), YOLO26n-pose person check, camera motion from sparse optical flow, and, only when the view looms, the YOLOE-26n prompt-free door/wall detector | live redacted frame, same models as before |
+| B. Spatial reasoning | For each confirmed object: in the forward band? standing on the floor or resting on furniture? where is its floor contact in the view? is it approaching? Is the whole view expanding (looming)? | box geometry, other detections, camera motion |
+| C. Decision | priority **high / medium / low**; only *high* is spoken; once per object; again only on escalation ("getting closer") | the rules below |
+
+### 9.2 The rules (interpretable, no weighted score)
+
+- **Direction declared.** Named warnings ("a chair ahead") need the user's setting "Camera
+  faces where I walk". Without it the path is unknown, so only "Careful, something is very
+  close" (a box filling the view) is ever said, with no direction.
+- **On the floor, not on furniture.** An object whose base lies inside a detected table, bed,
+  couch, chair, bench, desk, toilet, sink or fridge is "on furniture": low priority, never "a bag
+  on the floor". The class label is never evidence of the floor: "on the floor" is added only
+  when YOLOE's segmentation shows a floor surface (floor, carpet, tiles, pavement…) in a band at
+  the bag's base. Otherwise the warning is "Careful, there's a bag ahead." (a bag on a train
+  seat was the counter-example that forced this).
+- **In the corridor straight ahead.** A near object is spoken only when its base overlaps the
+  middle third of the view (33–67% of the width) by at least 10% of the width, or by half its
+  own width for narrow objects. Near objects beside that corridor are `beside_path`, silent.
+- **Proximity from ground-plane geometry, not size.** For a camera pointing ahead at body
+  height, the floor near the user is at the bottom of the view and farther floor is higher up,
+  so the image row where an object touches the floor orders objects by distance. It is
+  *ordinal*, never metres. Floor contact in the bottom 12% of the view → **near (high)**; 72–88%
+  → **may become relevant (medium, watched silently)**; higher → **far (low)**.
+- **Approach (high).** Over three steady frames the object grew by ≥ 30% **and** its floor
+  contact moved down by ≥ 3% of the view. A pan or tilt does not produce both; a shaking or
+  turning camera (measured) disables the check; an object cut off by the left/right/top edge is
+  not interpreted.
+- **Looming (walls, doors, anything filling the view).** While the camera is measured to move
+  straight ahead (no pan, no rotation), the whole background expands. Time to contact =
+  frame interval ÷ ln(expansion), from the latest measured frame, after three consecutive
+  expanding frames (≥ 3% each) within 1.6 s. It is a time, not a distance, and equals
+  distance ÷ speed only at a steady walking speed. Announced when ≤ 2.5 s (the alert itself
+  takes about 0.5 s to reach speech). A frame whose motion cannot be measured is skipped, not
+  treated as contrary evidence; a measured pan or rotation clears it. The door/wall
+  detector then runs once (about 200 ms CPU) to name it: "Careful, there's a wall ahead" /
+  "a door ahead", otherwise "Careful, something is close ahead". **No door is ever called
+  closed or open**: YOLOE has no door-state classes and none was validated. Plain walls with
+  too few visual features give no reliable motion, so the system abstains.
+- **No repetition.** An announced object is not announced again while tracked (re-identified
+  across short occlusions and pans); a watched (medium) object is announced once, when it
+  becomes near or approaching; one escalation "getting closer" at most. **One warning at a
+  time:** at most one per analysed frame, and a new named object waits 3 s after the previous
+  spoken warning (escalations and "very close" do not wait). A waiting object is spoken later
+  only if it is still high priority then.
+- **Bug fixed in camera motion (`motion.py`).** Camera translation was measured relative to
+  the image corner, so walking straight ahead (an expansion about the centre) looked like a
+  large pan: forward motion was classed as "camera moving", which disabled approach and
+  looming evidence exactly when the user walks. Translation is now measured at the image
+  centre (synthetic check: a 1.15× forward step now reads 0.004 instead of 0.083 (a 1.05× step: 0.028); a real pan
+  still reads 0.047).
+- **People** follow the same rules: a person in the background (floor contact high in the view)
+  is silent.
+
+Wording (en/fr/ar): "Careful, there's a bag on the floor ahead." · "Careful, there's a chair
+directly ahead." · "Careful, there's a chair ahead, on your left." · "Careful, the chair ahead is
+getting closer." · "Careful, something is very close ahead." · "Careful, there's a wall ahead."
+· « Attention, il y a un sac par terre devant vous. » · «انتبه، توجد حقيبة على الأرض أمامك.»
+
+All spoken hazards are high priority, so they may interrupt an answer (the interrupted sentence
+is repeated afterwards); obsolete ones (> 6 s) are dropped.
+
+### 9.3 Measured (2026-11-22): committed tracker vs the risk layer, same frames
+
+`tools/integration/evaluate_hazards.py --head <export of the last commit>`: 30 public COCO photos
+(13 rooms; 7 bags on the floor, 2 raised bags, 2 closed doors, 4 open doors, 1 wall; ground truth
+by inspection), run through the real live models (YOLO26n, YOLO26n-pose, camera motion, YOLOE
+when needed) as synthetic camera sequences at 2.5 frames/s. *Approach* = walking at 0.75 m/s from
+3.0 m to 0.9 m, rendered as a zoom, so the true time to contact is known. **These are synthetic
+sequences of real photos, not a physical test**: the zoom does not reproduce floor parallax.
+Camera set to "faces where I walk" unless stated.
+
+| Scenario | Committed (before) | Now |
+| --- | --- | --- |
+| A/E Rooms, camera held 4 s (13 photos) | 25 warnings, 11 photos | **12 warnings, 8 photos** |
+| I Rooms, camera panning | 34 warnings | **14** |
+| I Rooms, camera shaking | 35 warnings | **14** |
+| Several warnings in the same instant | up to 2 per frame | **never** (one at a time, 3 s apart) |
+| B Bag on the floor, approach (7) | 6 bags + 1 chair named, all at the start (3.6 s before contact), wording "a suitcase is in the center ahead" | 5 bags + 1 chair named when near (3.2–3.6 s), 1 by looming (2.0 s); **"on the floor" said once (1/7), and only where floor was segmented** |
+| B Bag raised (on a seat / table) | no warning on approach; warned when held | never "on the floor"; 1 named "bag ahead" (the table was not detected), 1 "something close ahead" |
+| C Wall, approach | **no warning** | "Careful, something is close ahead" at **2.0 s** before contact |
+| D Closed doors, approach (2) | **no warning** | "something is close ahead" at 2.0 s (2/2) |
+| D Open doors, approach (4) | no warning | 1 "Careful, there's a door ahead", 3 "something is close ahead", at 2.0 s |
+| Camera direction unknown, all approaches (16) | 7 warned (every floor bag: "a suitcase is in the center of the camera view") | **15 silent**, 1 "Careful, something is very close." |
+| "closed door", "path is clear", "safe", distances | never | never |
+
+Reading the remaining room warnings: they are near objects at the bottom of a photo taken at
+body height (a bed, a person, a dog, a fridge at the bottom right). For a camera that really
+faces where the user walks, these are near and in the walking corridor, so warning once is the
+intended behaviour; whether they are *too* eager can only be judged physically.
+
+**Known limits shown by this run.**
+- *Floor recall is low.* YOLOE segments floor at the base of only about 1 in 5 floor bags, so most
+  floor bags are announced as "a bag directly ahead" without "on the floor". Precision was kept
+  (no raised bag was ever called "on the floor"); recall was not reached. A dedicated floor/stuff
+  segmenter (ADE20K-class) was considered but not adopted: not provisioned, no measured gain yet.
+- *Naming walls and doors.* The view-filling surface was named in 1 of 7 looming warnings
+  (YOLOE prompt-free misses most walls and doors at close range); the rest say "something is close
+  ahead", which is honest but less informative.
+- *Open doors also loom.* A zoom toward an open doorway expands like a wall, so it is warned as
+  "something is close ahead". Physically, walking through an open doorway produces different
+  motion (the opening does not expand uniformly); not verified.
+- Looming needs visual texture: plain walls give no reliable expansion; the system then abstains.
+
+**Live path, real frontend (`verify_local --browser --monitor-seconds 60`, prerecorded COCO
+scenario video, camera declared forward).** Seven warnings in 60 s, one per object: couch,
+chair, table, person, toilet, then couch and chair again after the video looped (new session
+objects). Twice a second object waited for the 3 s gap (`queued_after_recent_warning`). The lens
+covered for 6 s gave "It's too dark for me to see. I can't warn you about obstacles." each time.
+Frame upload + server analysis 215 ms median (YOLO26n 196 ms median); with the two-frame
+confirmation at 0.4 s per frame, **a warning is spoken about 0.5–0.6 s after the object enters
+the view**; speech starts at once when nothing else is speaking.

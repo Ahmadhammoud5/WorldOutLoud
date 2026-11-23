@@ -27,40 +27,45 @@ from collections import deque
 from dataclasses import dataclass, field
 
 # Obstacle-like COCO classes: (English noun, French indefinite, Arabic noun).
+# Arabic is simple Modern Standard Arabic, like the VLM's answers and the interface: one register
+# per conversation, and Piper's MSA diacritizer pronounces it (see docs/PRODUCT_ACCEPTANCE.md).
 LABELS = {
     'person': ('Person', 'Une personne', 'شخص'),
     'chair': ('Chair', 'Une chaise', 'كرسي'),
-    'couch': ('Couch', 'Un canapé', 'كنبة'),
+    'couch': ('Couch', 'Un canapé', 'أريكة'),
     'bench': ('Bench', 'Un banc', 'مقعد'),
     'dining table': ('Table', 'Une table', 'طاولة'),
-    'bed': ('Bed', 'Un lit', 'تخت'),
+    'bed': ('Bed', 'Un lit', 'سرير'),
     'potted plant': ('Plant', 'Une plante', 'نبتة'),
-    'suitcase': ('Suitcase', 'Une valise', 'شنطة سفر'),
-    'backpack': ('Bag', 'Un sac', 'شنطة'),
-    'bicycle': ('Bicycle', 'Un vélo', 'بسكليت'),
-    'motorcycle': ('Motorcycle', 'Une moto', 'موتو'),
+    'suitcase': ('Suitcase', 'Une valise', 'حقيبة سفر'),
+    'backpack': ('Bag', 'Un sac', 'حقيبة'),
+    'handbag': ('Bag', 'Un sac', 'حقيبة'),
+    'bicycle': ('Bicycle', 'Un vélo', 'دراجة'),
+    'motorcycle': ('Motorcycle', 'Une moto', 'دراجة نارية'),
     'car': ('Car', 'Une voiture', 'سيارة'),
-    'bus': ('Bus', 'Un bus', 'باص'),
+    'bus': ('Bus', 'Un bus', 'حافلة'),
     'truck': ('Truck', 'Un camion', 'شاحنة'),
     'dog': ('Dog', 'Un chien', 'كلب'),
-    'cat': ('Cat', 'Un chat', 'بسة'),
-    'toilet': ('Toilet', 'Des toilettes', 'تواليت'),
-    'refrigerator': ('Refrigerator', 'Un réfrigérateur', 'براد'),
-    'fire hydrant': ('Fire hydrant', "Une bouche d'incendie", 'حنفية إطفاء'),
+    'cat': ('Cat', 'Un chat', 'قطة'),
+    'toilet': ('Toilet', 'Des toilettes', 'مرحاض'),
+    'refrigerator': ('Refrigerator', 'Un réfrigérateur', 'ثلاجة'),
+    'fire hydrant': ('Fire hydrant', "Une bouche d'incendie", 'صنبور إطفاء'),
 }
+# Definite Arabic forms (compounds take the article on their second word).
+AR_DEFINITE = {'حقيبة سفر': 'حقيبة السفر', 'دراجة نارية': 'الدراجة النارية', 'صنبور إطفاء': 'صنبور الإطفاء'}
 LANG_INDEX = {'en': 0, 'fr': 1, 'ar': 2}
 FR_DEFINITE = {'Une personne': 'La personne', 'Une chaise': 'La chaise', 'Un canapé': 'Le canapé', 'Un banc': 'Le banc',
                'Une table': 'La table', 'Un lit': 'Le lit', 'Une plante': 'La plante', 'Une valise': 'La valise', 'Un sac': 'Le sac',
                'Un vélo': 'Le vélo', 'Une moto': 'La moto', 'Une voiture': 'La voiture', 'Un bus': 'Le bus', 'Un camion': 'Le camion',
                'Un chien': 'Le chien', 'Un chat': 'Le chat', 'Des toilettes': 'Les toilettes', 'Un réfrigérateur': 'Le réfrigérateur',
                "Une bouche d'incendie": "La bouche d'incendie"}
-AR_FEMININE = {'طاولة', 'نبتة', 'شنطة سفر', 'شنطة', 'سيارة', 'شاحنة', 'بسة', 'كنبة', 'حنفية إطفاء'}
+AR_FEMININE = {'طاولة', 'نبتة', 'حقيبة سفر', 'حقيبة', 'دراجة', 'دراجة نارية', 'سيارة', 'حافلة', 'شاحنة', 'قطة', 'أريكة', 'ثلاجة'}
 # Per-class confidence floors for awareness (memory/OCR keep the detector's 0.5).
 # Lower than 0.5 because real webcam chairs/tables/people often score 0.3-0.5 (a clearly
 # visible person on the real C270 webcam scored 0.40-0.43); temporal
 # confirmation (2 of 3 frames) is what keeps single-frame false positives out.
 MIN_CONFIDENCE = {'person': 0.35, 'chair': 0.30, 'couch': 0.35, 'dining table': 0.35, 'bed': 0.40,
-                  'potted plant': 0.35, 'bench': 0.35, 'suitcase': 0.35, 'backpack': 0.35}
+                  'potted plant': 0.35, 'bench': 0.35, 'suitcase': 0.35, 'backpack': 0.35, 'handbag': 0.35}
 DEFAULT_CONFIDENCE = 0.40
 DETECT_CONFIDENCE = 0.25  # raw detector floor for the awareness pass
 
@@ -80,28 +85,66 @@ NEAR_UNVERIFIED = 0.25    # an unverified "person" this large in the centre: "so
 NEAR_COOLDOWN = 8.0       # s: "something very close" is a state; not repeated while it persists
 EDGE = 0.01               # a box this close to the left/right/top border is cut off (growth unreliable)
 KEYPOINT_VISIBLE = 0.5
+
+# --- Risk assessment (Layer B/C, 2026-11-22; docs/OBSTACLE_AWARENESS.md §9) ---------------------------
+# Seeing an object is not a reason to speak. Named warnings need ALL of: the user declared that the camera
+# faces where they walk; the object is in the central forward band; it stands on the floor (not on a
+# table); and proximity evidence. Proximity comes from ground-plane geometry, not box size: for a camera
+# pointing ahead at body height, the lower an object's floor-contact edge appears in the image, the closer
+# it is. This is ordinal (nearer/farther), never metres. Or from approach: the object grew AND its floor
+# contact moved down over steady camera frames (a pan or tilt does not do both).
+CONTACT_NEAR = 0.88       # floor contact in the bottom 12% of the view: "near" (high priority)
+CONTACT_MID = 0.72        # 72-88%: "may become relevant" (medium priority: watched, silent)
+FLOOR_CONTACT = 0.55      # a floor object's contact edge is in the lower part of the view
+APPROACH_GROWTH = 1.3     # area growth over the last three steady frames ...
+APPROACH_DROP = 0.03      # ... while the floor contact moved down this much (image height)
+# The walking corridor straight ahead: a near/approaching object must reach into it with its base, not just stand
+# at the bottom edge beside the path (measured: most remaining static-room warnings were beside the path).
+CORRIDOR = (0.33, 0.67)
+CORRIDOR_OVERLAP = 0.10   # of the image width
+# Objects something else stands on: a bag whose base lies inside one of these is on it, not on the floor.
+SURFACES = {'dining table', 'bed', 'couch', 'bench', 'chair', 'desk', 'toilet', 'sink', 'refrigerator', 'oven', 'tv'}
+SURFACE_CONFIDENCE = 0.25    # the detector floor: furniture only ever silences a floor claim
+FLOOR_WORDING = {'backpack', 'handbag', 'suitcase'}   # "a bag on the floor"
+# Looming (walls, doors, anything filling the forward view): the background image expands while the camera
+# is measured to move straight ahead. Time to contact = frame interval / ln(expansion): a time, not a distance
+# (valid for steady walking speed). Warn when it is short and consistent; abstain on plain walls (no features).
+LOOM_FRAMES = 3
+LOOM_MIN_SCALE = 1.03     # per-frame expansion every frame (walking-shake noise is about ±0.02)
+LOOM_TTC = 2.5            # s: latest time to contact that is announced (about 2 s before contact at a steady pace)
+LOOM_WINDOW = 1.6         # s: looming evidence older than this expires (about 4 frames)
+LOOM_COOLDOWN = 8.0
+WARNING_GAP = 3.0          # s after a spoken named warning before another NEW object is named (no bursts)
 # Body-part groups used to verify a detected person (COCO keypoint indices).
 BODY_GROUPS = {'head': (0, 1, 2, 3, 4), 'shoulders': (5, 6), 'hips': (11, 12), 'legs': (13, 14, 15, 16)}
 
+# Spoken warnings (2026-11-22, the user's wording): "Careful, there's ..." in the second person. Named
+# warnings are only issued when the user declared the camera faces where they walk, so they say "ahead".
+# Without that declaration only "something very close" is ever said (no direction claimed).
 PHRASES = {
-    'en': {'forward': {'center': 'Careful, {a} is in the center ahead.', 'left': 'Careful, {a} is ahead on the left.',
-                       'right': 'Careful, {a} is ahead on the right.'},
-           'view': {'center': 'Careful, {a} is in the center of the camera view.', 'left': 'Careful, {a} is on the left of the camera view.',
-                    'right': 'Careful, {a} is on the right of the camera view.'},
-           'closer': 'Careful, the {noun} appears to be getting closer.'},
-    'fr': {'forward': {'center': 'Attention, {a} se trouve juste devant.', 'left': 'Attention, {a} se trouve devant, à gauche.',
-                       'right': 'Attention, {a} se trouve devant, à droite.'},
-           'view': {'center': "Attention, {a} au centre de l'image.", 'left': "Attention, {a} à gauche de l'image.",
-                    'right': "Attention, {a} à droite de l'image."},
-           'closer': 'Attention, {the} semble se rapprocher.', 'closer_plural': 'Attention, {the} semblent se rapprocher.'},
-    'ar': {'forward': {'center': 'انتبه، في {a} قدامك.', 'left': 'انتبه، في {a} قدامك عاليسار.', 'right': 'انتبه، في {a} قدامك عاليمين.'},
-           'view': {'center': 'انتبه، في {a} بنص الصورة.', 'left': 'انتبه، في {a} عيسار الصورة.', 'right': 'انتبه، في {a} عيمين الصورة.'},
-           'closer': {False: 'انتبه، ال{a} عم يقرب على ما يبدو.', True: 'انتبه، ال{a} عم تقرب على ما يبدو.'}},
+    'en': {'where': {'center': 'directly ahead', 'left': 'ahead, on your left', 'right': 'ahead, on your right'},
+           'named': "Careful, there's {a} {where}.", 'floor': "Careful, there's {a} on the floor {where}.",
+           'closer': 'Careful, the {noun} ahead is getting closer.'},
+    'fr': {'where': {'center': 'juste devant vous', 'left': 'devant vous, à gauche', 'right': 'devant vous, à droite'},
+           'named': 'Attention, il y a {a} {where}.', 'floor': 'Attention, il y a {a} par terre {where}.',
+           'closer': 'Attention, {the} devant vous se rapproche.', 'closer_plural': 'Attention, {the} devant vous se rapprochent.'},
+    'ar': {'where': {'center': 'أمامك مباشرة', 'left': 'أمامك، على يسارك', 'right': 'أمامك، على يمينك'},
+           'named': {False: 'انتبه، يوجد {a} {where}.', True: 'انتبه، توجد {a} {where}.'},
+           'floor': {False: 'انتبه، يوجد {a} على الأرض {where}.', True: 'انتبه، توجد {a} على الأرض {where}.'},
+           'closer': {False: 'انتبه، {the} أمامك يقترب.', True: 'انتبه، {the} أمامك تقترب.'}},
 }
-# Large unidentified/unverified box: factual, no class name, no movement claim.
-NEAR_PHRASES = {'en': 'Careful, something is very close to the camera.',
-                'fr': 'Attention, quelque chose est très près de la caméra.',
-                'ar': 'انتبه، في شي كتير قريب من الكاميرا.'}
+# Large unidentified/unverified box or looming surface: factual, no class name, no movement claim.
+NEAR_PHRASES = {'en': {True: 'Careful, something is very close ahead.', False: 'Careful, something is very close.'},
+                'fr': {True: 'Attention, quelque chose est tout près devant vous.', False: 'Attention, quelque chose est tout près.'},
+                'ar': {True: 'انتبه، يوجد شيء قريب جدًا أمامك.', False: 'انتبه، يوجد شيء قريب جدًا.'}}
+# Looming (the forward view expands quickly): named only when a door/wall detector confirmed what fills the
+# view. A door is never called "closed": open and closed doors were not reliably separated (§9).
+SURFACE_PHRASES = {'wall': {'en': "Careful, there's a wall ahead.", 'fr': 'Attention, il y a un mur devant vous.',
+                            'ar': 'انتبه، يوجد جدار أمامك.'},
+                   'door': {'en': "Careful, there's a door ahead.", 'fr': 'Attention, il y a une porte devant vous.',
+                            'ar': 'انتبه، يوجد باب أمامك.'},
+                   'unknown': {'en': 'Careful, something is close ahead.', 'fr': 'Attention, quelque chose est proche devant vous.',
+                               'ar': 'انتبه، يوجد شيء قريب أمامك.'}}
 
 
 def normalized_box(box, width, height):
@@ -158,6 +201,18 @@ def _overlap_smaller(a, b):
     return ix * iy / smaller if smaller > 0 else 0.0
 
 
+def on_surface(box, surfaces):
+    """Its base rests on a detected table/bed/couch...: the bottom edge lies inside a surface box, above
+    that box's own bottom (with margin), and its centre is over it. Its own box is never its surface."""
+    cx = (box[0] + box[2]) / 2
+    for other in surfaces:
+        if iou(box, other) > 0.8:
+            continue
+        if other[0] <= cx <= other[2] and other[1] <= box[3] <= other[3] - 0.05 * (other[3] - other[1]):
+            return True
+    return False
+
+
 def truncated(box):
     """Cut off by the left, right or top border (the bottom is normal for floor objects)."""
     return box[0] <= EDGE or box[2] >= 1 - EDGE or box[1] <= EDGE
@@ -168,25 +223,33 @@ def central(box):
     return BAND[0] <= (x1 + x2) / 2 <= BAND[1] or max(0.0, min(x2, BAND[1]) - max(x1, BAND[0])) >= 0.08
 
 
-def phrase(label, where, language, forward, closer=False):
+def phrase(label, where, language, forward, closer=False, floor=False):
+    """The spoken warning. Named objects are only announced with a forward-facing camera (``forward``)."""
     language = language if language in PHRASES else 'en'
     if label == 'near':
-        return NEAR_PHRASES[language]
+        return NEAR_PHRASES[language][bool(forward)]
+    if label in SURFACE_PHRASES:
+        return SURFACE_PHRASES[label][language]
     noun = LABELS[label][LANG_INDEX[language]]
     words = PHRASES[language]
+    place = words['where'][where]
+    if floor and where == 'center':  # "a bag on the floor ahead"
+        place = {'en': 'ahead', 'fr': 'devant vous', 'ar': 'أمامك'}[language]
     if language == 'en':
+        if closer:
+            return words['closer'].format(noun=noun.lower())
         a = ('an ' if noun[0].lower() in 'aeiou' else 'a ') + noun.lower()
-        return words['closer'].format(noun=noun.lower()) if closer else words['forward' if forward else 'view'][where].format(a=a)
+        return words['floor' if floor else 'named'].format(a=a, where=place)
     if language == 'fr':
-        a = noun[0].lower() + noun[1:]
         if closer:
             definite = FR_DEFINITE[noun]
             template = words['closer_plural'] if definite.startswith('Les ') else words['closer']
             return template.format(the=definite[0].lower() + definite[1:])
-        return words['forward' if forward else 'view'][where].format(a=a)
+        return words['floor' if floor else 'named'].format(a=noun[0].lower() + noun[1:], where=place)
+    feminine = noun in AR_FEMININE
     if closer:
-        return words['closer'][noun in AR_FEMININE].format(a=noun)
-    return words['forward' if forward else 'view'][where].format(a=noun)
+        return words['closer'][feminine].format(the=AR_DEFINITE.get(noun, 'ال' + noun))
+    return words['floor' if floor else 'named'][feminine].format(a=noun, where=place)
 
 
 @dataclass
@@ -199,8 +262,9 @@ class Track:
     areas: deque = field(default_factory=lambda: deque(maxlen=4))
     announced_area: float | None = None
     approach_announced: bool = False
-    # (area, camera steady, box cut off) per matched frame, for the "getting closer" decision
+    # (area, camera steady, box cut off, floor-contact edge) per matched frame (approach decisions)
     history: deque = field(default_factory=lambda: deque(maxlen=4))
+    on_surface: bool = False      # its base lies on a table/bed/couch... (not a floor obstacle)
 
 
 def area(box):
@@ -219,12 +283,16 @@ class AwarenessTracker:
         self.stats = {'usable': 0, 'unusable': 0, 'alerts': 0}
         self.near_seen: float | None = None   # last frame with a near-field candidate
         self.near_announced: float | None = None
+        self.loom = deque(maxlen=4)     # (time, time-to-contact estimate) of recent expanding frames (looming)
+        self.loom_announced: float | None = None
+        self.last_named: float | None = None   # time of the last spoken named warning
 
     def reset(self):
         self.tracks.clear()
         self.lost.clear()
         self.last_frame = None
-        self.near_seen = self.near_announced = None
+        self.near_seen = self.near_announced = self.last_named = None
+        self.loom.clear()
 
     def unusable(self, captured_at, issue):
         """Black/dark/blurred frame: no observation; tracks age out instead of persisting."""
@@ -260,13 +328,15 @@ class AwarenessTracker:
                 return old
         return None
 
-    def update(self, detections, width, height, captured_at, language='en', forward=False, poses=None, motion=None):
+    def update(self, detections, width, height, captured_at, language='en', forward=False, poses=None, motion=None,
+               namer=None, floor_check=None):
         """One usable frame. ``poses``: pose-model people for this frame (None = pose unavailable,
         persons are then accepted on detector confidence alone). ``motion``: CameraMotion.update()
         for this frame (None = unknown: no "getting closer" claims)."""
         from backend.integration.motion import steady as camera_steady
         if self.last_frame is not None and captured_at - self.last_frame > STALE_GAP:
             self.reset()  # stalled stream: earlier detections describe an old scene
+        interval = None if self.last_frame is None else captured_at - self.last_frame
         self.last_frame = captured_at
         self.stats['usable'] += 1
         self._expire(captured_at)
@@ -281,6 +351,8 @@ class AwarenessTracker:
                 x1, y1, x2, y2 = track.box
                 track.box = (x1 + dx, y1 + dy, x2 + dx, y2 + dy)
         candidates, relevant = [], []
+        surfaces = [normalized_box(d.box, width, height) for d in detections
+                    if d.label in SURFACES and float(d.confidence) >= SURFACE_CONFIDENCE]
         for detection in sorted(detections, key=lambda d: -float(d.confidence)):
             box = normalized_box(detection.box, width, height)
             confidence = float(detection.confidence)
@@ -309,6 +381,7 @@ class AwarenessTracker:
                 else:
                     entry['decision'] = 'candidate'
                     entry['kind'] = 'near_field' if kind == 'near' else 'named'
+                    entry['on_surface'] = kind not in SURFACES and kind != 'near' and on_surface(box, surfaces)
                     relevant.append((kind, box, confidence, entry))
             candidates.append(entry)
         matched = set()
@@ -332,7 +405,8 @@ class AwarenessTracker:
             track.box, track.last_seen = box, captured_at
             track.hits[-1] = True
             track.areas.append(area(box))
-            track.history.append((area(box), steady, truncated(box)))
+            track.history.append((area(box), steady, truncated(box), box[3]))
+            track.on_surface = bool(entry.get('on_surface'))
             matched.add(track.id)
             entry['track'] = track.id
         obstacles, due = [], []
@@ -349,28 +423,47 @@ class AwarenessTracker:
             closer, why = self._closer(track)
             if why:
                 entry['growth'] = why
+            risk, reason = self._risk(track, forward)
+            entry['risk'], entry['risk_reason'] = risk, reason
+            obstacles[-1]['risk'] = risk
             if track.label == 'near' and track.announced_area is None and self.near_announced is not None \
                     and self.near_seen is not None and captured_at - self.near_announced <= NEAR_COOLDOWN:
                 # Same close-up situation continuing (its box grows and jumps, so tracks are unstable).
                 track.announced_area = area(track.box)
                 entry['decision'] = 'already_announced'
+            elif risk != 'high' and not (closer and track.announced_area is not None):
+                # Seen, but not a reason to speak: watched (medium) or quiet (low). It is announced if it later
+                # becomes high (an escalation), never just because it is still in view.
+                entry['decision'] = 'watching' if risk == 'medium' else 'silent'
             elif track.announced_area is None or closer:
                 due.append((track, where, closer, entry))
             else:
                 entry['decision'] = 'already_announced'
-        # Important first: approaching, then very close, then centre, then larger boxes. At most
-        # two are delivered per frame; the rest stay unannounced and are delivered on later frames
-        # (a warning is never marked announced unless it was actually sent).
+        # Important first: approaching, then very close, then centre, then larger boxes. One warning
+        # per frame, and a new named object waits WARNING_GAP after the previous one (escalations and
+        # "very close" do not wait). The rest stay unannounced and are spoken later only if still high
+        # risk (a warning is never marked announced unless it was actually sent).
         due.sort(key=lambda item: (not item[2], item[0].label != 'near', item[1] != 'center', -area(item[0].box)))
         alerts, texts = [], set()
         for track, where, closer, entry in due:
-            text = phrase(track.label, where, language, forward, closer)
+            floor = track.label in FLOOR_WORDING and not track.on_surface and track.box[3] >= FLOOR_CONTACT
+            if floor:
+                # "On the floor" only with a segmented floor surface at its base (not from the class label).
+                try:
+                    floor = bool(floor_check(track.box)) if floor_check is not None else False
+                except Exception:
+                    floor = False
+                entry['floor_seen'] = floor
+            text = phrase(track.label, where, language, forward, closer, floor=floor)
             if text in texts:  # same sentence twice in one frame (e.g. two chairs): say it once
                 track.announced_area = area(track.box); track.approach_announced |= closer
                 entry['decision'] = 'merged_with_identical_warning'
                 continue
-            if len(alerts) == 2:
+            if alerts:
                 entry['decision'] = 'queued_next_frame'
+                continue
+            if not closer and track.label != 'near' and self.last_named is not None                     and captured_at - self.last_named < WARNING_GAP:
+                entry['decision'] = 'queued_after_recent_warning'
                 continue
             texts.add(text)
             track.approach_announced |= closer
@@ -378,23 +471,99 @@ class AwarenessTracker:
             entry['decision'] = 'alert_closer' if closer else 'alert'
             if track.label == 'near':
                 self.near_announced = captured_at
+            else:
+                self.last_named = captured_at
             alerts.append({'id': self.next_alert, 'label': track.label, 'direction': where,
                            'facing': 'forward' if forward else 'unknown', 'closer': closer,
                            'kind': 'near_field' if track.label == 'near' else 'named',
-                           'text': text, 'language': language})
+                           'priority': 'high', 'reason': entry.get('risk_reason'), 'text': text, 'language': language})
             self.next_alert += 1
             self.stats['alerts'] += 1
         if any(t.label == 'near' for t in self.tracks if t.id in matched):
             self.near_seen = captured_at
         elif self.near_seen is not None and captured_at - self.near_seen > NEAR_COOLDOWN:
             self.near_announced = None  # the close-up situation ended: a new one is announced again
+        loom = self._looming(motion, interval, forward, captured_at)
+        if loom['due'] and not alerts and (self.loom_announced is None or captured_at - self.loom_announced > LOOM_COOLDOWN):
+            name = None
+            if namer is not None:
+                try:
+                    name = namer()   # door/wall detector, run only now (conditional inference)
+                except Exception:   # naming is optional; the warning itself does not depend on it
+                    name = None
+            label = name if name in ('wall', 'door') else 'unknown'
+            self.loom_announced = captured_at
+            alerts.append({'id': self.next_alert, 'label': label, 'direction': 'center', 'facing': 'forward', 'closer': True,
+                           'kind': 'looming', 'priority': 'high', 'reason': f"time to contact {loom['ttc']:.1f} s",
+                           'text': phrase(label, 'center', language, True), 'language': language})
+            self.next_alert += 1
+            self.stats['alerts'] += 1
         camera = None
         if motion is not None:
             camera = {'steady': steady, 'reliable': bool(motion.get('reliable')), 'reason': motion.get('reason'),
                       **{key: motion[key] for key in ('shift', 'scale', 'rotation_deg') if key in motion}}
         return {'status': 'active', 'reason': None, 'facing': 'forward' if forward else 'unknown',
                 'obstacles': obstacles, 'alerts': alerts, 'candidates': candidates[:8], 'stats': dict(self.stats),
-                'camera': camera, 'person_check': 'pose' if poses is not None else 'detector_only'}
+                'camera': camera, 'person_check': 'pose' if poses is not None else 'detector_only',
+                'looming': {k: loom[k] for k in ('ttc', 'frames')}}
+
+    def _risk(self, track, forward):
+        """('high'|'medium'|'low', reason). Only 'high' is spoken. Interpretable rules, see the constants."""
+        if track.label == 'near':
+            return 'high', 'very_close'
+        if not forward:
+            return 'low', 'direction_unknown'      # the user did not say the camera faces where they walk
+        if track.on_surface:
+            return 'low', 'on_furniture'           # e.g. a bag on a table
+        contact = track.box[3]
+        if contact < FLOOR_CONTACT:
+            return 'low', 'far_or_raised'           # floor contact high in the view: far away, or on a shelf
+        reach = min(track.box[2], CORRIDOR[1]) - max(track.box[0], CORRIDOR[0])
+        if reach < min(CORRIDOR_OVERLAP, 0.5 * (track.box[2] - track.box[0])):   # narrow objects: half inside
+            return 'low', 'beside_path'             # near, but its base is not in the corridor straight ahead
+        if self._approaching(track):
+            return 'high', 'approaching'
+        if contact >= CONTACT_NEAR:
+            return 'high', 'near'
+        if contact >= CONTACT_MID:
+            return 'medium', 'may_become_relevant'
+        return 'low', 'far'
+
+    @staticmethod
+    def _approaching(track):
+        """Grew AND its floor contact moved down over three steady, uncut frames (a pan or tilt does not do both)."""
+        recent = list(track.history)[-3:]
+        if len(recent) < 3 or not all(item[1] for item in recent) or any(item[2] for item in recent):
+            return False
+        areas, contacts = [item[0] for item in recent], [item[3] for item in recent]
+        consistent = areas[0] <= areas[1] * 1.05 and areas[1] <= areas[2] * 1.05
+        return consistent and areas[2] >= APPROACH_GROWTH * areas[0] and contacts[2] - contacts[0] >= APPROACH_DROP
+
+    def _looming(self, motion, interval, forward, now):
+        """The forward view expands consistently: the latest time-to-contact estimate, once 3 recent frames agree.
+
+        Uses only the measured background motion (features inside detected objects are excluded). A pan,
+        a rotation or a frame that does not expand (contrary evidence) restarts it; a frame whose motion
+        could not be measured (e.g. tracking lost on a plain door) is skipped without erasing the evidence;
+        evidence older than LOOM_WINDOW seconds expires. The latest estimate is used because a median of
+        older frames lagged the true time to contact by about 0.6 s (measured, docs/OBSTACLE_AWARENESS.md §9)."""
+        import math
+        if not forward or motion is None:
+            self.loom.clear()
+            return {'due': False, 'ttc': None, 'frames': 0}
+        if motion.get('reliable'):
+            expanding = (motion.get('shift', 1.0) <= 0.05 and abs(motion.get('rotation_deg', 99.0)) <= 3.0
+                         and motion.get('scale', 1.0) >= LOOM_MIN_SCALE and interval and interval > 0)
+            if not expanding:
+                self.loom.clear()
+            else:
+                self.loom.append((now, interval / math.log(motion['scale'])))
+        while self.loom and now - self.loom[0][0] > LOOM_WINDOW:
+            self.loom.popleft()
+        if len(self.loom) < LOOM_FRAMES:
+            return {'due': False, 'ttc': None, 'frames': len(self.loom)}
+        ttc = self.loom[-1][1]
+        return {'due': ttc <= LOOM_TTC, 'ttc': round(ttc, 2), 'frames': len(self.loom)}
 
     def _closer(self, track):
         """(closer?, why growth was not interpreted). Never for near-field boxes.
@@ -420,18 +589,50 @@ class AwarenessTracker:
 
 
 # Fixed, server-owned phrases the client may request by key (never client text).
+# Spoken to the user in the first person, briefly; the camera is named only when the user must act on it.
+# Keep identical to web/dashboard/src/i18n.ts NOTICES (the browser speaks them with a local voice).
 NOTICES = {
-    'test': {'en': 'Warning sound test. This is not an obstacle warning.',
-             'fr': "Test du son d'alerte. Ce n'est pas une alerte d'obstacle.",
-             'ar': 'تجربة صوت التنبيه. هذا ليس تنبيهًا لوجود عائق.'},
-    'limited_dark': {'en': 'Obstacle awareness is limited: the camera view is too dark.',
-                     'fr': "Détection d'obstacles limitée : l'image est trop sombre.",
-                     'ar': 'كشف العوائق محدود: الصورة معتمة جدًا.'},
-    'limited_blur': {'en': 'Obstacle awareness is limited: the camera view is blurred.',
-                     'fr': "Détection d'obstacles limitée : l'image est floue.",
-                     'ar': 'كشف العوائق محدود: الصورة غير واضحة.'},
-    'limited_stalled': {'en': 'Obstacle awareness is paused: no new camera images.',
-                        'fr': "Détection d'obstacles en pause : plus d'images de la caméra.",
-                        'ar': 'كشف العوائق متوقف: لا توجد صور جديدة من الكاميرا.'},
-    'restored': {'en': 'Obstacle awareness restored.', 'fr': "Détection d'obstacles rétablie.", 'ar': 'عاد كشف العوائق للعمل.'},
+    'test': {'en': 'This is a test of the warning sound.',
+             'fr': "Ceci est un test du son d'alerte.",
+             'ar': 'هذه تجربة لصوت التنبيه.'},
+    'limited_dark': {'en': "It's too dark for me to see. I can't warn you about obstacles.",
+                     'fr': "Il fait trop sombre, je ne vois rien. Je ne peux pas signaler les obstacles.",
+                     'ar': 'المكان مظلم جدًا ولا أستطيع الرؤية. لا يمكنني تنبيهك إلى العوائق.'},
+    'limited_blur': {'en': "My view is blurry. Please hold the camera steady.",
+                     'fr': 'Ma vue est floue. Tenez la caméra immobile, s’il vous plaît.',
+                     'ar': 'الرؤية غير واضحة. ثبّت الكاميرا من فضلك.'},
+    'limited_stalled': {'en': "I'm not getting new images. Please check the camera.",
+                        'fr': 'Je ne reçois plus d’images. Vérifiez la caméra, s’il vous plaît.',
+                        'ar': 'لا تصلني صور جديدة. تحقّق من الكاميرا من فضلك.'},
+    'restored': {'en': 'I can see again.', 'fr': 'Je vois de nouveau.', 'ar': 'عادت الرؤية.'},
+    # Session and question state: a blind user must not depend on the screen to know these.
+    'ready': {'en': "I'm listening. Ask me anything.", 'fr': 'Je vous écoute. Posez votre question.',
+              'ar': 'أنا أستمع إليك. اسألني ما تشاء.'},
+    'not_heard': {'en': "Sorry, I didn't catch that. Please ask again.", 'fr': 'Pardon, je n’ai pas compris. Pouvez-vous répéter ?',
+                  'ar': 'عذرًا، لم أفهم. أعد السؤال من فضلك.'},
+    'view_dark': {'en': "It's too dark for me to see right now.", 'fr': 'Il fait trop sombre pour que je voie en ce moment.',
+                  'ar': 'المكان مظلم جدًا ولا أستطيع الرؤية الآن.'},
+    'view_unclear': {'en': "I can't see clearly right now. Hold the camera steady and ask again.",
+                     'fr': 'Je ne vois pas bien en ce moment. Tenez la caméra immobile et reposez la question.',
+                     'ar': 'لا أرى بوضوح الآن. ثبّت الكاميرا وأعد السؤال.'},
+    'view_none': {'en': "I'm not getting images from the camera. Please check it and ask again.",
+                  'fr': 'Je ne reçois pas d’images de la caméra. Vérifiez-la et reposez la question.',
+                  'ar': 'لا تصلني صور من الكاميرا. تحقّق منها وأعد السؤال.'},
+    'failed': {'en': 'Sorry, something went wrong. Please ask again.', 'fr': 'Désolé, un problème est survenu. Reposez la question.',
+               'ar': 'عذرًا، حدث خطأ. أعد السؤال من فضلك.'},
+    'busy': {'en': "I'm still working on your last question.", 'fr': 'Je traite encore votre question précédente.',
+             'ar': 'ما زلت أعالج سؤالك السابق.'},
+    'listening_paused': {'en': "I've stopped listening after several problems. Press Ask to try again.",
+                         'fr': "J'ai arrêté d'écouter après plusieurs problèmes. Appuyez sur Parler pour réessayer.",
+                         'ar': 'توقفت عن الاستماع بعد عدة مشكلات. اضغط زر اسأل للمحاولة من جديد.'},
+    'mic_unavailable': {'en': "I can't use the microphone. Please check its permission.",
+                        'fr': "Je ne peux pas utiliser le micro. Vérifiez son autorisation.",
+                        'ar': 'لا أستطيع استخدام الميكروفون. تحقّق من الإذن من فضلك.'},
+    'camera_stopped': {'en': 'The camera has stopped. I can no longer see.', 'fr': "La caméra s'est arrêtée. Je ne vois plus rien.",
+                       'ar': 'توقفت الكاميرا. لم أعد أستطيع الرؤية.'},
+    'no_memory': {'en': "I don't remember seeing anything like that.", 'fr': "Je ne me souviens pas d'avoir vu cela.",
+                  'ar': 'لا أتذكر أنني رأيت شيئًا كهذا.'},
+    'on_battery': {'en': 'Your computer is running on battery, so my answers may be slow. Plug in the charger for faster answers.',
+                   'fr': "L'ordinateur fonctionne sur batterie, mes réponses peuvent être lentes. Branchez le chargeur pour des réponses plus rapides.",
+                   'ar': 'الحاسوب يعمل على البطارية، لذلك قد تتأخر إجاباتي. صِل الشاحن لإجابات أسرع.'},
 }

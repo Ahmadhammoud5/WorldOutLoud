@@ -47,6 +47,17 @@ HEAD_SCALE = 2.4          # head box side relative to the spread of visible head
 SMALL_PERSON = 100        # px: below this height head keypoints are unreliable -> mask the head band
 MASK_COLOUR = (110, 110, 110)
 PERSON_HINT = 0.2         # a detector "person" at this confidence triggers the pose pass
+# A "face" lying inside a confidently detected face-free object (a clock dial, a pizza, a sink) with no
+# person evidence around it is that object (docs/PRIVACY.md §9). Screens (tv, laptop, cell phone) can show
+# real faces and people sit or ride in furniture and vehicles, so those classes never veto a face.
+# Measured 2026-11-22 (1,200 WIDER images, 135 object photos): false regions 58 -> 52, images with a false
+# mask 30 -> 28, no real face lost in any size/pose/occlusion group (0.35 gave identical results).
+OBJECT_VETO_CONFIDENCE = 0.5    # None disables the rule
+OBJECT_VETO_CONTAINMENT = 0.7   # share of the face box inside the object box
+OBJECT_VETO_CLASSES = frozenset({
+    'clock', 'pizza', 'donut', 'cake', 'bowl', 'cup', 'wine glass', 'bottle', 'vase', 'sports ball', 'frisbee',
+    'oven', 'microwave', 'toaster', 'sink', 'toilet', 'refrigerator', 'stop sign', 'traffic light', 'parking meter',
+    'fire hydrant', 'orange', 'apple', 'banana', 'broccoli', 'carrot', 'sandwich', 'hot dog'})
 
 
 class PrivacyError(RuntimeError):
@@ -116,30 +127,34 @@ def head_box(pose, width, height):
     return clip_box((cx - side / 2, cy - side * 0.55, cx + side / 2, cy + side * 0.6), width, height)
 
 
-def select_faces(found, poses, person_boxes, width, height):
+def select_faces(found, poses, person_boxes, width, height, objects=()):
     """Face boxes to mask. ``found``: YuNet [(box, score)] or plain boxes (score 1).
 
     A score >= FACE_STRONG is masked on its own. A weaker detection (FACE_SCORE..FACE_STRONG),
     which on hard negatives was mostly sockets, plates, pizza, clocks and manholes, is masked
     only when a person corroborates it: its centre lies in the upper part of a pose or detector
     person box, or near pose head keypoints. Measured: docs/PRIVACY.md (precision section).
+    ``objects``: (pixel box, label, confidence) of every detector object on this frame. With
+    OBJECT_VETO_CONFIDENCE set, an uncorroborated detection inside a face-free object is rejected.
     """
     people = [pose.box for pose in poses] + [box for box, confidence in person_boxes if confidence >= PERSON_HINT]
     heads = [pose.keypoints[:5][pose.keypoints[:5, 2] >= KEYPOINT_CONFIDENCE][:, :2] for pose in poses]
+    veto_boxes = [] if OBJECT_VETO_CONFIDENCE is None else [
+        box for box, label, confidence in objects if label in OBJECT_VETO_CLASSES and confidence >= OBJECT_VETO_CONFIDENCE]
     kept = []
     for item in found:
         box, score = (item, 1.0) if len(item) == 4 else item
-        if score >= FACE_STRONG or box[3] - box[1] < FACE_SMALL:
-            # Strong, or small: small weak detections are mostly real faces in crowds without a
-            # detectable body (masking them costs little area); large weak ones need a person.
-            kept.append(box); continue
         cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
         side = max(box[2] - box[0], box[3] - box[1])
         in_person = any(x1 - side * 0.3 <= cx <= x2 + side * 0.3 and y1 - side <= cy <= y1 + 0.6 * (y2 - y1) + side * 0.3
                         for x1, y1, x2, y2 in people)
         near_head = any(len(points) and float(np.min(np.hypot(points[:, 0] - cx, points[:, 1] - cy))) <= side
                         for points in heads)
-        if in_person or near_head:
+        if not (in_person or near_head) and any(_contained(box, other) >= OBJECT_VETO_CONTAINMENT for other in veto_boxes):
+            continue  # the "face" is part of a detected clock/pizza/sink... and no person is there
+        if score >= FACE_STRONG or box[3] - box[1] < FACE_SMALL or in_person or near_head:
+            # Strong, or small: small weak detections are mostly real faces in crowds without a
+            # detectable body (masking them costs little area); large weak ones need a person.
             kept.append(box)
     return kept
 
@@ -210,7 +225,7 @@ class FaceRedactor:
         return [Pose(tuple(float(v) for v in box.xyxy[0].tolist()), float(box.conf.item()), points[index])
                 for index, box in enumerate(result.boxes)]
 
-    def redact(self, bgr, person_boxes=(), faces=None, poses=None):
+    def redact(self, bgr, person_boxes=(), faces=None, poses=None, objects=()):
         """Return a redacted copy. ``person_boxes``: (pixel box, confidence) from the obstacle detector.
 
         The pose pass runs on EVERY frame: gating it on the obstacle detector's person boxes
@@ -229,7 +244,7 @@ class FaceRedactor:
             if pose_ran and poses is None:
                 poses = self.poses(bgr)
             poses = [pose for pose in (poses or []) if pose.confidence >= POSE_CONFIDENCE]
-            regions = [(*box, "face") for box in select_faces(found, poses, person_boxes, width, height)]
+            regions = [(*box, "face") for box in select_faces(found, poses, person_boxes, width, height, objects)]
             kept_boxes = {tuple(r[:4]) for r in regions}
             candidates, scores = [], {}
             for item in found:
@@ -275,6 +290,14 @@ def _inside_points(box, pose):
     """All visible eye/nose keypoints of this pose lie inside the face box."""
     points = pose.keypoints[:3][pose.keypoints[:3, 2] >= KEYPOINT_CONFIDENCE]
     return len(points) > 0 and all(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y, _ in points)
+
+
+def _contained(inner, outer):
+    """Share of the ``inner`` box's area that lies inside ``outer``."""
+    ix = max(0.0, min(inner[2], outer[2]) - max(inner[0], outer[0]))
+    iy = max(0.0, min(inner[3], outer[3]) - max(inner[1], outer[1]))
+    area = (inner[2] - inner[0]) * (inner[3] - inner[1])
+    return ix * iy / area if area > 0 else 0.0
 
 
 def _overlap(a, b):

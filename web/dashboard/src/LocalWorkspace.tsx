@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BackendSessionClient, type StoredFrame } from './services/backendServices';
 import { consumeLaunchCode, localRequest } from './services/localSession';
-import { LiveAssistant, primeAudio } from './components/LiveAssistant';
+import { LiveAssistant, primeAudio, stopCue } from './components/LiveAssistant';
 import { LANGUAGE_NAMES, strings, type UiLanguage } from './i18n';
 import './assistant.css';
 import { CameraFrameImage } from './components/CameraFrameImage';
@@ -90,6 +90,12 @@ export function LocalWorkspace({advanced,demo}:{advanced:()=>void;demo:()=>void}
   }
   const t=strings(language);
   const live=!!client;
+  // The Stop button is replaced by Start: keep keyboard/screen-reader focus on the main control.
+  const startButton=useRef<HTMLButtonElement>(null),wasLive=useRef(false);
+  const refocus=useRef(false);
+  useEffect(()=>{if(wasLive.current&&!live)refocus.current=true;wasLive.current=live;
+    // Focus once the button is enabled again (it is disabled while the session is being deleted).
+    if(refocus.current&&!live&&!busy&&!cleanupPending&&startButton.current&&!startButton.current.disabled){refocus.current=false;startButton.current.focus();}},[live,busy,cleanupPending]);
   const speechLanguage=autoDetect?undefined:language;
   return <main className={`wl-app ${live?'is-live':''}`} lang={language} dir={language==='ar'?'rtl':'ltr'}>
     <header className="wl-header">
@@ -109,8 +115,8 @@ export function LocalWorkspace({advanced,demo}:{advanced:()=>void;demo:()=>void}
         <label className="wl-consent"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/><span>{t.consent}</span></label>
       </>}
       {live
-        ? <button className="wl-big wl-big-stop" onClick={()=>void stop()}><span className="wl-big-icon" aria-hidden="true"/>{t.stop}</button>
-        : <button className="wl-big wl-big-start" disabled={!consent||busy||cleanupPending} onClick={()=>{primeAudio();void start();}}><span className="wl-big-icon" aria-hidden="true"/>{busy?t.starting:t.start}</button>}
+        ? <button className="wl-big wl-big-stop" onClick={()=>{stopCue();void stop();}}><span className="wl-big-icon" aria-hidden="true"/>{t.stop}</button>
+        : <button ref={startButton} className="wl-big wl-big-start" disabled={!consent||busy||cleanupPending} onClick={()=>{primeAudio();void start();}}><span className="wl-big-icon" aria-hidden="true"/>{busy?t.starting:t.start}</button>}
       {!live&&<p className="wl-muted">{t.permissionHint}</p>}
       <p role="status" className="wl-session-status">{t.status[status]??status}</p>
       {!live&&(busy||cleanupPending)&&<button className="wl-button" onClick={()=>void stop()}>Stop Live</button>}

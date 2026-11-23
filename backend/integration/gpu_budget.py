@@ -64,4 +64,30 @@ class GpuBudget:
 
     def report(self):
         whisper = self.transcriber.status() if hasattr(self.transcriber, "status") else {}
-        return {**self.state, "whisper": whisper, "notes": list(self.notes)}
+        return {**self.state, "whisper": whisper, "notes": list(self.notes), "power": power_status()}
+
+
+def power_status():
+    """{"on_battery": bool | None, "battery_percent": int | None}. Windows only; None elsewhere.
+
+    Measured 2026-11-22 on the target RTX 3060 laptop running on battery: Qwen generated about
+    4.5 tokens/s instead of GPU speed and a new image took ~11 s to encode, so a spoken answer
+    took 3-27 s instead of ~1-2 s. The user must be told, not left wondering why answers are slow."""
+    import sys
+    if sys.platform != "win32":
+        return {"on_battery": None, "battery_percent": None}
+    import ctypes
+
+    class SystemPowerStatus(ctypes.Structure):
+        _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
+                    ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
+                    ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
+    status = SystemPowerStatus()
+    try:
+        if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+            return {"on_battery": None, "battery_percent": None}
+    except Exception:
+        return {"on_battery": None, "battery_percent": None}
+    line = {0: True, 1: False}.get(status.ACLineStatus)  # 255 = unknown
+    percent = None if status.BatteryLifePercent == 255 else int(status.BatteryLifePercent)
+    return {"on_battery": line, "battery_percent": percent}

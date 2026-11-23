@@ -331,7 +331,7 @@ design and measurements are in `docs/OBSTACLE_AWARENESS.md`.
   up to 8 detections on this frame, as `{label, confidence, position, box,
   decision}`, where `decision` is `not_obstacle_class`, `low_confidence`,
   `outside_forward_area`, `confirming n/2`, `alert`, `alert_closer`,
-  `already_announced`, `queued_next_frame` or `merged_with_identical_warning`.
+  `already_announced`, `queued_next_frame`, `queued_after_recent_warning` (a new object waits 3 s after the previous spoken warning) or `merged_with_identical_warning`.
   It also carries `stats` (usable/unusable/alerts counts). Alert `text` uses
   "Careful, …" / "Attention, …" / "انتبه، …" phrasing.
 - **Scoped ask: response.** Adds `answer_source`: `detector` when a path
@@ -447,6 +447,67 @@ only; existing fields and error forms are unchanged.
   memory, Arabic uses Base with `speech_model_note:
   arabic_model_skipped_low_memory` (unchanged), and the decision is now kept
   for 30 s instead of being re-checked on every question.
+
+**Blind-first speech, streamed answers and follow-ups (2026-11-22).** Additive and
+opt-in; the default JSON response, `/ask`, `/transcribe`, `/assistant/ask` and the
+`detail` error forms are unchanged.
+
+- **Streamed answers (opt-in).** The scoped `POST /sessions/{id}/assistant/ask`
+  accepts two more multipart form fields: `stream=true` and
+  `speech=local|piper` (default `local`). With `stream=true` the response is
+  `application/x-ndjson`, one JSON object per line:
+  - `{"type":"phrase","index":0,"text":"…","language":"en","audio":"<base64 WAV>"?}`
+    for each complete sentence as Qwen generates it. A sentence is released only
+    after the safety guard passed on all text released so far; the first unsafe
+    sentence stops the stream (nothing after it is sent).
+  - `{"type":"answer","response":{…},"phrases":n,"complete":bool,"first_phrase_seconds":…,"audio"?}`
+    last. `response` is exactly the normal JSON body (including `question_id`).
+    `complete:true` means its sentences were all delivered as phrases; otherwise
+    the client speaks `response.answer` (for example a quoted sign, a detector
+    answer or a guard replacement).
+  - `{"type":"error","status":…,"detail":"…"}` only for a failure after the first
+    phrase. Failures before any phrase keep their normal HTTP status and body.
+
+  With `speech=piper`, phrases (or a non-streamed final answer) carry Piper audio
+  for French/Arabic, so no extra `/speech` request is needed. Distance questions
+  and deterministic answers are not streamed. The one-question-at-a-time lock is
+  held until the question really finishes, even if the client disconnects.
+- **Spoken style.** Answers address the person directly. `answer_restyled: true`
+  means a fixed rewrite changed only how a position was expressed (picture-talk
+  such as "on the right side of the image", or "ahead"/"your left" when the
+  camera direction is unknown); see `backend/integration/intent.py` `spoken_style`.
+- **Camera direction.** "Ahead", "in front of you" and "your left/right" are used
+  only for a live frame whose `camera_facing` was `forward`. Otherwise answers and
+  warnings say "I can see …" with "on the left/right/in the middle".
+- **Follow-ups.** The last 3 answers of the session from the last 3 minutes are
+  given to Qwen as clearly labelled, possibly outdated context ("What colour is
+  it?"). A narrow follow-up ("And the room number?", "Et le numéro ?", "والرقم؟")
+  within 90 s of a memory answer reads the **same stored sign frame** again
+  (`answer_source: memory_follow_up`, `evidence_mode: historical`).
+- **More fixed phrases.** `POST /sessions/{id}/speech` `phrase` also accepts
+  `ready`, `not_heard`, `view_dark`, `view_unclear`, `view_none`, `failed`,
+  `busy`, `listening_paused`, `mic_unavailable`, `camera_stopped`, `on_battery`
+  and `no_memory` (texts in `awareness.NOTICES`, mirrored in the dashboard).
+- **`GET /sessions/{id}/runtime`** adds `power: {on_battery, battery_percent}`
+  (Windows; `null` when unknown). On battery the RTX 3060 laptop answered about
+  10× slower (measured, `PERFORMANCE.md` §8).
+- **Hazard warnings (round 2, quiet by default).** Additive fields in the frame
+  acknowledgement's `awareness`:
+  - `alerts[].priority` (`high`; only high-priority hazards are spoken), `alerts[].reason`
+    (`near`, `approaching`, `very_close`, or `time to contact N s`), and `alerts[].kind` may be
+    `looming` (the forward view expands: `label` is `wall`, `door` or `unknown`).
+  - `candidates[].risk` (`high|medium|low`), `candidates[].risk_reason`
+    (`direction_unknown`, `on_furniture`, `far_or_raised`, `far`, `may_become_relevant`,
+    `near`, `approaching`, `very_close`), `candidates[].on_surface`, and `decision` values
+    `watching` / `silent`.
+  - `obstacles[].risk`, and `looming: {ttc, frames}` (seconds; null when not expanding).
+  - Named warnings now require `camera_facing=forward`; otherwise only near-field
+    ("something is very close") alerts are sent. See `OBSTACLE_AWARENESS.md` §9.
+- **Sign lists.** "What signs did we pass?" (en/fr/ar) answers with every recorded sign of the
+  last 15 minutes, newest first (`memory.reasons: ["list of recorded signs"]`).
+- **Face masks.** `privacy.candidates` may show YuNet detections rejected because
+  they lie inside a detected face-free object with no person evidence
+  (`PRIVACY.md` §9).
 
 Optional `mode=auto` chooses current/historical **after transcription**. Explicit
 past phrases in English, French or Arabic invoke a session-scoped adapter over

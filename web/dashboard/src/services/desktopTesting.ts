@@ -32,12 +32,16 @@ export interface VoiceTiming {
   speechStartMs?: number; perceivedMs?: number; voice?: string;
   /** Part of answer-to-audio spent waiting for an obstacle warning to finish (warnings go first). */
   warningWaitMs?: number;
+  /** Streaming: request start -> first released sentence (ms). */
+  firstPhraseMs?: number;
 }
 /** GET /runtime: where Qwen and Whisper run now, and recent automatic placement actions. */
 export interface RuntimeInfo {
   qwen_loaded: boolean | null; qwen_gpu_fraction: number | null;
   whisper: { model?: string | null; device?: string | null; gpu_allowed?: boolean };
   notes: { at: number; text: string }[];
+  /** Windows power source: on battery the RTX 3060 is throttled and answers are about 10x slower (measured). */
+  power?: { on_battery: boolean | null; battery_percent: number | null };
 }
 /** Sign event cited by a memory answer (backend/integration/events.py). */
 export interface MemoryCitation {
@@ -63,10 +67,13 @@ export interface FrameQuality {
   sharpness: number; baseline: number | null; brightness: number; sharpness_floor: number;
 }
 /** Server-generated obstacle alert for exactly one live frame (backend/integration/awareness.py). */
-export interface AwarenessAlert { id: number; label: string; direction: 'left'|'center'|'right'; facing: 'forward'|'unknown'; closer: boolean; text: string; language: string; kind?: 'named'|'near_field'; }
+export interface AwarenessAlert { id: number; label: string; direction: 'left'|'center'|'right'; facing: 'forward'|'unknown'; closer: boolean; text: string; language: string;
+  kind?: 'named'|'near_field'|'looming'; priority?: 'high'|'medium'|'low'; reason?: string|null; }
 export interface AwarenessCandidate { label: string; confidence: number; position: string; decision: string; box?: number[];
   /** Pose check for detected people; why box growth was not read as "getting closer". */
-  verification?: string; growth?: string; kind?: string; }
+  verification?: string; growth?: string; kind?: string;
+  /** Risk layer: priority, why, and whether it rests on furniture (only 'high' is spoken). */
+  risk?: 'high'|'medium'|'low'; risk_reason?: string; on_surface?: boolean; }
 export interface CameraMotionState { steady: boolean; reliable: boolean; reason?: string | null; shift?: number; scale?: number; rotation_deg?: number; }
 export type PriorityOutcome = 'spoken' | 'no-voice' | 'failed' | 'skipped';
 export interface AwarenessState {
@@ -78,6 +85,10 @@ export interface AwarenessState {
   at: string;
 }
 export type AskOutcome = 'answered' | 'not-ready' | 'no-speech' | 'no-evidence' | 'busy' | 'failed' | 'cancelled' | 'session';
+/** One sentence of a streamed answer, released by the server after its safety guard (routes.PhraseStream). */
+export interface AnswerPhrase { index: number; text: string; language: string; audio?: string }
+/** How the final streamed answer must still be spoken: 'none' when its sentences were already delivered. */
+export interface StreamedAnswerInfo { complete: boolean; phrases: number; audio?: string; firstPhraseSeconds?: number | null }
 export interface DesktopState {
   camera: 'stopped' | 'starting' | 'running';
   voice: 'idle' | 'permission' | 'recording' | 'ready' | 'asking';
@@ -142,6 +153,16 @@ export class DesktopTestingController {
   /** Live sampling period; shorter while obstacle alerts are on (lower warning latency). */
   sampleIntervalMs = 1000;
   onAwareness?: (awareness: AwarenessState) => void;
+  /**
+   * Stream answers sentence by sentence (POST stream=true): ``onPhrase`` receives each sentence as soon
+   * as it is generated, so speech starts before a long answer is complete. Off by default (legacy JSON).
+   */
+  streamAnswers = false;
+  onPhrase?: (phrase: AnswerPhrase) => void;
+  /** Interface language: the expected answer language when automatic speech-language detection is on. */
+  uiLanguage: 'en'|'fr'|'ar' = 'en';
+  /** Streaming details of the latest answer (whether its sentences were already delivered). */
+  streamed?: StreamedAnswerInfo;
   /** Consecutive 503 frame analyses (e.g. OCR worker died under memory pressure). */
   private analysisFailures = 0;
 
@@ -339,7 +360,7 @@ export class DesktopTestingController {
   /** Hands-free entry: ask with an utterance captured elsewhere (never retried). */
   async submitAudio(audio: Blob): Promise<AskOutcome> {
     if(this.state.camera!=='running' || !['idle','ready'].includes(this.state.voice) || !audio.size || audio.size>MAX_BYTES) return 'failed';
-    this.cancelQuestion();this.audio=audio;this.utteranceAt=performance.now();this.update({voice:'ready'});
+    this.cancelQuestion(this.autoSpeak);this.audio=audio;this.utteranceAt=performance.now();this.update({voice:'ready'});
     return this.ask();
   }
   async ask(): Promise<AskOutcome> {
@@ -350,10 +371,13 @@ export class DesktopTestingController {
       this.update({error:'No recently checked camera view. Point the camera at the scene and hold it steady until the view shows Ready, then ask again.'});return 'not-ready';
     }
     const generation=this.generation, voice=this.voiceGeneration, question=new AbortController();this.question=question;
-    this.update({voice:'asking',error:'',answer:undefined});this.stopSpeech();
+    // With autoSpeak off, playback is sequenced by the caller (LiveAssistant's arbiter): a warning that
+    // is playing while the question is sent must finish, not be cut off.
+    this.update({voice:'asking',error:'',answer:undefined});if(this.autoSpeak)this.stopSpeech();
+    this.soundFrom=this.utteranceAt??performance.now();this.soundAt=undefined;this.phraseAt=undefined;
     try {
-      // Let an existing upload finish before submitting; never queue audio retries.
-      await this.upload;
+      // Sent at once: the server serializes it with any frame being analysed, so waiting here for the
+      // in-flight frame upload (as before) only delayed the question. Never queue audio retries.
       const sentAt=performance.now();
       question.signal.throwIfAborted();
       if(!this.isActive(generation)||voice!==this.voiceGeneration)return 'cancelled';
@@ -363,10 +387,17 @@ export class DesktopTestingController {
       body.append('mode',mode);
       if(this.speechLanguage)body.append('language_hint',this.speechLanguage);
       if(historicalFrame!==undefined)body.append('frame_id',String(historicalFrame));
+      this.streamed=undefined;
+      if(this.streamAnswers){
+        body.append('stream','true');
+        // Server-side Piper audio only when this browser has no local voice for the expected language.
+        body.append('speech',this.localVoice(this.speechLanguage??this.uiLanguage)?'local':'piper');
+      }
       const reply=await this.client.request('/assistant/ask',question.signal,{method:'POST',body},300000);
-      const answer=await reply.json();
+      const answer=(reply.headers.get('Content-Type')??'').startsWith('application/x-ndjson')
+        ? await this.readAnswerStream(reply,()=>this.isActive(generation)&&voice===this.voiceGeneration,sentAt)
+        : await reply.json();
       const answeredAt=performance.now(),utteranceAt=this.utteranceAt??sentAt;this.utteranceAt=undefined;
-      this.timingFrom=answeredAt;
       if(!this.isActive(generation)||voice!==this.voiceGeneration)return 'cancelled';
       // A live current frame may be answered from without being kept in memory (frame_id null).
       const frameOk=Number.isSafeInteger(answer.frame_id) || (answer.frame_id===null && answer.evidence_mode==='current' && answer.evidence_source==='live');
@@ -374,8 +405,10 @@ export class DesktopTestingController {
          (mode==='auto'?!['current','historical'].includes(answer.evidence_mode):answer.evidence_mode!==mode)||!frameOk||!Number.isFinite(Date.parse(answer.sampled_at))||
          (historicalFrame!==undefined && answer.frame_id!==historicalFrame))throw new Error('Invalid answer provenance.');
       this.audio=undefined;
-      this.update({voice:'idle',answer,backend:'Assistant responded',voiceTiming:{endSilenceMs:END_SILENCE_MS,waitUploadMs:Math.round(sentAt-utteranceAt),
-        requestMs:Math.round(answeredAt-sentAt),serverMs:typeof answer.total_seconds==='number'?Math.round(answer.total_seconds*1000):undefined}});
+      this.update({voice:'idle',answer:answer as unknown as DesktopAnswer,backend:'Assistant responded',voiceTiming:{endSilenceMs:END_SILENCE_MS,waitUploadMs:Math.round(sentAt-utteranceAt),
+        requestMs:Math.round(answeredAt-sentAt),serverMs:typeof answer.total_seconds==='number'?Math.round(answer.total_seconds*1000):undefined,
+        ...(this.phraseAt!==undefined?{firstPhraseMs:Math.round(this.phraseAt)}:{})}});
+      this.timingFrom=answeredAt;this.applySoundTiming();
       if(this.autoSpeak)void this.speak();
       return 'answered';
     } catch(error) {
@@ -391,6 +424,83 @@ export class DesktopTestingController {
       return status===404 ? 'no-evidence' : status===429 ? 'busy' : status===422 ? 'no-speech' : 'failed';
     } finally {if(this.question===question)this.question=undefined;}
   }
+  /** A local (on-device) browser voice for this language, if any. */
+  localVoice(language?: string) {
+    if(!language)return undefined;
+    try {return window.speechSynthesis?.getVoices?.().find(v=>v.localService&&v.lang.split('-')[0]===language);}catch {return undefined;}
+  }
+  /** NDJSON answer: hands each released sentence to onPhrase at once; returns the final response body. */
+  private async readAnswerStream(reply: Response, current: ()=>boolean, sentAt: number): Promise<Record<string,unknown>> {
+    const reader=reply.body?.getReader();
+    if(!reader)throw new Error('Invalid streamed answer.');
+    const decoder=new TextDecoder();let buffer='',received=0;
+    for(;;) {
+      const {value,done}=await reader.read();
+      if(value){received+=value.byteLength;if(received>16*1024*1024)throw new Error('Streamed answer too large.');buffer+=decoder.decode(value,{stream:true});}
+      let newline:number;
+      while((newline=buffer.indexOf('\n'))>=0) {
+        const line=buffer.slice(0,newline).trim();buffer=buffer.slice(newline+1);
+        if(!line)continue;
+        const event=JSON.parse(line) as {type?:string;text?:string;language?:string;audio?:string;index?:number;response?:Record<string,unknown>;
+          complete?:boolean;phrases?:number;first_phrase_seconds?:number|null;status?:number;detail?:string};
+        if(!current())return {};
+        if(event.type==='phrase'&&typeof event.text==='string'&&event.text.length<=2000) {
+          if(this.phraseAt===undefined)this.phraseAt=performance.now()-sentAt;
+          const audio=typeof event.audio==='string'&&event.audio.length<12_000_000?event.audio:undefined;
+          this.onPhrase?.({index:Number(event.index)||0,text:event.text,language:event.language??this.speechLanguage??this.uiLanguage,audio});
+        } else if(event.type==='answer'&&event.response&&typeof event.response==='object') {
+          this.streamed={complete:event.complete===true,phrases:Number(event.phrases)||0,
+            audio:typeof event.audio==='string'&&event.audio.length<12_000_000?event.audio:undefined,firstPhraseSeconds:event.first_phrase_seconds??null};
+          void reader.cancel().catch(()=>undefined);
+          return event.response;
+        } else if(event.type==='error') {
+          throw new SessionRequestError(Number(event.status)||503,typeof event.detail==='string'?event.detail.slice(0,500):'');
+        }
+      }
+      if(done)throw new Error('The streamed answer ended early.');
+    }
+  }
+  /** Request-relative time of the first streamed sentence (ms), for Diagnostics. */
+  private phraseAt?: number;
+  /** Plays one sentence: server WAV (base64) when given, else a local voice. Resolves when it ends. */
+  speakText(text: string, language: string, audio?: string, label='Speaking answer'): Promise<PriorityOutcome> {
+    this.stopSpeech();
+    const generation=this.speechGeneration;
+    if(audio)return this.playWav(audio,generation,label);
+    const voice=this.localVoice(language),synthesis=window.speechSynthesis;
+    if(!voice||!window.SpeechSynthesisUtterance){this.update({speech:'No local voice for this language; the answer is shown on screen.'});return Promise.resolve('no-voice');}
+    const utterance=new SpeechSynthesisUtterance(text);utterance.voice=voice;utterance.lang=voice.lang;
+    return new Promise<PriorityOutcome>(resolve=>{
+      let started=false;
+      const guard=setTimeout(()=>{if(generation===this.speechGeneration)synthesis.cancel();done(started?'spoken':'failed');},Math.min(60000,8000+text.length*90));
+      const done=(outcome:PriorityOutcome,message?:string)=>{clearTimeout(guard);if(this.finishSpeech===finish)this.finishSpeech=undefined;
+        if(message&&generation===this.speechGeneration)this.update({speech:message});resolve(outcome);};
+      const finish=()=>done(started?'spoken':'skipped');this.finishSpeech=finish;
+      utterance.onstart=()=>{started=true;if(label==='Speaking answer')this.markSpeechStart('local');};
+      utterance.onend=()=>done('spoken','Finished speaking');utterance.onerror=()=>done(started?'spoken':'failed','Speech interrupted.');
+      try {synthesis.speak(utterance);this.update({speech:label,...(label==='Speaking answer'?{speechVoice:`${voice.name} (${voice.lang}, local)`}:{})});}
+      catch {done('failed','Browser blocked speech.');}
+    });
+  }
+  /** Plays server-made speech (base64 WAV, e.g. Piper for French/Arabic) and resolves when it ends. */
+  private playWav(base64: string, generation: number, label: string): Promise<PriorityOutcome> {
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {bytes=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));}catch {return Promise.resolve('failed');}
+    if(!bytes.length||bytes.length>8*1024*1024)return Promise.resolve('failed');
+    const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})),audio=new Audio(url);this.speechAudio=audio;
+    return new Promise<PriorityOutcome>(resolve=>{
+      let played=false;
+      const done=(message?:string)=>{clearTimeout(timer);audio.onended=null;audio.onerror=null;URL.revokeObjectURL(url);
+        if(this.speechAudio===audio)this.speechAudio=undefined;if(this.finishSpeech===finish)this.finishSpeech=undefined;
+        if(message&&generation===this.speechGeneration)this.update({speech:message});resolve(played?'spoken':'failed');};
+      const finish=()=>done();this.finishSpeech=finish;
+      const timer=setTimeout(()=>{audio.pause();done('Speech playback timed out.');},60000);
+      audio.onended=()=>done('Finished speaking');audio.onerror=()=>done('Local audio playback failed.');
+      void audio.play().then(()=>{played=true;if(generation!==this.speechGeneration){audio.pause();done();return;}
+        if(label==='Speaking answer')this.markSpeechStart('piper');this.update({speech:label,...(label==='Speaking answer'?{speechVoice:'Piper (offline CPU)'}:{})});})
+        .catch(()=>done('Browser blocked audio. Press Speak again to enable playback.'));
+    });
+  }
   /** The user started speaking: let the server wake the speech model/GPU now (no audio is sent). */
   prepareQuestion() {
     if(this.state.camera!=='running' || Date.now()-this.preparedAt<5000) return;
@@ -399,15 +509,40 @@ export class DesktopTestingController {
     void this.client.request('/prepare',this.active.signal,{method:'POST'},10000).catch(()=>undefined);
   }
   private preparedAt=0;
+  /**
+   * The user paused inside a question: the server pins the newest checked view and lets Qwen encode it
+   * now, while the end-of-speech wait, upload and transcription run. The answer then uses that same
+   * frame (if still within the 3 s freshness limit). Measured: a new frame costs ~1.6-2.0 s to encode.
+   */
+  prefetchView() {
+    if(this.state.camera!=='running'||!this.active||Date.now()-this.prefetchedAt<1000)return;
+    this.prefetchedAt=Date.now();
+    void this.client.request('/prefetch',this.active.signal,{method:'POST'},10000).catch(()=>undefined);
+  }
+  private prefetchedAt=0;
   private thumbContext?: CanvasRenderingContext2D|null;
   private utteranceAt?: number;
   private timingFrom?: number;
-  /** Audio of the answer started: completes the perceived-wait measurement (end of speech -> sound). */
+  /** End of the user's utterance (perf time) for the pending question, and the first answer sound. */
+  private soundFrom?: number;
+  private soundAt?: number;
+  private soundVoice?: string;
+  /**
+   * Audio of the answer started: completes the perceived-wait measurement (end of speech -> sound).
+   * With streaming the first sentence can sound before the whole answer has arrived; then
+   * speechStartMs (answer received -> sound) is negative.
+   */
   private markSpeechStart(voice:string) {
-    const from=this.timingFrom,timing=this.state.voiceTiming;this.timingFrom=undefined;
-    if(from===undefined||!timing)return;
-    const speechStartMs=Math.round(performance.now()-from);
-    this.update({voiceTiming:{...timing,speechStartMs,voice,perceivedMs:timing.endSilenceMs+timing.waitUploadMs+timing.requestMs+speechStartMs}});
+    if(this.soundFrom===undefined||this.soundAt!==undefined)return;
+    this.soundAt=performance.now();this.soundVoice=voice;
+    this.applySoundTiming();
+  }
+  private applySoundTiming() {
+    const timing=this.state.voiceTiming,from=this.soundFrom,at=this.soundAt,answered=this.timingFrom;
+    if(!timing||from===undefined||at===undefined||answered===undefined)return;
+    this.soundFrom=undefined;this.timingFrom=undefined;
+    this.update({voiceTiming:{...timing,speechStartMs:Math.round(at-answered),voice:this.soundVoice,
+      perceivedMs:Math.round(timing.endSilenceMs+(at-from))}});
   }
   /** The answer waited this long for a warning that was being spoken (shown in Diagnostics). */
   noteWarningWait(ms:number) {
@@ -432,6 +567,8 @@ export class DesktopTestingController {
     const language=answer.language?.split('-')[0];
     if(!language){this.update({speech:'Answer language is unknown. Choose a speech language and ask again.'});return Promise.resolve();}
     const voice=synthesis?.getVoices?.().find(v=>v.localService && v.lang.split('-')[0]===language);
+    // Piper audio the server already attached to this (streamed-mode) answer: no extra /speech request.
+    if(!voice&&this.streamed?.audio)return this.playWav(this.streamed.audio,this.speechGeneration,'Speaking answer').then(()=>undefined);
     if(!voice || !window.SpeechSynthesisUtterance) {
       if(this.state.speechVoices?.[language]&&Number.isSafeInteger(answer.question_id))return this.speakOffline({question_id:answer.question_id},this.speechGeneration).then(()=>undefined);
       this.update({speech:`No local ${language} voice available. Install a matching Windows voice or provision local speech; the answer remains readable.`});return Promise.resolve();
@@ -537,13 +674,14 @@ export class DesktopTestingController {
     finally{if(url)URL.revokeObjectURL(url);if(this.speechRequest===request){this.speechRequest=undefined;this.speechAudio=undefined;}}
     return played;
   }
-  cancelQuestion() {
+  /** Abandons the pending question/recording; ``stopSpeech`` false keeps caller-sequenced playback going. */
+  cancelQuestion(stopSpeech=true) {
     this.voiceGeneration++;this.question?.abort();this.question=undefined;
     clearTimeout(this.recordTimer);
     const recorder=this.recorder;this.recorder=undefined;
     if(recorder){recorder.ondataavailable=null;recorder.onstop=null;recorder.onerror=null;if(recorder.state!=='inactive')recorder.stop();}
     stopTracks(this.microphone);this.microphone=undefined;this.audio=undefined;
-    this.stopSpeech();this.update({voice:'idle'});
+    if(stopSpeech)this.stopSpeech();this.update({voice:'idle'});
   }
   stop() {
     this.generation++;this.active?.abort();this.active=undefined;
