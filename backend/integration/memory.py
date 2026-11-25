@@ -144,8 +144,14 @@ NUMBER_WORDS = {
     'a couple of': 2, 'a few': 3,
     'un': 1, 'une': 1, 'deux': 2, 'trois': 3, 'quatre': 4, 'cinq': 5, 'six': 6, 'sept': 7, 'huit': 8, 'neuf': 9,
     'dix': 10, 'quelques': 3,
+    'fifteen': 15, 'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50, 'sixty': 60,
+    'quinze': 15, 'vingt': 20, 'trente': 30, 'quarante': 40, 'cinquante': 50, 'soixante': 60,
 }
 MINUTES = r'(?:minutes?|mins?\b|min\b|دقائق|دقايق|دقيقة|دقيقه)'
+# "10 seconds ago" (2026-11-25): seconds were not a time expression, so "10" was required to appear in the
+# recorded text and a bottle read 10 s earlier was "not recorded" (or a sign containing "10" was quoted).
+SECONDS = r'(?:seconds?|secs?\b|sec\b|secondes?|ثواني|ثوان|ثانية|ثانيه)'
+UNSURE_BELOW = 0.85   # OCR confidence under which a quoted reading is said to be uncertain
 DOOR_WORDS = ('door', 'room', 'office', 'classroom', 'lab', 'porte', 'salle', 'bureau', 'labo', 'باب', 'غرفة', 'غرفه',
               'قاعة', 'قاعه', 'مكتب', 'مختبر', 'صف', 'الباب', 'عالباب', 'بالباب', 'عباب', 'الغرفة', 'الغرفه')
 EXIT_WORDS = ('exit', 'sortie', 'مخرج', 'emergency', 'secours', 'طوارئ')
@@ -158,6 +164,7 @@ FIRST = ('first', 'premier', 'premiere', 'اول', 'الاول', 'الاولى')
 # Words that carry no sign content: semantic similarity is only used when other words remain.
 GENERIC = set('''what which where was were is did does do say said says read written write text sign signs door doors room
 the a an on of in at to we i you me my our passed pass past earlier before ago minutes minute min last previous one that
+seconds second secs sec secondes seconde few ثواني ثوان ثانية ثانيه
 this there it was about from between and or tell again please can could would see saw seen remember just now
 que quoi qu est ce etait ecrit sur la le les porte panneau un une des de du il y a avant minutes minute dernier derniere
 precedente precedent entre et passe passee passes nous on vu vue dit disait indiquait affichait j ai tu peux me dire
@@ -172,7 +179,8 @@ def _folded_question(question):
     text = normalized(question)
     for words, value in sorted(NUMBER_WORDS.items(), key=lambda item: -len(item[0])):
         # Only before "minutes": "une porte" / "the one before" must not become numbers.
-        text = re.sub(r'(?<!\w)' + re.escape(words) + r'(?=\s*(?:' + MINUTES + r'|(?:and|et|to|à|و)\s*\S+\s*' + MINUTES + '))',
+        unit = r'(?:' + MINUTES + '|' + SECONDS + ')'
+        text = re.sub(r'(?<!\w)' + re.escape(words) + r'(?=\s*(?:' + unit + r'|(?:and|et|to|à|و)\s*\S+\s*' + unit + '))',
                       str(value), text)
     text = re.sub(r'(?<!\w)(?:a|une)\s+(?=minute)', '1 ', text)
     text = re.sub(r'(?<!\w)دقيقتين(?!\w)', '2 دقائق', text)
@@ -191,6 +199,12 @@ def time_window(text, now):
         offset = int(ago[1]) * 60
         tolerance = max(60.0, 0.3 * offset)
         return now - offset - tolerance, now - offset + tolerance, ago[0]
+    ago = re.search(r'(\d{1,3})\s*' + SECONDS, text)
+    if ago and any(marker in text for marker in ('ago', 'il y a', 'قبل', 'من ', 'avant')):
+        # Spoken estimates of seconds are rough, and OCR of the label lags the sighting by a few seconds.
+        offset = int(ago[1])
+        tolerance = max(20.0, 0.5 * offset)
+        return now - offset - tolerance, min(now + 2, now - offset + tolerance), ago[0]
     return None
 
 
@@ -248,8 +262,12 @@ def sightings(events):
         # sightings, however short one of them is (measured end to end: the plate was absorbed by the label).
         carriers = {event_carrier(e) for e in (*(groups[-1] if groups else ()), event)} - {None}
         near = near and len(carriers) <= 1
+        # Text on a product and a sign are two sightings even when one has no detected object (2026-11-25: a
+        # bottle reading 6 s after a door plate was absorbed by it, and the plate was quoted as the bottle text).
+        members = (*(groups[-1] if groups else ()), event)
+        near = near and not (any(map(_sign_like, members)) and any(map(_on_product, members)))
         if near and (fragment(event) or all(fragment(e) for e in groups[-1])
-                     or any(similar(e['text'], event['text']) for e in groups[-1])):
+                     or any(similar(e['text'], event['text']) or _same_label(e, event) for e in groups[-1])):
             groups[-1].append(event)
         else:
             groups.append([event])
@@ -268,6 +286,31 @@ def sightings(events):
                               'direction_sign' if any(e['kind'] == 'direction_sign' for e in group) else main['kind'])
         result.append(merged)
     return result
+
+
+def _same_label(a, b):
+    """Two OCR readings of one product label held in view (same detected object, mostly the same words).
+
+    Measured end to end (2026-11-25, real PaddleOCR): one jug held for 3.6 s gave two events ("WATER THERMAL Mineral
+    Content ... wulfate 165" and "WATER calicium. THERMAL 45 Mineral Content ...") and every bottle question then asked
+    "which one?" although only one bottle had been shown. Two different bottles share few words and stay apart."""
+    from backend.integration.events import fold
+    if not (_on_product(a) and event_carrier(a) is not None and event_carrier(a) == event_carrier(b)):
+        return False
+    words = [{w for w in re.findall(r'[^\W\d_]{3,}', fold(e['text']))} for e in (a, b)]
+    shared = words[0] & words[1]
+    return len(shared) >= 3 and len(shared) / max(1, min(len(words[0]), len(words[1]))) >= 0.5
+
+
+def _sign_like(event):
+    """A door plate or a room/exit/direction sign: never text on a product."""
+    return (event.get('kind') in ('room_sign', 'exit_sign', 'direction_sign') or event_carrier(event) in ('door', 'sign')
+            or (event.get('details') or {}).get('door') == 'text_on_door')
+
+
+def _on_product(event):
+    from backend.integration.events import PRODUCTS
+    return event.get('kind') == 'product_text' or event_carrier(event) in PRODUCTS
 
 
 def door_likeness(event):
@@ -340,9 +383,13 @@ def rank_events(events, question, now, anchor=None, query_vector=None, horizon=9
         else:
             # No text was associated with that object. Text whose object is unknown may still be it: offered as such,
             # never claimed to be on the bottle. Text recorded on a DIFFERENT object is not offered.
-            # A bare label/sticker (its product not detected) may also be on it.
-            candidates = [e for e in candidates if event_carrier(e) is None
-                          or (event_carrier(e) == 'label' and carrier not in ('label', 'paper', 'screen', 'book'))]
+            # A bare label/sticker (its product not detected) may also be on it. Door plates and room, exit or
+            # direction signs never are (2026-11-25: "What was on the bottle?" quoted "ROOM 110"), and neither is
+            # uncertain text of unknown origin (end to end, no bottle shown: "I read "OVIHRAW"", conf 0.85, from a
+            # passing scene). Unattributed text is offered only when it was read clearly.
+            candidates = [e for e in candidates if not _sign_like(e) and (
+                (event_carrier(e) is None and float(e['confidence']) >= UNSURE_BELOW)
+                or (event_carrier(e) == 'label' and carrier not in ('label', 'paper', 'screen', 'book')))]
             if not candidates:
                 return result
             result['carrier_unconfirmed'] = True
@@ -500,8 +547,13 @@ def event_facts(event, kind):
 
 def _age(seconds, language):
     minutes = round(seconds / 60)
-    if seconds < 45:
+    if seconds < 15:
         return {'en': 'just now', 'fr': "à l'instant", 'ar': 'قبل لحظات'}[language]
+    if seconds < 45:
+        # Two bottles read 12 s and 40 s ago were both "just now": the person could not say which one they meant.
+        rounded = int(5 * round(seconds / 5))
+        return {'en': f'about {rounded} seconds ago', 'fr': f'il y a environ {rounded} secondes',
+                'ar': f'قبل {rounded} ثانية تقريبًا'}[language]
     if minutes <= 1:
         return {'en': 'about a minute ago', 'fr': 'il y a environ une minute', 'ar': 'قبل دقيقة تقريبًا'}[language]
     if language == 'fr':
@@ -542,7 +594,7 @@ def memory_answer(event, language, now, door_question=False, fact=None, carrier_
     age = _age(now - event['last_seen'], language)
     on_door = event['details'].get('door') == 'text_on_door'
     quoted = spoken_quote(event['text'])
-    unsure = float(event['confidence']) < 0.85
+    unsure = float(event['confidence']) < UNSURE_BELOW
     carrier = None if carrier_unconfirmed else event_carrier(event)
     noun = CARRIER_NOUNS.get(carrier)
     if fact and event_facts(event, fact):

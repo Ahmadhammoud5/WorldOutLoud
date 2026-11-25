@@ -77,7 +77,7 @@ class PlainSurfaceWarningTests(unittest.TestCase):
         alerts, states = self.run_frames(tracker, [{'view': None}] + [self.plain] * 8, pitch=3.0)
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]['kind'], 'plain_surface')
-        self.assertIn('may be right ahead', alerts[0]['text'])
+        self.assertIn('may be directly ahead', alerts[0]['text'])
         self.assertEqual(states[2], 'plain_warned')        # second plain frame
         self.assertEqual(states[-1], 'plain_already_warned')
 
