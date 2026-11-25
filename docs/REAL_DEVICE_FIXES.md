@@ -101,7 +101,7 @@ darkness and overexposure (clipped pixels). The camera's tilt adds real geometry
   says "I can only see a plain surface. I can't see what is ahead." (at most once a minute).
 - **Phone sensors (`deviceMotion.ts`):** camera elevation from `DeviceOrientation` and movement from `DeviceMotion`.
   iOS asks permission once, from the Start tap, and only two numbers per sample are sent.
-- **Warning (`AwarenessTracker.plain_surface`):** "Careful, a wall or another plain surface may be right ahead."
+- **Warning (`AwarenessTracker.plain_surface`):** "Careful, a wall or another plain surface may be directly ahead."
   (also in French and Arabic). It needs one plain surface filling a forward view, plus one of:
   - the camera pointing level;
   - without tilt, a measured expansion just before;
@@ -218,7 +218,7 @@ Orientation**. Then check Settings › Developer tools.
    - the preview should keep moving (a coarse mosaic while moving fast), and "lost" in Frames should stay near 0;
    - note the Frames line and the "Camera preview" mosaic and held counts.
 2. **White wall:** hold the phone upright, pointing level, and walk slowly toward a plain wall from about 3 m. You
-   should hear "Careful, a wall or another plain surface may be right ahead." once.
+   should hear "Careful, a wall or another plain surface may be directly ahead." once.
    - Repeat with the phone pointing at the ceiling: there should be no warning.
    - Hold a white sheet close to the lens: a warning is possible, and that is a known limitation.
    - Note "Screen awake / tilt sensor" and "Why no warning".

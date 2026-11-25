@@ -628,7 +628,7 @@ additions are optional and backward compatible:
   `awareness.limited` may also be `"plain"` or `"bright"`. New `/speech` phrase keys:
   `limited_plain` and `limited_bright`.
 - **New alert:** `kind: "plain_surface"`, `label: "plain_surface"`, priority `high`,
-  text "Careful, a wall or another plain surface may be right ahead." (in fr and ar
+  text "Careful, a wall or another plain surface may be directly ahead." (in fr and ar
   too). It is issued only when one plain surface fills the view, the camera direction
   is forward, and one of these holds:
   - the camera points roughly level (`camera_pitch` between −40 and +30);

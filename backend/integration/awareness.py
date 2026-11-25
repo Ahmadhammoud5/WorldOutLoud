@@ -164,7 +164,7 @@ SURFACE_PHRASES = {'wall': {'en': "Careful, there's a wall ahead.", 'fr': 'Atten
                    'unknown': {'en': 'Careful, something is close ahead.', 'fr': 'Attention, quelque chose est proche devant vous.',
                                'ar': 'انتبه، يوجد شيء قريب أمامك.'},
                    # A plain surface fills the level forward view (surface.py): "may", never a distance.
-                   'plain_surface': {'en': 'Careful, a wall or another plain surface may be right ahead.',
+                   'plain_surface': {'en': 'Careful, a wall or another plain surface may be directly ahead.',
                                      'fr': 'Attention, un mur ou une autre surface unie est peut-être juste devant vous.',
                                      'ar': 'انتبه، قد يكون هناك جدار أو سطح أملس أمامك مباشرة.'},
                    # Camera direction not declared: no "ahead", no name (the view expands toward SOMETHING).

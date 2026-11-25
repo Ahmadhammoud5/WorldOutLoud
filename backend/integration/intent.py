@@ -61,7 +61,7 @@ def spatial_text(forward, historical=False):
 VIEW = {'en': {'center': 'in the middle', 'left': 'on the left', 'right': 'on the right'},
         'fr': {'center': 'au milieu', 'left': 'à gauche', 'right': 'à droite'},
         'ar': {'center': 'في الوسط', 'left': 'على اليسار', 'right': 'على اليمين'}}
-AHEAD = {'en': {'center': 'right ahead', 'left': 'ahead, on your left', 'right': 'ahead, on your right'},
+AHEAD = {'en': {'center': 'directly ahead','left': 'ahead, on your left', 'right': 'ahead, on your right'},
          'fr': {'center': 'juste devant vous', 'left': 'devant vous, à gauche', 'right': 'devant vous, à droite'},
          'ar': {'center': 'أمامك مباشرة', 'left': 'أمامك، على يسارك', 'right': 'أمامك، على يمينك'}}
 OBSTRUCTED = {'en': {True: "There's {label} {where}. It may be in your way.", False: 'I can see {label} {where}. It may be in your way.'},
@@ -164,17 +164,27 @@ _PICTURE = {
            (r"\b(?:sur|dans) (?:l'image|la photo)\b", '')],
     'ar': [(r'(على|في) (يمين|يسار) الصورة', r'\1 ال\2'), (r'في (?:وسط|منتصف) الصورة', 'في الوسط'), (r'في الصورة', '')],
 }
+# "Right"/"droit" that is not a side (2026-11-25, left/right reports): "a chair right in front of you" lost
+# "in front of you" below and was spoken "a chair right." (a centred object heard as "right"); French "droit
+# devant vous" became "droit", which sounds like "droite". Always said as "directly"/"juste" instead.
+_NOT_A_SIDE = {
+    'en': [(r'(?<!the )(?<!your )\b(?:right|straight) (?=(?:in front of|ahead)\b)', 'directly ')],
+    'fr': [(r'\b(?:tout )?droit devant\b', 'juste devant')],
+}
 _EGOCENTRIC = {
-    'en': [(r'\b(?:to|on) your (left|right)\b', r'on the \1'), (r'\b(?:directly|straight|right) ahead\b', 'in the middle'),
+    'en': [(r'\b(?:to|on) your (left|right)\b', r'on the \1'),
+           (r'\bdirectly (?:in front of|ahead of) you\b', 'in the middle'),
+           (r'\b(?:directly|straight|right) ahead\b', 'in the middle'),
            (r',? (?:in front of|ahead of) you\b', ''), (r'\bahead,? (?=(?:on|to) the)', ''), (r' ahead(?=[.,!?]|$)', '')],
     'fr': [(r'\bà votre (gauche|droite)\b', r'à \1'), (r'\bjuste devant vous\b', 'au milieu'), (r',? devant vous\b', '')],
-    'ar': [(r'على (يسار|يمين)ك', r'على ال\1'), (r'(?:^|\s)أمامك\s*[:،]?\s*', ' ')],
+    'ar': [(r'على (يسار|يمين)ك', r'على ال\1'), (r'أمامك\s+مباشرة', 'في الوسط'), (r'(?:^|\s)أمامك\s*[:،]?\s*', ' ')],
 }
 
 
 def spoken_style(text, language, forward=False):
     """Returns (text, changed). Picture-talk always; egocentric words only when the camera direction is unknown."""
-    rules = _PICTURE.get(language, []) + ([] if forward else _EGOCENTRIC.get(language, []))
+    rules = (_PICTURE.get(language, []) + _NOT_A_SIDE.get(language, [])
+             + ([] if forward else _EGOCENTRIC.get(language, [])))
     styled = text
     for pattern, replacement in rules:
         styled = re.sub(pattern, replacement, styled, flags=re.I)
