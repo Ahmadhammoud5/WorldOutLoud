@@ -24,6 +24,11 @@ and [current checkpoint](docs/LOCAL_INTEGRATION_CHECKPOINT.md) for verified scop
 and remaining physical-device/model gates. No manual credentials or Docker setup
 are needed for the normal local interface.
 
+To use a **phone on the same Wi-Fi** (its own camera and microphone, AI on this
+laptop), start with **`.\start-worldoutloud.ps1 -Lan`** and follow
+[docs/PHONE_ACCESS.md](docs/PHONE_ACCESS.md) (certificate trust, firewall, pairing code).
+The web app (Home, Voice, Memory, Help, Settings) adapts to phones, tablets and laptops.
+
 Karim's independent [PaddleOCR component](ocr/README.md) supports English, French
 and Arabic with a versioned JSON evidence adapter and reproducible synthetic
 evaluation. The integration callback stores its full evidence with Mira's frames;

@@ -435,3 +435,10 @@ benchmarks; the two were not separated.
 Warnings and answers share the audio channel by priority (`speechArbiter.ts`, §8): hazards are
 high priority and may interrupt an answer; the new 3 s gap between new named warnings reduces
 the number of interruptions (14 instead of 34 warnings while panning across the same rooms).
+
+## Update 2026-11-23: phone browser load
+
+Phone-emulation profiles of the web app's own work (main thread busy 52.6% → 38.0%, Low Power Mode
+14.9%), the preview and camera rate caps, and the Low Power Mode setting are in
+[IPHONE_TEST_IMPROVEMENTS.md](IPHONE_TEST_IMPROVEMENTS.md) §5. Median server analysis per frame rose from
+103 to 115 ms with the whole-view expansion estimate (§1).

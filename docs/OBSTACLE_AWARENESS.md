@@ -446,3 +446,12 @@ covered for 6 s gave "It's too dark for me to see. I can't warn you about obstac
 Frame upload + server analysis 215 ms median (YOLO26n 196 ms median); with the two-frame
 confirmation at 0.4 s per frame, **a warning is spoken about 0.5–0.6 s after the object enters
 the view**; speech starts at once when nothing else is speaking.
+
+## Update 2026-11-23: walls, closed doors and close objects
+
+The iPhone test showed missed warnings at walls, closed doors and close objects. Causes (measured), the
+changes (automatic camera direction from the back camera, a dense whole-view expansion estimate, warnings
+from bright but low-texture close frames, a flat-view cue, a two-frame looming rule with time to contact
+of 3.0 s or less) and before/after results are in [IPHONE_TEST_IMPROVEMENTS.md](IPHONE_TEST_IMPROVEMENTS.md) §1.
+Every frame's acknowledgement now carries `awareness.hazard` (including `why_silent`). Not validated
+on a physical phone.

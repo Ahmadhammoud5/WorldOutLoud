@@ -371,3 +371,11 @@ is unchanged from round 1 and remains the main memory risk.
 re-reads of one view, so the next new sign was dropped while OCR was busy. Re-reads are now
 skipped whenever any OCR job is pending (`text_retry_skipped_busy`): new views always win.
 Before the fix, under CPU contention, English answered 9/14 and French 10/14 with signs missed.
+
+## Update 2026-11-23: text on objects and printed facts
+
+Readings now record the object the text was written on (bottle, box, can, door, sign, label…, or
+unknown) and printed quantities and dates exactly as read. Questions such as "what was written on the
+bottle?", "what was its capacity?" and "شو كان مكتوب عالقنينة؟" use them. A view arriving while OCR is
+busy waits for the next slot instead of being skipped. See
+[IPHONE_TEST_IMPROVEMENTS.md](IPHONE_TEST_IMPROVEMENTS.md) §3 and §6.

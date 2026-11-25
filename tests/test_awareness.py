@@ -458,3 +458,54 @@ class HazardRiskTests(unittest.TestCase):
         tracker = AwarenessTracker()
         motions = [expanding, expanding, expanding, panning, expanding]
         self.assertEqual([a for i, m in enumerate(motions) for a in tracker.update([], W, H, i * 0.4, forward=True, motion=m)['alerts']], [])
+
+
+class StableCameraTests(unittest.TestCase):
+    """2026-11-23 iPhone test: blurred walking frames were skipped (no named warnings) and announced as "blurry"."""
+
+    def test_a_chair_seen_in_blurred_walking_frames_is_still_warned_about(self):
+        tracker = ForwardTracker()
+        results = [tracker.update([CHAIR], W, H, i * 0.4, degraded='motion_blur') for i in range(3)]
+        self.assertEqual([len(r['alerts']) for r in results], [0, 1, 0])      # same two-frame confirmation
+        self.assertEqual(results[1]['alerts'][0]['text'], "Careful, there's a chair directly ahead.")
+        self.assertEqual((results[0]['status'], results[0]['degraded'], results[-1]['stats']['degraded']), ('active', 'motion_blur', 3))
+
+    def test_only_a_view_that_stays_poor_is_reported_as_limited(self):
+        walking = AwarenessTracker()
+        # Ten seconds of walking: motion blur on most frames is normal and never "limited".
+        self.assertTrue(all(walking.view_limited(i * 0.4, 'motion_blur') is None for i in range(25)))
+        flicker = AwarenessTracker()
+        # Severe blur with a clear frame every second: not sustained.
+        self.assertTrue(all(flicker.view_limited(i * 0.4, None if i % 3 == 2 else 'blur') is None for i in range(25)))
+        smudged = AwarenessTracker()
+        verdicts = [smudged.view_limited(i * 0.4, 'blur') for i in range(15)]
+        self.assertIsNone(verdicts[5])                                       # 2 s: not yet
+        self.assertEqual(verdicts[11], 'blur')                               # 4.4 s of severe blur: reported
+        dark = AwarenessTracker()
+        self.assertEqual([dark.unusable(i * 0.4, 'dark')['limited'] for i in range(12)][-1], 'dark')
+
+
+class PortraitGeometryTests(unittest.TestCase):
+    """2026-11-23: the phone is held upright (portrait). Position rules were tuned on landscape views."""
+
+    def test_a_chair_about_one_and_a_half_metres_ahead_is_near_in_portrait_too(self):
+        from backend.integration.awareness import view_factor
+        from backend.integration.spatial import proximity_level
+        PW, PH = 540, 960
+        # Chest height 1.3 m, 15 degrees down, 1.5 m away: landscape contact ~off the bottom, portrait ~0.85.
+        chair = Detection('chair', 0.8, [0.36 * PW, 0.62 * PH, 0.64 * PW, 0.85 * PH])
+        self.assertAlmostEqual(view_factor(PW, PH), 16 / 9)
+        tracker = ForwardTracker()
+        results = [tracker.update([chair], PW, PH, i * 0.4) for i in range(2)]
+        self.assertEqual(results[1]['alerts'][0]['text'], "Careful, there's a chair directly ahead.")
+        box = (0.36, 0.62, 0.64, 0.85)
+        self.assertEqual(proximity_level(box, True, 'chair', view_factor(PW, PH))[0], 'near')
+        self.assertEqual(proximity_level(box, True, 'chair')[0], 'fairly_close')      # the old landscape reading
+
+    def test_landscape_frames_are_unchanged_and_portrait_thirds_cover_the_same_angles(self):
+        from backend.integration.awareness import direction, view_factor
+        self.assertEqual(view_factor(1280, 720), 1.0)
+        box = (0.22, 0.5, 0.36, 0.9)                     # left third of a portrait frame: ~0.37 in landscape angles
+        self.assertEqual(direction(box), 'left')
+        self.assertEqual(direction(box, 16 / 9), 'left')
+        self.assertEqual(direction((0.34, 0.5, 0.48, 0.9), 16 / 9), 'center')

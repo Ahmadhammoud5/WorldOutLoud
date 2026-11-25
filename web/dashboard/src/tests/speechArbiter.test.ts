@@ -77,3 +77,16 @@ it('cancels a superseded answer without resuming it, and clear() silences everyt
   expect(h.arbiter.busy).toBe(false);
   expect(h.outcomes['I can see again.']).toEqual(['dropped']);
 });
+
+it('two different hazards with the same words a few seconds apart are both spoken (wall, then a closed door)', async () => {
+  // 2026-11-23 replay: the door's "Careful, something is close ahead." was silenced as a repeat of the wall's.
+  const h = harness();
+  const warn = (text: string) => h.arbiter.say({ kind: 'urgent', text, repeatable: true,
+    play: () => new Promise<string>(resolve => { h.heard.push(text); setTimeout(() => resolve('spoken')); }) });
+  warn('Careful, something is close ahead.');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  h.advance(4000);
+  warn('Careful, something is close ahead.');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(h.heard).toEqual(['Careful, something is close ahead.', 'Careful, something is close ahead.']);
+});

@@ -156,6 +156,33 @@ class VisualAssistant:
             raise AssistantError(502, "Ollama returned an empty answer. Please retry.")
         return answer
 
+    async def rewrite(self, text: str, language: str, keep=(), max_tokens: int = 160) -> str:
+        """Text-only rewrite of an answer into ``language`` (no image: no re-encoding, ~0.3-0.8 s).
+
+        Used only when an answer came back in the wrong language. Meaning-preserving: names, quoted or
+        written text (``keep``), numbers and units stay exactly as they are; nothing is added."""
+        name = {"ar": "Arabic (simple Modern Standard Arabic)", "fr": "French", "en": "English"}[language]
+        keep_text = ("Copy these exactly, untranslated, in quotation marks: " + "; ".join(f'"{k}"' for k in keep) + ". ") if keep else ""
+        example = {"ar": 'Example: "The bottle says AQUA 500 ml." -> "مكتوب على القنينة: «AQUA 500 ml»."',
+                   "fr": 'Example: "The bottle says AQUA 500 ml." -> "Sur la bouteille, il est écrit « AQUA 500 ml »."',
+                   "en": 'Example: "Sur la bouteille, il est écrit « AQUA »." -> "The bottle says "AQUA"."'}[language]
+        try:
+            response = await self.client.chat(
+                # num_ctx must equal the answer requests' value: a different context size makes Ollama reload the
+                # model (measured 7.9 s instead of 0.5 s).
+                model=self.model, stream=False, keep_alive=KEEP_ALIVE,
+                options={"temperature": 0.0, "num_predict": max_tokens, "num_ctx": 4096},
+                messages=[{"role": "system", "content": (
+                    f"Rewrite the user's text in {name}. Keep exactly the same meaning and the same facts; do not add, "
+                    "remove or soften anything. Translate ordinary words completely (never leave an English word inside "
+                    "an Arabic word). Keep names, brands, written text, numbers and units exactly as written. "
+                    f"{keep_text}{example} Speak to the person directly. Output only the rewritten text.")},
+                          {"role": "user", "content": text}])
+        except Exception as exc:
+            mapped = self._error(exc)
+            raise mapped from exc
+        return (response.message.content or "").strip()
+
     @staticmethod
     def _error(exc: Exception) -> Exception:
         if isinstance(exc, AssistantError):

@@ -16,6 +16,78 @@ import httpx
 import truststore
 
 ROOT = Path(__file__).resolve().parents[1]
+LAN_CERT, LAN_KEY, LAN_CA = ROOT/"data/tls/lan-cert.pem", ROOT/"data/tls/lan-key.pem", ROOT/"data/tls/lan-ca.pem"
+
+
+def private_ipv4(value):
+    import ipaddress
+    from backend.integration.local import LAN_V4
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return address.version == 4 and any(address in net for net in LAN_V4)  # RFC 1918 only
+
+
+def detect_lan_ip():
+    """The private IPv4 address of the interface Windows routes through (no packet is sent)."""
+    candidates = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))  # TEST-NET-1: UDP connect only selects a route; nothing is sent
+            candidates.append(probe.getsockname()[0])
+        except OSError:
+            pass
+    try:
+        candidates += [info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+    except OSError:
+        pass
+    for address in candidates:
+        if private_ipv4(address):
+            return address
+    raise RuntimeError("No private Wi-Fi/Ethernet IPv4 address was found. Connect the laptop to the same Wi-Fi as the "
+                       "phone, or pass -LanIp 192.168.x.x explicitly.")
+
+
+def certificate_names(path):
+    certificate = ssl._ssl._test_decode_cert(str(path))
+    valid = (ssl.cert_time_to_seconds(certificate['notBefore']) <= time.time()
+             < ssl.cert_time_to_seconds(certificate['notAfter']) - 86400)
+    return valid, set(certificate.get('subjectAltName', ()))
+
+
+def ensure_lan_certificate(ip):
+    """Reuse or issue (with the already-installed mkcert CA) a leaf certificate for localhost and this LAN IP.
+
+    Only the leaf certificate/key are written (ignored data/tls/). The CA's PUBLIC certificate is copied to
+    data/tls/lan-ca.pem so a phone can download and trust it; the CA private key is never read or copied."""
+    import shutil
+    wanted = {('DNS', 'localhost'), ('IP Address', '127.0.0.1'), ('IP Address', ip)}
+    ready = False
+    if LAN_CERT.is_file() and LAN_KEY.is_file():
+        valid, names = certificate_names(LAN_CERT)
+        ready = valid and wanted <= names
+    mkcert = shutil.which("mkcert")
+    if not ready:
+        if mkcert is None:
+            raise RuntimeError("Phone access needs a certificate for this laptop's Wi-Fi address. Install mkcert "
+                               "(winget install FiloSottile.mkcert), run 'mkcert -install' once, then start again.")
+        LAN_CERT.parent.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run([mkcert, "-cert-file", str(LAN_CERT), "-key-file", str(LAN_KEY),
+                                 "localhost", "127.0.0.1", "::1", ip],
+                                capture_output=True, text=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+        if result.returncode != 0 or not LAN_CERT.is_file():
+            raise RuntimeError("mkcert could not issue the Wi-Fi certificate. Run 'mkcert -install' once, then start again.")
+        print(f"Issued a local development certificate for localhost and {ip} (data/tls/lan-cert.pem).")
+    if mkcert is not None:
+        located = subprocess.run([mkcert, "-CAROOT"], capture_output=True, text=True, timeout=30,
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
+        root = Path(located.stdout.strip())/"rootCA.pem"
+        if located.returncode == 0 and root.is_file():
+            text = root.read_text(encoding="ascii")
+            if "PRIVATE KEY" not in text and text.count("-----BEGIN CERTIFICATE-----") == 1:
+                LAN_CA.write_text(text, encoding="ascii")
+    return LAN_CA if LAN_CA.is_file() else None
 
 
 def preflight(port):
@@ -92,8 +164,19 @@ def main():
     parser.add_argument("--port", type=int, default=8443)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--lan", action="store_true",
+                        help="Opt-in: also accept a paired phone on the same private Wi-Fi (binds all interfaces).")
+    parser.add_argument("--lan-ip", help="Private IPv4 to announce/certify (default: detected).")
     args = parser.parse_args()
     preflight(args.port)
+    lan_ip = lan_ca = None
+    cert, key_file = ROOT/"data/tls/desktop-cert.pem", ROOT/"data/tls/desktop-key.pem"
+    if args.lan:
+        lan_ip = args.lan_ip or detect_lan_ip()
+        if not private_ipv4(lan_ip):
+            raise RuntimeError("The LAN address must be a private IPv4 address (192.168.x.x, 10.x.x.x or 172.16-31.x.x).")
+        lan_ca = ensure_lan_certificate(lan_ip)
+        cert, key_file = LAN_CERT, LAN_KEY
     if args.check:
         return
     from backend.integration.local import launch_code
@@ -102,6 +185,12 @@ def main():
         raise RuntimeError("Private local operator credential was not loaded by the PowerShell launcher.")
     origin = f"https://localhost:{args.port}"
     os.environ.update(WOL_INTEGRATION_ENABLED="1", WOL_LOCAL_ORIGIN=origin)
+    os.environ.pop("WOL_LAN_ORIGIN", None)
+    os.environ.pop("WOL_LAN_CA", None)
+    if lan_ip:
+        os.environ["WOL_LAN_ORIGIN"] = f"https://{lan_ip}:{args.port}"
+        if lan_ca:
+            os.environ["WOL_LAN_CA"] = str(lan_ca)
     context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     # Do not kill an existing backend or start another worker on the same port.
     with socket.socket() as probe:
@@ -130,10 +219,16 @@ def main():
         print("Browser startup check timed out. Check certificate trust and backend startup above.",file=sys.stderr)
     threading.Thread(target=open_when_ready,daemon=True).start()
     print(f"WorldOutLoud: {origin}/dashboard/ — Ctrl+C stops this server.")
+    if lan_ip:
+        print(f"Phone access ON (same private Wi-Fi only): https://{lan_ip}:{args.port}/dashboard/\n"
+              "The pairing code appears below once the backend is ready. Certificate for the phone to trust "
+              f"(see docs/PHONE_ACCESS.md): https://{lan_ip}:{args.port}/local/ca.crt")
     import uvicorn
-    uvicorn.run("backend.main:app", host="127.0.0.1", port=args.port, workers=1,
-        proxy_headers=False, access_log=False, ssl_certfile=str(ROOT/"data/tls/desktop-cert.pem"),
-        ssl_keyfile=str(ROOT/"data/tls/desktop-key.pem"))
+    # Loopback only, unless phone access was explicitly requested (-Lan). LAN mode binds every IPv4
+    # interface; the Windows firewall rule (tools/lan-firewall.ps1) limits it to the Private profile/subnet,
+    # and the app accepts only private-address clients on the exact LAN origin.
+    uvicorn.run("backend.main:app", host="0.0.0.0" if lan_ip else "127.0.0.1", port=args.port, workers=1,
+        proxy_headers=False, access_log=False, ssl_certfile=str(cert), ssl_keyfile=str(key_file))
 
 
 if __name__ == "__main__":

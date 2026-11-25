@@ -80,6 +80,41 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         release.set()
         await service.close()
 
+    async def test_a_frame_waits_briefly_for_a_short_operation_but_never_queues(self):
+        # 2026-11-23: frames arriving during a short control operation were rejected at once ("dropped" on the phone).
+        release = threading.Event()
+        class Worker:
+            def short(self):
+                release.wait(5)
+            def ingest(self, *args):
+                return {"processed": args}
+            def close(self):
+                pass
+        service = IntegrationService(IntegrationSettings("x"*32))
+        service.worker = Worker()
+        try:
+            busy = asyncio.create_task(service.call("short"))
+            await asyncio.sleep(0.05)
+            first = asyncio.create_task(service.frame("s", "t"))
+            await asyncio.sleep(0.05)
+            with self.assertRaises(HTTPException) as caught:      # a second frame never queues behind the first
+                await service.frame("s", "t2")
+            self.assertEqual(caught.exception.status_code, 429)
+            release.set()
+            self.assertEqual(await first, {"processed": ("s", "t")})
+            await busy
+            release.clear()
+            busy = asyncio.create_task(service.call("short"))     # a long operation: the frame is dropped after the wait
+            await asyncio.sleep(0.05)
+            with self.assertRaises(HTTPException) as caught:
+                await service.frame("s", "t3")
+            self.assertEqual(caught.exception.status_code, 429)
+            release.set()
+            await busy
+        finally:
+            release.set()
+            await service.close()
+
     async def test_failure_is_sanitized_and_worker_recovers(self):
         class Worker:
             def fail(self):

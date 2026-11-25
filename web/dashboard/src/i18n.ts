@@ -38,8 +38,9 @@ const en = {
   cameraChoice: 'Camera',
   blackImage: 'The camera image is black: it may be covered, switched off (privacy key or shutter), or the wrong camera. Choose another camera in Settings.',
   safetyShort: 'Not a mobility aid: keep using your cane or guide dog. No warning does not mean the way is clear.',
-  limited: { dark: 'Too dark for me to see.', blur: 'My view is blurry.', motion_blur: 'Moving too fast for me to see clearly.',
-             stalled: 'No new camera images.', no_detector: 'The obstacle detector is unavailable.', off: 'Obstacle alerts are off.' },
+  limited: { dark: 'Too dark for me to see.', blur: 'My view is blurry.', motion_blur: 'Moving too fast for me to see clearly.', plain: 'I can only see a plain surface.', bright: 'The light is too bright for me to see.',
+             stalled: 'No new camera images.', no_detector: 'The obstacle detector is unavailable.', off: 'Obstacle alerts are off.',
+             close_surface: 'Something is very close to the camera; I can only see one surface.' },
 };
 type Strings = typeof en;
 
@@ -84,8 +85,9 @@ const fr: Strings = {
   cameraChoice: 'Caméra',
   blackImage: 'L’image de la caméra est noire : elle est peut-être couverte, désactivée (touche ou volet de confidentialité) ou ce n’est pas la bonne caméra. Choisissez une autre caméra dans les Réglages.',
   safetyShort: 'Pas une aide à la mobilité : gardez votre canne ou votre chien guide. L’absence d’alerte ne signifie pas que le passage est libre.',
-  limited: { dark: 'Trop sombre pour que je voie.', blur: 'Ma vue est floue.', motion_blur: 'Ça bouge trop vite pour que je voie bien.',
-             stalled: 'Plus d’images de la caméra.', no_detector: 'Le détecteur d’obstacles est indisponible.', off: 'Les alertes d’obstacles sont désactivées.' },
+  limited: { dark: 'Trop sombre pour que je voie.', blur: 'Ma vue est floue.', motion_blur: 'Ça bouge trop vite pour que je voie bien.', plain: 'Je ne vois qu’une surface unie.', bright: 'La lumière est trop forte, je ne vois rien.',
+             stalled: 'Plus d’images de la caméra.', no_detector: 'Le détecteur d’obstacles est indisponible.', off: 'Les alertes d’obstacles sont désactivées.',
+             close_surface: 'Quelque chose est tout près de la caméra ; je ne vois qu’une surface.' },
 };
 
 const ar: Strings = {
@@ -129,8 +131,9 @@ const ar: Strings = {
   cameraChoice: 'الكاميرا',
   blackImage: 'صورة الكاميرا سوداء: قد تكون مغطاة أو معطلة (زر أو غطاء الخصوصية) أو أنها الكاميرا الخطأ. اختر كاميرا أخرى من الإعدادات.',
   safetyShort: 'ليس وسيلة تنقل: استمر في استخدام العصا أو الكلب المرشد. عدم وجود تنبيه لا يعني أن الطريق خالٍ.',
-  limited: { dark: 'المكان مظلم جدًا ولا أستطيع الرؤية.', blur: 'الرؤية غير واضحة.', motion_blur: 'الحركة سريعة جدًا ولا أرى بوضوح.',
-             stalled: 'لا توجد صور جديدة من الكاميرا.', no_detector: 'كاشف العوائق غير متاح.', off: 'تنبيهات العوائق متوقفة.' },
+  limited: { dark: 'المكان مظلم جدًا ولا أستطيع الرؤية.', blur: 'الرؤية غير واضحة.', motion_blur: 'الحركة سريعة جدًا ولا أرى بوضوح.', plain: 'لا أرى سوى سطح أملس.', bright: 'الضوء قوي جدًا ولا أستطيع الرؤية.',
+             stalled: 'لا توجد صور جديدة من الكاميرا.', no_detector: 'كاشف العوائق غير متاح.', off: 'تنبيهات العوائق متوقفة.',
+             close_surface: 'يوجد شيء قريب جدًا من الكاميرا؛ لا أرى إلا سطحًا واحدًا.' },
 };
 
 export const STRINGS: Record<UiLanguage, Strings> = { en, fr, ar };
@@ -139,10 +142,12 @@ export const strings = (language: UiLanguage) => STRINGS[language] ?? en;
 
 /** Fixed spoken notices; identical to backend/integration/awareness.py NOTICES (server speaks them by key with Piper).
  *  First person and brief; the camera is named only when the user must act on it (tests/test_blind_first.py checks the copy). */
-export const NOTICES: Record<'test' | 'limited_dark' | 'limited_blur' | 'limited_stalled' | 'restored' | 'ready' | 'not_heard' | 'view_dark' | 'view_unclear' | 'view_none' | 'failed' | 'busy' | 'listening_paused' | 'mic_unavailable' | 'camera_stopped' | 'no_memory' | 'on_battery', Record<UiLanguage, string>> = {
+export const NOTICES: Record<'test' | 'limited_dark' | 'limited_blur' | 'limited_plain' | 'limited_bright' | 'limited_stalled' | 'restored' | 'ready' | 'not_heard' | 'view_dark' | 'view_unclear' | 'view_none' | 'failed' | 'busy' | 'listening_paused' | 'mic_unavailable' | 'camera_stopped' | 'no_memory' | 'on_battery', Record<UiLanguage, string>> = {
   test: { en: "This is a test of the warning sound.", fr: "Ceci est un test du son d'alerte.", ar: "هذه تجربة لصوت التنبيه." },
   limited_dark: { en: "It's too dark for me to see. I can't warn you about obstacles.", fr: "Il fait trop sombre, je ne vois rien. Je ne peux pas signaler les obstacles.", ar: "المكان مظلم جدًا ولا أستطيع الرؤية. لا يمكنني تنبيهك إلى العوائق." },
   limited_blur: { en: "My view is blurry. Please hold the camera steady.", fr: "Ma vue est floue. Tenez la caméra immobile, s’il vous plaît.", ar: "الرؤية غير واضحة. ثبّت الكاميرا من فضلك." },
+  limited_plain: { en: "I can only see a plain surface. I can't see what is ahead.", fr: "Je ne vois qu’une surface unie. Je ne peux pas voir ce qu’il y a devant.", ar: "لا أرى سوى سطح أملس. لا أستطيع رؤية ما أمامك." },
+  limited_bright: { en: "The light is too bright for me to see.", fr: "La lumière est trop forte, je ne vois rien.", ar: "الضوء قوي جدًا ولا أستطيع الرؤية." },
   limited_stalled: { en: "I'm not getting new images. Please check the camera.", fr: "Je ne reçois plus d’images. Vérifiez la caméra, s’il vous plaît.", ar: "لا تصلني صور جديدة. تحقّق من الكاميرا من فضلك." },
   restored: { en: "I can see again.", fr: "Je vois de nouveau.", ar: "عادت الرؤية." },
   ready: { en: "I'm listening. Ask me anything.", fr: "Je vous écoute. Posez votre question.", ar: "أنا أستمع إليك. اسألني ما تشاء." },

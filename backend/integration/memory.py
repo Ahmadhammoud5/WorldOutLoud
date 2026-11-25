@@ -59,7 +59,7 @@ def normalized(text):
 PAST=(r'\b(earlier|previous|previously|passed|remember|ago|was|were|did .{0,60}(say|see|read)|did\b.{0,40}\bsigns?|before (now|this|that|i|we))\b',
       r'\b(avant|precedent|precedente|souviens|je suis passe|je viens de passer|auparavant|tout a l.heure|etait|avais|avait|disait|indiquait|affichait|montrait|ai vu|as vu|avons vu|avez vu)\b',
       # MSA plus Levantine past forms ("كان مكتوب", "مرقنا" = we passed, "شفنا" = we saw).
-      r'(قبل قليل|قبل شوي|من قبل|سابق|مررت|مررنا|مرقنا|مرقت|مرينا|رايت|شفنا|تتذكر|مكتوبا|منذ|كان|كانت)')
+      r'(قريت|قرات|قبل قليل|قبل شوي|من قبل|سابق|مررت|مررنا|مرقنا|مرقت|مرينا|رايت|شفنا|تتذكر|مكتوبا|منذ|(?<![ء-ي])[وف]?كان(?:ت|وا)?(?![ء-ي]))')   # كان as a word: never inside المكان (the place)
 TEXT=('sign','label','written','read','text','say','ecrit','panneau','lire','texte','inscrit','لافت','مكتوب','نص','اقرا','كتب')
 OBJECTS={
     'chair':('chair','chaise','كرسي'), 'couch':('sofa','couch','canape','اريكة'),
@@ -217,7 +217,12 @@ def wanted_kinds(text):
 
 
 def specific_terms(text):
-    return [word for word in re.findall(r'\w+', text) if word not in GENERIC and not word.isdigit() and len(word) > 2]
+    """Content words of a memory question. Object words ("bottle") and fact words ("expiration") select by the
+    recorded object/fact instead; they are not sign content (they never appear in the text itself)."""
+    words = [word for word in re.findall(r'\w+', text) if word not in GENERIC and not word.isdigit() and len(word) > 2]
+    vocabulary = [w for group in (*CARRIER_WORDS.values(), *FACT_WORDS.values()) for w in group]
+    return [word for word in words if not _mentions(word, vocabulary)
+            and word not in ('written', 'date', 'name', 'ecrit', 'nom', 'اسم', 'تاريخ', 'mean', 'says')]
 
 
 SIGHTING_GAP = 8.0   # s: readings closer than this belong to one sighting (one place passed)
@@ -239,6 +244,10 @@ def sightings(events):
         # Only fragments ("010", "OAL") or near-identical readings join a neighbouring sighting;
         # two distinct substantial texts close in time (wall sign, then a door plate) stay apart.
         near = groups and event['first_seen'] - max(e['last_seen'] for e in groups[-1]) <= SIGHTING_GAP
+        # Text recorded on two different detected objects (a door plate "641A", then a bottle label) are two
+        # sightings, however short one of them is (measured end to end: the plate was absorbed by the label).
+        carriers = {event_carrier(e) for e in (*(groups[-1] if groups else ()), event)} - {None}
+        near = near and len(carriers) <= 1
         if near and (fragment(event) or all(fragment(e) for e in groups[-1])
                      or any(similar(e['text'], event['text']) for e in groups[-1])):
             groups[-1].append(event)
@@ -265,7 +274,9 @@ def door_likeness(event):
     """Evidence that a sighting was a sign on/at a door (detector relation and text pattern only)."""
     # "door_in_view" is weak: corridors show doors everywhere (measured), so it adds little.
     value = {'text_on_door': 2.0, 'door_in_view': 0.5}.get(event['details'].get('door'), 0.0)
-    value += {'room_sign': 1.5, 'exit_sign': 1.5, 'direction_sign': -3.0}.get(event['kind'], 0.0)
+    value += {'room_sign': 1.5, 'exit_sign': 1.5, 'direction_sign': -3.0, 'product_text': -3.0}.get(event['kind'], 0.0)
+    if event_carrier(event) not in (None, 'door', 'sign', 'label'):
+        value -= 2.0   # text recorded on a bottle, box, screen... is not a door plate
     words, length = len(event['text'].split()), len(event['text'])
     if event['kind'] == 'text' and words <= 3 and length <= 24:
         value += 0.5  # short plaque-like text ("STAFF ONLY", "LIBRARY")
@@ -307,6 +318,35 @@ def rank_events(events, question, now, anchor=None, query_vector=None, horizon=9
         return result
     exit_question = _has(text, EXIT_WORDS)
     door_question = _has(text, DOOR_WORDS) and not exit_question
+    # Text on a named object ("the bottle") and printed facts ("the expiration date"), 2026-11-23.
+    from backend.integration.events import PRODUCTS
+    fact = wanted_fact(text)
+    carrier = None if (door_question or exit_question) else wanted_carrier(text)
+    result['fact'], result['carrier'], result['carrier_unconfirmed'] = fact, carrier, False
+    if fact:
+        candidates = [e for e in candidates if event_facts(e, fact)]
+        reasons.append('printed_fact')
+        if not candidates:
+            return result   # a label was perhaps read, but no such date/quantity: not recorded (never guessed)
+    if carrier:
+        def on(e):
+            label = event_carrier(e)
+            # A "label" is printed on a product: "what did the label say?" also means the text read on the bottle.
+            return label in PRODUCTS if carrier in ('product', 'label') else label == carrier
+        matched = [e for e in candidates if on(e)]
+        if matched:
+            candidates = matched
+            reasons.append('object_association')
+        else:
+            # No text was associated with that object. Text whose object is unknown may still be it: offered as such,
+            # never claimed to be on the bottle. Text recorded on a DIFFERENT object is not offered.
+            # A bare label/sticker (its product not detected) may also be on it.
+            candidates = [e for e in candidates if event_carrier(e) is None
+                          or (event_carrier(e) == 'label' and carrier not in ('label', 'paper', 'screen', 'book'))]
+            if not candidates:
+                return result
+            result['carrier_unconfirmed'] = True
+            reasons.append('object_unconfirmed')
     order = ordinal(text)
     specific = specific_terms(text)
     # E5 cosines are compressed (~0.75-0.85 for any short text), so they are rescaled to 0..1
@@ -383,9 +423,79 @@ def rank_events(events, question, now, anchor=None, query_vector=None, horizon=9
     return result
 
 
+# "I read / you read" in MSA and Levantine (قرأت، قريت، قريته، قريتو), as whole words: never "قريب" (near).
+READ_AR = re.compile(r'(?<![ء-ي])[وف]?(?:قرات|قريت)(?:ه|ها|و|ي|يه|يها)?(?![ء-ي])')   # letters only: "؟" may follow
+
+
 def text_question(question):
     text = normalized(question)
-    return any(word in text for word in TEXT) or _has(text, DOOR_WORDS) or _has(text, EXIT_WORDS)
+    return (any(word in text for word in TEXT) or READ_AR.search(text) is not None
+            or _has(text, DOOR_WORDS) or _has(text, EXIT_WORDS)
+            or wanted_carrier(text) is not None or wanted_fact(text) is not None)
+
+
+# --- Text on objects (bottles, boxes, labels...) and printed facts (2026-11-23) ---------------------------------
+def _fold_words(words):
+    return tuple(normalized(word) for word in words)
+
+
+# Object words in questions -> carrier label stored with the event (events.CARRIERS). Doors keep DOOR_WORDS.
+CARRIER_WORDS = {
+    'bottle': _fold_words(('bottle', 'bottles', 'bouteille', 'bouteilles', 'قنينة', 'قنينه', 'قانينة', 'قانينه', 'قناني', 'زجاجة', 'زجاجه', 'قارورة', 'قاروره', 'قزازة')),
+    'box': _fold_words(('box', 'boxes', 'carton', 'package', 'packaging', 'packet', 'boite', 'boîte', 'paquet', 'emballage',
+                        'علبة', 'علبه', 'كرتونة', 'كرتونه', 'صندوق', 'باكيت', 'غلاف')),
+    'can': _fold_words(('tin can', 'soda can', 'drink can', 'canette', 'تنكة', 'كانة')),   # never plain "can" ("Can you...")
+    'jar': _fold_words(('jar', 'bocal', 'pot', 'مرطبان', 'برطمان')),
+    'cup': _fold_words(('cup', 'mug', 'tasse', 'gobelet', 'كوب', 'فنجان', 'كباية', 'كاسة')),
+    'book': _fold_words(('book', 'magazine', 'livre', 'revue', 'كتاب', 'مجلة', 'مجله')),
+    'medicine': _fold_words(('medicine', 'medication', 'pills', 'tablets', 'médicament', 'medicament', 'comprimés', 'دواء', 'حبوب', 'ادوية')),
+    'bag': _fold_words(('bag', 'sachet', 'كيس')),
+    'label': _fold_words(('label', 'sticker', 'étiquette', 'etiquette', 'ملصق', 'ليبل', 'لصقة')),
+    'paper': _fold_words(('paper', 'document', 'letter', 'page', 'papier', 'feuille', 'lettre', 'ورقة', 'ورقه', 'مستند', 'رسالة')),
+    'screen': _fold_words(('screen', 'tv', 'television', 'monitor', 'laptop', 'phone', 'ecran', 'écran', 'télé', 'شاشة', 'شاشه', 'تلفزيون')),
+    'product': _fold_words(('product', 'item', 'produit', 'article', 'منتج', 'المنتج', 'سلعة')),
+}
+FACT_WORDS = {
+    'expiry': _fold_words(('expir', 'expiration', 'best before', 'use by', 'sell by', 'peremption', 'péremption', 'date limite',
+                           'consommer avant', 'صلاحية', 'صلاحيه', 'انتهاء', 'ينتهي', 'منتهي')),
+    'quantity': _fold_words(('capacity', 'volume', 'how many ml', 'how much liquid', 'millilit', 'litre', 'liter', 'weight', 'how big',
+                             'contenance', 'capacite', 'capacité', 'combien de ml', 'poids', 'سعة', 'سعه', 'كم مل', 'حجم', 'وزن', 'كم لتر')),
+}
+
+
+def _mentions(text, words):
+    """Whole-word match; Arabic words also match with attached prefixes (عالقنينة, بالعلبة, والكتاب)."""
+    for word in words:
+        if any('؀' <= c <= 'ۿ' for c in word):
+            if re.search(r'(?<![؀-ۿ])(?:[وفبلك]?(?:ال|عال|بال|لل|عل)?)' + re.escape(word.removeprefix('ال')), text):
+                return True
+        elif re.search(r'(?<!\w)' + re.escape(word) + r'(?!\w)', text):
+            return True
+    return False
+
+
+def wanted_carrier(text):
+    """The object a memory question is about ('bottle', 'box'... or 'product' for any product), else None."""
+    found = [carrier for carrier, words in CARRIER_WORDS.items() if _mentions(text, words)]
+    specific = [carrier for carrier in found if carrier != 'product']
+    return specific[0] if specific else ('product' if found else None)
+
+
+def wanted_fact(text):
+    found = [fact for fact, words in FACT_WORDS.items() if any(word in text for word in words)]
+    return found[0] if found else None
+
+
+def event_carrier(event):
+    return ((event.get('details') or {}).get('carrier') or {}).get('label')
+
+
+def event_facts(event, kind):
+    from backend.integration.events import label_facts
+    facts = (event.get('details') or {}).get('facts')
+    if facts is None:   # events recorded before facts were stored
+        facts = label_facts(' '.join([event['text'], *event.get('others', [])]))
+    return [f for f in facts if f['type'] == kind or (kind == 'expiry' and f['type'] == 'date')]
 
 
 def _age(seconds, language):
@@ -401,16 +511,52 @@ def _age(seconds, language):
     return f'about {minutes} minutes ago'
 
 
-def memory_answer(event, language, now, door_question=False):
+# (English with article, French with article, Arabic noun, Arabic feminine?) for "I read text on ...".
+CARRIER_NOUNS = {
+    'bottle': ('a bottle', 'une bouteille', 'قنينة', True), 'box': ('a box', 'une boîte', 'علبة', True),
+    'can': ('a can', 'une canette', 'علبة معدنية', True), 'jar': ('a jar', 'un bocal', 'مرطبان', False),
+    'cup': ('a cup', 'une tasse', 'كوب', False), 'book': ('a book', 'un livre', 'كتاب', False),
+    'medicine': ('a medicine package', 'une boîte de médicament', 'علبة دواء', True), 'bag': ('a bag', 'un sac', 'كيس', False),
+    'label': ('a label', 'une étiquette', 'ملصق', False), 'paper': ('a sheet of paper', 'une feuille', 'ورقة', True),
+    'screen': ('a screen', 'un écran', 'شاشة', True),
+}
+
+
+SPOKEN_QUOTE_WORDS = 14
+
+
+def spoken_quote(text, limit=SPOKEN_QUOTE_WORDS):
+    """The stored text as read, cut to its first ``limit`` words (marked "…") so a spoken answer stays short. A real
+    mineral-water label was read as ~35 words of analysis figures (2026-11-23); the Memory screen keeps it all."""
+    words = text.split()
+    return text if len(words) <= limit else ' '.join(words[:limit]) + ' …'
+
+
+def memory_answer(event, language, now, door_question=False, fact=None, carrier_unconfirmed=False):
     """Grounded answer quoting the stored OCR text of one event (never translated or completed).
 
     Two short spoken sentences: when, then what it said. The text is quoted exactly; uncertain OCR
-    is said so in words a listener understands."""
+    is said so in words a listener understands. ``fact``: 'expiry'/'quantity' questions quote only that
+    printed fact. The object the text was on is named only when it was detected around the text."""
     language = language if language in ('en', 'fr', 'ar') else 'en'
     age = _age(now - event['last_seen'], language)
     on_door = event['details'].get('door') == 'text_on_door'
-    quoted = event['text']
+    quoted = spoken_quote(event['text'])
     unsure = float(event['confidence']) < 0.85
+    carrier = None if carrier_unconfirmed else event_carrier(event)
+    noun = CARRIER_NOUNS.get(carrier)
+    if fact and event_facts(event, fact):
+        return _fact_answer(event_facts(event, fact)[0], fact, noun, language, age, unsure)
+    if carrier_unconfirmed:
+        return {'en': f'{age[0].upper()}{age[1:]}, I read "{quoted}", but I couldn\'t tell what it was written on.',
+                'fr': f"{age[0].upper()}{age[1:]}, j'ai lu « {quoted} », mais je n'ai pas pu voir sur quoi c'était écrit.",
+                'ar': f'{age}، قرأت «{quoted}»، لكنني لم أستطع معرفة على أي شيء كان مكتوبًا.'}[language] + _unsure_note(language, unsure)
+    if noun is not None:
+        en, fr, ar, feminine = noun
+        return {'en': f'{age[0].upper()}{age[1:]}, I read text on {en}. It said "{quoted}".',
+                'fr': f"{age[0].upper()}{age[1:]}, j'ai lu un texte sur {fr}. Il indiquait : « {quoted} ».",
+                'ar': f'{age}، قرأت نصًا على {ar}. كان مكتوبًا {"عليها" if feminine else "عليه"}: «{quoted}».'}[language] \
+            + _unsure_note(language, unsure)
     if language == 'fr':
         seen = f"{age[0].upper()}{age[1:]}, j'ai vu un panneau" + (' sur une porte.' if on_door else '.')
         said = f' Il semblait indiquer : « {quoted} », mais je ne suis pas sûr de chaque lettre.' if unsure else f' Il indiquait : « {quoted} ».'
@@ -424,16 +570,46 @@ def memory_answer(event, language, now, door_question=False):
     return seen + said
 
 
+def _unsure_note(language, unsure):
+    if not unsure:
+        return ''
+    return {'en': " I'm not sure of every letter.", 'fr': ' Je ne suis pas sûr de chaque lettre.',
+            'ar': ' لست متأكدًا من كل الحروف.'}[language]
+
+
+def _fact_answer(found, fact, noun, language, age, unsure):
+    """'The label showed "500 ml".' / 'The printed date was "EXP 12/2027", that is December 2027.'"""
+    from backend.integration.events import explain_date
+    text = found['text']
+    date = re.search(r'\d{1,4}\s?[/.\-]\s?\d{1,4}(?:\s?[/.\-]\s?\d{1,4})?', text) if fact == 'expiry' else None
+    meaning = explain_date(date.group(0), language) if date else None
+    on = {'en': f' on {noun[0]}' if noun else '', 'fr': f' sur {noun[1]}' if noun else '', 'ar': f' على {noun[2]}' if noun else ''}
+    if fact == 'expiry':
+        sentence = {'en': f'{age[0].upper()}{age[1:]}, the date printed{on["en"]} was "{text}"' + (f', that is {meaning}.' if meaning else '.'),
+                    'fr': f"{age[0].upper()}{age[1:]}, la date imprimée{on['fr']} était « {text} »" + (f', soit {meaning}.' if meaning else '.'),
+                    'ar': f'{age}، كان التاريخ المطبوع{on["ar"]}: «{text}»' + (f'، أي {meaning}.' if meaning else '.')}
+    else:
+        sentence = {'en': f'{age[0].upper()}{age[1:]}, the label{on["en"]} showed "{text}".',
+                    'fr': f"{age[0].upper()}{age[1:]}, l'étiquette{on['fr']} indiquait « {text} ».",
+                    'ar': f'{age}، كان مكتوبًا{on["ar"]}: «{text}».'}
+    return sentence[language] + _unsure_note(language, unsure)
+
+
 def clarify(events, language, now):
     """Several matching signs: list them (newest first) and ask which one, without choosing."""
     language = language if language in ('en', 'fr', 'ar') else 'en'
     items = [f'"{e["text"]}" ({_age(now - e["last_seen"], language)})' if language != 'fr'
              else f'« {e["text"]} » ({_age(now - e["last_seen"], language)})' for e in events[:3]]
+    signs = all(e.get('kind') in ('room_sign', 'exit_sign', 'direction_sign') or event_carrier(e) in ('door', 'sign')
+                or (e.get('details') or {}).get('door') == 'text_on_door' for e in events[:3])
     if language == 'fr':
-        return f"J'ai vu {len(items)} panneaux : " + ' ; '.join(items) + '. Lequel voulez-vous ?'
+        head = f"J'ai vu {len(items)} panneaux : " if signs else f"J'ai lu {len(items)} textes différents : "
+        return head + ' ; '.join(items) + '. Lequel voulez-vous ?'
     if language == 'ar':
-        return f'رأيت {len(items)} لافتات: ' + '؛ '.join(items) + '. أيّها تقصد؟'
-    return f'I saw {len(items)} signs: ' + '; '.join(items) + '. Which one do you mean?'
+        head = f'رأيت {len(items)} لافتات: ' if signs else f'قرأت {len(items)} نصوص مختلفة: '
+        return head + '؛ '.join(items) + '. أيّها تقصد؟'
+    head = f'I saw {len(items)} signs: ' if signs else f'I read {len(items)} different texts: '
+    return head + '; '.join(items) + '. Which one do you mean?'
 
 
 def _same_sign(a, b):
@@ -485,7 +661,8 @@ def list_answer(events, language, now, limit=5):
 
 
 def not_recorded(language):
-    return {'en': "I don't remember seeing a sign like that. I may not have seen it clearly.",
-            'fr': "Je ne me souviens pas d'avoir vu un tel panneau. Je ne l'ai peut-être pas vu nettement.",
-            'ar': 'لا أتذكر أنني رأيت لافتة كهذه. ربما لم أرها بوضوح.'}.get(language, None) or \
-        "I don't remember seeing a sign like that. I may not have seen it clearly."
+    """No matching remembered text (signs, doors, bottles, labels...): said, never guessed."""
+    return {'en': "I don't remember reading anything like that. I may not have seen it clearly.",
+            'fr': "Je ne me souviens pas d'avoir lu quelque chose comme ça. Je ne l'ai peut-être pas vu nettement.",
+            'ar': 'لا أتذكر أنني قرأت شيئًا كهذا. ربما لم أره بوضوح.'}.get(language, None) or \
+        "I don't remember reading anything like that. I may not have seen it clearly."

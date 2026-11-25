@@ -46,6 +46,16 @@ class DoorDetector:
                 if names[int(box.cls.item())].lower() in DOOR_CLASSES]
 
 
+    def objects(self, bgr):
+        """Every prompt-free detection of one pass: [(class name, confidence, pixel xyxy, 'yoloe')].
+
+        Used by the background memory path once per frame with readable text: door boxes and the object the
+        text is written on (bottle, box, label...) come from the same ~200 ms CPU pass."""
+        result = self.analyse(bgr)
+        names = result.names
+        return [(names[int(box.cls.item())], float(box.conf.item()), tuple(float(v) for v in box.xyxy[0].tolist()), 'yoloe')
+                for box in result.boxes]
+
     def analyse(self, bgr):
         """One prompt-free pass (boxes, classes and masks), shared by the checks below for this frame."""
         with self.lock:

@@ -33,11 +33,31 @@ it('fails closed: no unmasked frame when the detector throws or server regions a
   // The unmasked frame is replaced before the browser can paint it (no earlier frame: plain grey).
   expect(failing.calls).toEqual(['frame', 'mask 0,0,1280,720']);
   expect(failing.preview.stats.state).toBe('detector error');
+  // Server regions not refreshed for 7 s (stalled stream): the smooth preview stops; server-redacted frames are shown.
   const stale = setup(() => ({ detections: [] }));
-  stale.preview.server = { boxes: [], at: Date.now() - 5000 };
+  stale.preview.server = { boxes: [], at: Date.now() - 7000 };
   stale.tick();
   expect(stale.calls).toEqual([]);
   expect(stale.preview.stats.state).toBe('waiting for server regions');
+});
+
+// Tiny canvas used for the mosaic: records the downscale and the blocky upscale (jsdom has no 2D canvas).
+function mosaicCanvas(calls: string[]) {
+  const create = document.createElement.bind(document);
+  vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => tag === 'canvas'
+    ? { width: 0, height: 0, getContext: () => ({ drawImage: () => calls.push('downscale') }) } : create(tag)) as typeof document.createElement);
+}
+
+it('keeps showing motion as a coarse mosaic with faces masked when server regions are 1.5-6 s old (slow Wi-Fi)', () => {
+  const late = setup(() => ({ detections: [{ boundingBox: { originX: 100, originY: 100, width: 80, height: 80 } }] }));
+  mosaicCanvas(late.calls);
+  late.preview.server = { boxes: [[0.5, 0.1, 0.6, 0.3]], at: Date.now() - 3000 };
+  late.tick();
+  // raw frame -> downscaled -> drawn back blocky (never shown at full detail) -> this frame's face masked on top.
+  expect(late.calls.slice(0, 3)).toEqual(['frame', 'downscale', 'frame']);
+  expect(late.calls[3]).toMatch(/^mask 60,52,160,176$/);
+  expect(late.preview.stats.state).toBe('live');
+  expect(late.preview.stats.mosaic).toBe(1);
 });
 
 it('reports unavailable (server preview kept) when the on-device model cannot load', async () => {
@@ -60,7 +80,7 @@ it('measures a camera pan between the analysed frame and the current one, and te
   expect(other.error).toBeGreaterThan(30);
 });
 
-it('moves server regions with the camera, and holds the last masked frame when the view changed', () => {
+it('moves server regions with the camera, and shows a mosaic (not a frozen frame) when the view changed', () => {
   const moving = setup(() => ({ detections: [] }));
   moving.preview.server = { boxes: [[0.5, 0.1, 0.6, 0.3]], at: Date.now(), thumb: new Uint8Array(THUMB_W * THUMB_H) };
   Object.assign(moving.preview, { measureMotion: () => ({ dx: 8, dy: 0, error: 3, still: 45 }) });
@@ -71,9 +91,18 @@ it('moves server regions with the camera, and holds the last masked frame when t
   const turned = setup(() => ({ detections: [] }));
   turned.preview.server = { boxes: [[0.5, 0.1, 0.6, 0.3]], at: Date.now(), thumb: new Uint8Array(THUMB_W * THUMB_H) };
   Object.assign(turned.preview, { measureMotion: () => ({ dx: 0, dy: 0, error: 62, still: 64 }) });
+  mosaicCanvas(turned.calls);
   turned.tick();
-  expect(turned.calls).toEqual(['frame', 'mask 0,0,1280,720']);  // replaced by the last masked frame (here: none, so grey)
-  expect(turned.preview.stats.held).toBe(1);
+  expect(turned.calls).toEqual(['frame', 'downscale', 'frame']);   // blocky mosaic of THIS frame, no stale server masks
+  expect(turned.preview.stats.mosaic).toBe(1);
+  expect(turned.preview.stats.held ?? 0).toBe(0);
+  // jsdom without a 2D canvas: the mosaic cannot be made, so the frame is covered in grey (fail closed).
+  vi.restoreAllMocks();
+  const blind = setup(() => ({ detections: [] }));
+  blind.preview.server = { boxes: [], at: Date.now(), thumb: new Uint8Array(THUMB_W * THUMB_H) };
+  Object.assign(blind.preview, { measureMotion: () => ({ dx: 0, dy: 0, error: 62, still: 64 }) });
+  blind.tick();
+  expect(blind.calls).toEqual(['frame', 'mask 0,0,1280,720']);
 });
 
 it('ignores weak on-device detections (hard negatives scored at most 0.64)', () => {
@@ -84,7 +113,20 @@ it('runs the on-device detector on alternate frames and keeps masking its last f
   let calls = 0;
   const { preview, calls: drawn, tick } = setup(() => { calls++; return { detections: [{ boundingBox: { originX: 100, originY: 100, width: 80, height: 80 } }] }; });
   preview.server = { boxes: [], at: Date.now() };
-  tick(); (preview as unknown as { nextAllowed: number }).nextAllowed = 0; tick();
+  tick(); Object.assign(preview as unknown as { nextAllowed: number; lastShownAt: number }, { nextAllowed: 0, lastShownAt: 0 }); tick();
   expect(calls).toBe(1);
   expect(drawn.filter(c => c.startsWith('mask'))).toHaveLength(2);   // the face is masked on both frames
+});
+
+it('shows at most maxFps frames per second and nothing while off screen (phone workload)', () => {
+  let calls = 0;
+  const { preview, calls: drawn, tick } = setup(() => { calls++; return { detections: [] }; });
+  preview.server = { boxes: [], at: Date.now() };
+  preview.maxFps = 12;
+  tick(); (preview as unknown as { nextAllowed: number }).nextAllowed = 0; tick();   // same instant: second frame skipped
+  expect(drawn.filter(c => c === 'frame').length).toBe(1);
+  Object.assign(preview as unknown as { nextAllowed: number; lastShownAt: number }, { nextAllowed: 0, lastShownAt: 0 });
+  preview.paused = true; tick();
+  expect(drawn.filter(c => c === 'frame').length).toBe(1);   // paused: no drawing, no detection
+  expect(calls).toBe(1);
 });

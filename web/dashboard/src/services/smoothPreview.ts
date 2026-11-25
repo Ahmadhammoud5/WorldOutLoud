@@ -67,9 +67,14 @@ export interface PreviewStats { fps: number; detectMs: number; faces: number; se
   /** Share of the view covered by on-device masks and by reused server regions (diagnostics). */
   devicePct?: number; serverPct?: number; serverShown?: number; masks?: MaskInfo[];
   /** Frames in the last second NOT shown because the view changed before the server checked it. */
-  held?: number; motion?: string; loopMs?: number }
+  held?: number; motion?: string; loopMs?: number;
+  /** Frames in the last second shown as a coarse privacy mosaic (camera moved faster than the server check). */
+  mosaic?: number }
 
-const MAX_SERVER_AGE_MS = 1500;   // older server regions: the smooth preview stops (no stale masks)
+const MAX_SERVER_AGE_MS = 1500;   // older server regions are not reused as masks: a coarse mosaic is shown instead
+const MOSAIC_MAX_AGE_MS = 6000;   // server regions older than this: the preview stops (server-redacted frames shown)
+/** Mosaic blocks across the SHORT side: a face filling a quarter of it becomes ~4x4 blocks (not identifiable). */
+export const MOSAIC_BLOCKS = 16;
 
 /** Intersection over the smaller box (normalized xyxy). */
 function overlap(a: number[], b: number[]) {
@@ -110,10 +115,18 @@ export class SmoothPreview {
   sceneCutError = 30;
   private thumbContext?: CanvasRenderingContext2D | null;
   private held: number[] = [];
+  private mosaicShown: number[] = [];
+  private tiny?: HTMLCanvasElement;
   /** Copy of the last fully masked frame, shown again when a new frame cannot be masked safely. */
   private backup?: HTMLCanvasElement;
   /** BlazeFace runs on every n-th shown frame; in between its last faces are reused, enlarged. */
   detectEvery = 2;
+  /** Shown frames per second at most (2026-11-23): the supervisor preview does not need the camera's 30 fps.
+   *  Measured (phone emulation, 4x CPU throttle): uncapped, the preview kept the main thread ~53% busy. */
+  maxFps = 20;
+  /** Not on screen (scrolled away, another screen): no drawing or detection at all. */
+  paused = false;
+  private lastShownAt = 0;
   private shown = 0;
   private lastFound: { x: number; y: number; w: number; h: number; score: number | null }[] = [];
   motion = { dx: 0, dy: 0, error: 0, still: 0, used: false, ms: 0 };
@@ -185,6 +198,45 @@ export class SmoothPreview {
     else { context.fillStyle = MASK; context.fillRect(0, 0, width, height); }
   }
 
+  /**
+   * The camera moved faster than the server's face check could follow (2026-11-23 iPhone report: the preview froze
+   * as "dropped frames" whenever the phone moved). Instead of holding the last frame, show THIS frame as a coarse
+   * mosaic (MOSAIC_BLOCKS across the short side) with this frame's on-device faces masked on top: motion stays
+   * visible, faces stay unidentifiable. Fail closed: a detector error paints the last masked frame / grey.
+   */
+  private mosaic(context: CanvasRenderingContext2D, width: number, height: number, now: number, loopStarted: number) {
+    let faces: { x: number; y: number; w: number; h: number }[] = [];
+    try {
+      faces = this.detector!.detectForVideo(this.canvas as unknown as HTMLVideoElement, now).detections
+        .filter(d => !!d.boundingBox).map(d => ({ x: d.boundingBox!.originX, y: d.boundingBox!.originY, w: d.boundingBox!.width, h: d.boundingBox!.height }));
+    } catch {
+      this.restore(context, width, height);
+      this.held = [...this.held.filter(t => now - t < 1000), now]; this.stats = { ...this.stats, held: this.held.length };
+      return;
+    }
+    const block = Math.max(8, Math.round(Math.min(width, height) / MOSAIC_BLOCKS));
+    this.tiny ??= document.createElement('canvas');
+    this.tiny.width = Math.max(1, Math.round(width / block)); this.tiny.height = Math.max(1, Math.round(height / block));
+    const tiny = this.tiny.getContext('2d');
+    if (!tiny) { context.fillStyle = MASK; context.fillRect(0, 0, width, height); return; }
+    tiny.drawImage(this.canvas, 0, 0, this.tiny.width, this.tiny.height);
+    const smoothing = context.imageSmoothingEnabled;
+    context.imageSmoothingEnabled = false;
+    context.drawImage(this.tiny, 0, 0, width, height);
+    context.imageSmoothingEnabled = smoothing;
+    context.fillStyle = MASK;
+    for (const f of faces) context.fillRect(f.x - f.w * 0.5, f.y - f.h * 0.6, f.w * 2, f.h * 2.2);
+    this.nextAllowed = performance.now() + (performance.now() - loopStarted);
+    this.mosaicShown = [...this.mosaicShown.filter(t => now - t < 1000), now];
+    this.frames = [...this.frames.filter(t => now - t < 1000), now];
+    this.stats = { ...this.stats, fps: this.frames.length, state: 'live', mosaic: this.mosaicShown.length, faces: faces.length };
+    if (this.canvas.dataset && now - this.reportedAt >= 500) {
+      this.canvas.dataset.fps = String(this.frames.length); this.canvas.dataset.held = String(this.held.filter(t => now - t < 1000).length);
+      this.canvas.dataset.mosaic = String(this.mosaicShown.length);
+    }
+    if (now - this.reportedAt >= 500) { this.reportedAt = now; this.onStats?.(this.stats); }
+  }
+
   private loop = () => {
     if (!this.running) return;
     this.schedule();
@@ -193,9 +245,11 @@ export class SmoothPreview {
     // Budget: on-device detection may use at most half of the main thread, so camera sampling
     // for obstacle analysis is never starved (measured: an unthrottled loop cut analysis to 0.8/s).
     if (now < this.nextAllowed) return;
+    if (this.paused || now - this.lastShownAt < 1000 / this.maxFps - 4) return;
     if (video.readyState < 2 || !video.videoWidth) return;
+    this.lastShownAt = now;
     const serverAge = Date.now() - this.server.at;
-    if (!this.detector || serverAge > MAX_SERVER_AGE_MS) { this.update(serverAge > MAX_SERVER_AGE_MS ? 'waiting for server regions' : 'unavailable'); return; }
+    if (!this.detector || serverAge > MOSAIC_MAX_AGE_MS) { this.update(serverAge > MOSAIC_MAX_AGE_MS ? 'waiting for server regions' : 'unavailable'); return; }
     const width = video.videoWidth, height = video.videoHeight;
     if (this.canvas.width !== width || this.canvas.height !== height) { this.canvas.width = width; this.canvas.height = height; }
     const context = this.canvas.getContext('2d');
@@ -215,12 +269,10 @@ export class SmoothPreview {
         ms: Math.round((performance.now() - motionStarted) * 10) / 10 };
       // A different view (fast turn): its pixels have not been checked by the server yet, and the
       // old regions would cover unrelated things. Show the last masked frame until fresh regions arrive.
-      if (changed) {
-        this.restore(context, width, height);
-        this.nextAllowed = performance.now() + (performance.now() - loopStarted);
-        this.held = [...this.held.filter(t => now - t < 1000), now]; this.stats = { ...this.stats, held: this.held.length }; return;
-      }
+      if (changed) { this.mosaic(context, width, height, now, loopStarted); return; }
     }
+    // Server regions too old to reuse (slow Wi-Fi round trip while moving): mosaic, never a frozen preview.
+    if (serverAge > MAX_SERVER_AGE_MS) { this.mosaic(context, width, height, now, loopStarted); return; }
     let found: { x: number; y: number; w: number; h: number; score: number | null }[];
     const started = performance.now();
     const detectNow = this.shown++ % this.detectEvery === 0;
@@ -269,7 +321,7 @@ export class SmoothPreview {
     if (this.showSources) this.outline(context, masks, width, height);
     // Every third frame, keep a copy of the masked frame (shown again, at most ~0.1 s old, if a
     // later frame cannot be masked safely).
-    if (this.frames.length % 3 === 0 || !this.backup) {
+    if (this.frames.length % 6 === 0 || !this.backup) {
       this.backup ??= document.createElement('canvas');
       if (this.backup.width !== width || this.backup.height !== height) { this.backup.width = width; this.backup.height = height; }
       try { this.backup.getContext('2d')?.drawImage(this.canvas, 0, 0); } catch { /* restore() then falls back to plain grey */ }
@@ -280,14 +332,17 @@ export class SmoothPreview {
     this.stats = { fps: this.frames.length, detectMs: Math.round(detectMs * 10) / 10, faces: found.length,
       serverAgeMs: Math.round(serverAge), state: 'live', devicePct: Math.round(1000 * deviceArea / total) / 10,
       serverPct: Math.round(1000 * serverArea / total) / 10, serverShown, masks, held: this.held.length,
+      mosaic: (this.mosaicShown = this.mosaicShown.filter(t => now - t < 1000)).length,
       motion: shift ? `${followed ? 'followed' : 'not followed'} (shift ${this.motion.dx},${this.motion.dy}; residual ${this.motion.error}; ${this.motion.ms} ms)` : 'not measured' };
-    // Positions and sources of the masks on the canvas right now (no pixels), for diagnostics tools.
+    // Positions and sources of the masks on the canvas right now (no pixels), for diagnostics tools (twice a second).
     const round = (v: number) => Math.round(v * 1000) / 1000;
-    if (this.canvas.dataset) {
+    if (this.canvas.dataset && now - this.reportedAt >= 500) {
     this.canvas.dataset.masks = JSON.stringify(masks.map(m => ({ s: m.source, b: m.box.map(round), c: m.score, a: m.ageMs, r: m.raw?.map(round),
       w: m.reason.split(';')[0] })));
     this.canvas.dataset.motion = JSON.stringify(this.motion);
     this.canvas.dataset.fps = String(this.frames.length);
+    this.canvas.dataset.held = String(this.held.length);
+    this.canvas.dataset.mosaic = String(this.mosaicShown.length);
     }
     // Budget: ALL preview work (draw, motion, detection, masks, copies) may use at most half of the
     // main thread, so camera sampling for obstacle analysis is never starved (measured: counting

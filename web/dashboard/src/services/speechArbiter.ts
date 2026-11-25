@@ -25,6 +25,8 @@ export interface SpeechItem {
   /** Identifies one answer (its sentences are cancelled together). */
   group?: string;
   at?: number;
+  /** Say it even if the same sentence was said within REPEAT_MS (e.g. confirming a language change). */
+  repeatable?: boolean;
 }
 interface Entry extends SpeechItem { at: number; interrupted?: boolean; resumed?: boolean }
 
@@ -58,7 +60,7 @@ export class SpeechArbiter {
     if (entry.kind !== 'answer') {
       const last = this.recent.get(entry.text);
       const queued = [this.current, ...this.queue].some(other => other && other.kind !== 'answer' && other.text === entry.text);
-      if (queued || (last !== undefined && this.now() - last < REPEAT_MS)) { this.drop(entry, 'repeat'); return; }
+      if (queued || (!entry.repeatable && last !== undefined && this.now() - last < REPEAT_MS)) { this.drop(entry, 'repeat'); return; }
     }
     this.queue.push(entry);
     const current = this.current;

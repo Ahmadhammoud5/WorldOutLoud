@@ -144,6 +144,7 @@ or FastAPI's validation `detail` list; no secret/provider exception text is retu
 | `GET /sessions/{id}/frames` | Newest first metadata from Mira's search, plus `sampled_at` and nullable `ocr_evidence` v1. Filter `text`, repeated exact `objects` (AND), finite inclusive `start`/`end` Unix seconds, `limit` 1..100. |
 | `GET /sessions/{id}/frames/{frame_id}/image` | Bounded JPEG fetch in SQL, scoped to the authorized stream. Unknown/cross-session IDs return 404. |
 | `GET /sessions/{id}/questions` | Latest 100: server receipt timestamp, question/answer response, evidence mode and nullable stored frame ID. |
+| `GET /sessions/{id}/events` | Remembered signs/text of this session only (automatic OCR memory), newest first, at most 100: `id`, nullable `frame_id`, `text`, `kind` (`room_sign`/`exit_sign`/`direction_sign`/`product_text`/`text`), `confidence`, `language`, `door` (`text_on_door`/`door_in_view`/`unknown`), `room_numbers`, nullable `carrier` (what the text was written on: `bottle`, `box`, `door`, `label`, `sign`… only when a detector found that object around the text), `facts` (`[{type: quantity|expiry|date, text}]`, quoted exactly as read), ISO `first_seen`/`last_seen`. Embedding vectors are never returned. Read by the web app's Memory screen only while it is open. |
 | `DELETE /sessions/{id}` | 204 after owned evidence and credentials are removed. |
 
 The dashboard polls one live request at a time, one second after the previous
@@ -277,8 +278,35 @@ Start until explicit cleanup succeeds. Hide also attempts cleanup; closing a pag
 cannot guarantee an HTTP deletion, so server expiry/sweeping remains authoritative.
 Expiry/storage cap while visible replaces the local session under the existing
 consent, clears old history and restarts camera; question audio is never replayed.
-Only one sending tab is supported. Future iPhone/LAN use must retain `/sessions`
-bearer pairing and must not enable this local bootstrap on a network listener.
+Only one sending tab is supported. The loopback launch capability above never works
+from the network.
+
+### Optional phone access on the same Wi-Fi (`start-worldoutloud.ps1 -Lan`, November 23)
+
+Off unless the launcher is started with `-Lan`. Then the single worker binds all
+IPv4 interfaces, uses a mkcert leaf certificate for `localhost` plus the detected
+RFC 1918 address (`data/tls/lan-cert.pem`, ignored), and sets
+`WOL_LAN_ORIGIN=https://<private IPv4>:<same port>`. `LocalAccess` then accepts a
+second exact origin with these rules (the loopback origin is unchanged):
+
+- Peer address must be RFC 1918 IPv4 (or IPv6 ULA/link-local, or loopback); public
+  or documentation-range peers get 403. Host spoofing of the loopback origin from the
+  LAN still fails the loopback-peer check. Same `X-WOL-Local`, Fetch Metadata and
+  exact-`Origin` rules apply.
+- `POST /local/bootstrap` on the LAN origin requires `X-WOL-Pair: <6 digits>` instead
+  of the launcher capability. The code is single use, valid 15 minutes, printed in the
+  laptop terminal and shown by `GET /local/pairing`; five wrong codes replace it and
+  pause pairing for 30 s. Success yields the **same** grant cookie, CSRF and per-grant
+  scoped session as the loopback flow (still at most four grants).
+- `GET /local/pairing` (laptop loopback grant only; 403 from the LAN, 404 when `-Lan`
+  is off) returns `{url, code, expires_in, certificate_url}`.
+- `GET /local/ca.crt` (LAN mode, private peers only) returns the local mkcert CA's
+  **public** certificate as DER so a phone can be told to trust it; a file containing a
+  private key or more than one certificate is refused. The CA key is never read.
+- `GET /local/bootstrap` additionally returns `network: "lan" | "loopback"`.
+
+Session APIs (`/sessions/...`) are unchanged and remain bearer-scoped; nothing is
+exposed without a grant. Setup steps: [docs/PHONE_ACCESS.md](PHONE_ACCESS.md).
 
 ## Product additions: multilingual speech and spoken memory (November14)
 
@@ -386,7 +414,11 @@ design and measurements are in `docs/OBSTACLE_AWARENESS.md`.
   parallel), `redact_encode`, `prepare`, `memory_store`, `awareness`, `preview`,
   `total`.
 - **Current frames are fresh.** A "current" frame is at most **3 s** old (was
-  5 s); status `current_max_age_seconds` is 3.
+  5 s); status `current_max_age_seconds` is 3. Since 2026-11-23 a spoken question
+  measures that age from the moment the question reached the server, for at most 30 s.
+  This means model loading or transcription after a language switch cannot age the view
+  the user asked about into "no usable camera frame". The newest checked frame is still
+  used, and any other caller keeps the strict 3 s rule.
 - **Scoped ask.** The response adds:
   - `evidence_preview`: a 320 px base64 JPEG thumbnail of the exact
     **redacted** frame the answer used, so preview and answer can be checked
@@ -539,6 +571,97 @@ OCR language. New frames use it; old evidence retains its own language/schema.
 It runs on the same bounded worker, so busy frames can drop during initialization.
 The live speech-language selector also sends this update. Automatic speech keeps
 the existing explicit OCR language. Failure is shown separately.
+
+Answer language policy (November 23, iPhone test; docs/IPHONE_TEST_IMPROVEMENTS.md):
+the session language (Whisper's forced `language_hint`) is authoritative unless the
+question explicitly asks for another one ("answer in English", "جاوبني بالفرنسي").
+`/assistant/ask` responses therefore carry `language` = the ANSWER language (the voice
+must match it), `question_language` = Whisper's language, and
+`answer_language_correction` = `null` | `rewritten` (a wrong-language VLM answer was
+rewritten text-only, names and numbers kept) | `fallback` (a fixed sentence in the
+right language). Streamed `phrase` events are never released in another language.
+Distance questions about the live view may return `answer_source: "spatial"` with
+`spatial_evidence` (`items[]`: label, level `very_close|near|fairly_close|farther|unknown`,
+basis, approaching, source); no metric distance is ever given.
+
+Frame acknowledgements: `awareness.hazard` explains each frame (`detected`,
+`with_proximity_evidence`, `confirmed_hazards`, `alerts`, `why_silent`, and the
+whole-view `expansion` scale/peak/spread); `awareness.looming` gives the measured time to
+contact; `awareness.reason` may be `close_surface` (one featureless surface fills the
+view right after approach).
+
+Live stability pass, 2026-11-23 evening ([LIVE_STABILITY.md](LIVE_STABILITY.md)):
+- **Blurred frames are analysed.** A bright frame that fails the sharpness check is no
+  longer skipped for obstacles. It returns `status: active` with `degraded: "blur" |
+  "motion_blur"`, its detections go through the same two-frame confirmation, and severe
+  blur keeps only detections with confidence 0.5 or more. Only dark frames return
+  `status: unavailable`.
+- **`awareness.limited`** is `"blur"` or `"dark"` only when the view has stayed poor
+  (85% of the frames in the last 6 s, spanning 4 s or more). Otherwise it is `null`.
+  Clients announce limited perception from this field, not from single frames.
+  `awareness.stats.degraded` counts the blurred frames that were analysed.
+- **`detail_wanted`** (frame acknowledgement) is true while OCR's re-read window is open:
+  text was seen but not yet read confidently. The web app normally sends 960-pixel
+  frames and sends full 1280-pixel frames only then.
+- **Admission.** A frame that arrives while the worker runs a short operation waits up to
+  0.6 s instead of getting `429` at once. At most one frame waits, so stale frames
+  never queue.
+- **Portrait frames.** Floor-contact nearness, the walking corridor and left/right are
+  judged in landscape-equivalent viewing angles. A portrait 16:9 frame sees 16/9 more
+  vertically, so the earlier rules made objects seem farther than they were.
+
+Real-device fixes, 2026-11-23 night ([REAL_DEVICE_FIXES.md](REAL_DEVICE_FIXES.md)). All
+additions are optional and backward compatible:
+- **`POST /sessions/{sid}/frames` optional form fields:**
+  - `camera_pitch`: the back camera's elevation in degrees, −90…90 (+ up), from the
+    phone's orientation sensor;
+  - `device_moving`: `"1"` or `"0"`, from the accelerometer spread over 2 s.
+
+  Both are omitted when the browser has no sensor or permission. Only these two values
+  leave the phone.
+- **`quality.issue`** may also be:
+  - `"plain"`: one featureless surface (wall, door, ceiling, blank paper) fills the
+    view;
+  - `"bright"`: an overexposed view.
+
+  These replace `"blur"`/`"motion_blur"` for such frames, and usability is unchanged.
+  `awareness.limited` may also be `"plain"` or `"bright"`. New `/speech` phrase keys:
+  `limited_plain` and `limited_bright`.
+- **New alert:** `kind: "plain_surface"`, `label: "plain_surface"`, priority `high`,
+  text "Careful, a wall or another plain surface may be right ahead." (in fr and ar
+  too). It is issued only when one plain surface fills the view, the camera direction
+  is forward, and one of these holds:
+  - the camera points roughly level (`camera_pitch` between −40 and +30);
+  - without a tilt reading, the view measurably expanded just before;
+  - without a tilt reading, the phone is moving and its surroundings just left the
+    view.
+
+  Pointing up (ceiling) or down (floor) never warns. It is issued once per situation
+  and shares the 8 s wall/door cooldown. `awareness.hazard.surface` reports
+  `{view, plain_share, saturated, pitch, state}`.
+- **`detail_wanted`** is now also true for 2.5 s after a readable object (bottle, cup,
+  book, phone, laptop, TV…) is detected, without waiting for a first OCR read. A
+  steady, usable view of such an object is read by memory OCR on its enlarged region,
+  with priority over generic new views, at most once every 3 s. New acknowledgement
+  reasons: `reading_object_text`, `object_text_waiting_for_ocr` and
+  `not_saved_object_read_waiting`.
+- **Auto questions about remembered text in the present tense** ("What is written on the
+  bottle?", "شو مكتوب عالقنينة؟") are answered from memory (`evidence_mode:
+  "historical"`) when two things hold:
+  - that object is not in the current fresh view;
+  - a remembered text matches it.
+
+  "Label" questions also match text read on bottles and other products.
+
+Web app sequencing (November 23): the interface language is committed only after
+this call returns the requested `language`. While it runs, the app pauses the
+microphone, aborts any question in flight (its late answer is discarded), drops
+answer sentences still streaming and queued answers/notices in the old language,
+then says the fixed `ready` notice in the new language and resumes listening. The
+next question carries the new `language_hint`, so Whisper, Qwen (answers in the
+transcribed language) and the voice (local browser voice or Piper by language)
+agree. Hazard warnings already queued keep their own text and language. On failure
+the previous language stays active and the error is shown.
 
 Summary/search OCR uses confidence>=0.7; complete raw hypotheses, confidences and
 polygons remain unchanged in `ocr_evidence`. The cutoff is a display/search policy,

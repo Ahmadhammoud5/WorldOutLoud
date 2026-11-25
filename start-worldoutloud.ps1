@@ -1,8 +1,27 @@
 [CmdletBinding()]
-param([ValidateRange(1,65535)][int]$Port = 8443, [switch]$NoBrowser, [switch]$CheckOnly)
+param([ValidateRange(1,65535)][int]$Port = 8443, [switch]$NoBrowser, [switch]$CheckOnly,
+      # Opt-in phone access on the same private Wi-Fi (see docs/PHONE_ACCESS.md). Off by default.
+      [switch]$Lan, [string]$LanIp)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-if ((git branch --show-current) -ne 'integration/full-system') { throw 'Run this application on integration/full-system. No branch was changed.' }
+if ((git branch --show-current) -notin @('integration/full-system','feature/web-responsive-ui','feature/real-device-fixes')) { throw 'Run this application on integration/full-system (or feature/web-responsive-ui or feature/real-device-fixes for testing). No branch was changed.' }
+if ($Lan) {
+    # Phone access needs the Private network profile and an inbound rule scoped to it (never Public).
+    $WolProfiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -ne 'Disconnected' })
+    foreach ($WolProfile in $WolProfiles) {
+        if ($WolProfile.NetworkCategory -ne 'Private' -and $WolProfile.NetworkCategory -ne 'DomainAuthenticated') {
+            Write-Warning "Network '$($WolProfile.Name)' ($($WolProfile.InterfaceAlias)) is $($WolProfile.NetworkCategory). Only use phone access on your own trusted Wi-Fi. To mark it Private (Administrator PowerShell): Set-NetConnectionProfile -InterfaceAlias '$($WolProfile.InterfaceAlias)' -NetworkCategory Private"
+        }
+    }
+    $WolRule = Get-NetFirewallRule -DisplayName "WorldOutLoud phone access (TCP $Port)" -ErrorAction SilentlyContinue
+    if (!$WolRule -or $WolRule.Enabled -ne 'True') {
+        Write-Warning "No Windows Firewall rule lets the phone reach port $Port. In an Administrator PowerShell run: powershell -ExecutionPolicy Bypass -File `"$PSScriptRoot\tools\lan-firewall.ps1`" -Port $Port"
+    }
+    $WolBlocks = @(Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'python' })
+    if ($WolBlocks.Count) {
+        Write-Warning "Inbound 'Block' firewall rules for Python exist ($(($WolBlocks | ForEach-Object DisplayName | Select-Object -Unique) -join ', ')). Block rules override allow rules; tools\lan-firewall.ps1 -ShowBlocks lists them."
+    }
+}
 $WolPython = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 if (!(Test-Path -LiteralPath $WolPython)) { throw 'Existing .venv Python is missing. Restore the existing environment before launching.' }
 & $WolPython --version
@@ -42,8 +61,10 @@ $env:PYTHONPATH = $WolRuntimePaths -join ';'
 if ((Test-Path -LiteralPath '.venv-ocr/Scripts/python.exe') -and !$env:WOL_OCR_PYTHON) {
     $env:WOL_OCR_PYTHON = Join-Path $PSScriptRoot '.venv-ocr/Scripts/python.exe'
 }
+$WolLanArguments = @()
+if ($Lan) { $WolLanArguments += '--lan'; if ($LanIp) { $WolLanArguments += @('--lan-ip', $LanIp) } }
 if ($CheckOnly) {
-    & $WolPython -m tools.local_app --check --port $Port
+    & $WolPython -m tools.local_app --check --port $Port @WolLanArguments
     if ($LASTEXITCODE -ne 0) { throw 'Local prerequisites failed. Resolve the actionable error above, then run this command again.' }
     return
 }
@@ -103,6 +124,7 @@ $env:WOL_API_KEY = $WolOperatorKey
 try {
     $WolArguments = @('-m','tools.local_app','--port',"$Port")
     if ($NoBrowser) { $WolArguments += '--no-browser' }
+    $WolArguments += $WolLanArguments
     & $WolPython @WolArguments
     if ($LASTEXITCODE -ne 0) { throw 'WorldOutLoud did not start. See the diagnostic above.' }
 } finally {
