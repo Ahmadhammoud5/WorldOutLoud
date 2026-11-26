@@ -12,18 +12,21 @@ import { limitedStep, type LimitedRecord } from '../services/limitedNotice';
 import { Icon } from './Icons';
 
 export type Phase = 'starting' | 'calibrating' | 'listening' | 'hearing' | 'thinking' | 'preparing' | 'speaking' | 'warning' | 'notice' | 'resuming' | 'manual' | 'recording' | 'paused' | 'stopped'
-  | 'offline' | 'micUnavailable' | 'cameraUnavailable' | 'switching';
-const PHASE_EXTRA: Record<UiLanguage, Record<'offline' | 'micUnavailable' | 'cameraUnavailable' | 'switching', [string, string]>> = {
+  | 'offline' | 'micUnavailable' | 'cameraUnavailable' | 'switching' | 'micOff';
+const PHASE_EXTRA: Record<UiLanguage, Record<'offline' | 'micUnavailable' | 'cameraUnavailable' | 'switching' | 'micOff', [string, string]>> = {
   en: { offline: ['Connection lost', 'Reconnecting to the laptop… Obstacle warnings are paused.'],
     micUnavailable: ['Microphone unavailable', 'Allow microphone access, then press Retry microphone.'],
+    micOff: ['Microphone off', 'The camera keeps watching. Turn the microphone on to ask by voice.'],
     cameraUnavailable: ['Camera unavailable', 'Allow camera access, then press Start Camera again.'],
     switching: ['Changing language…', 'The microphone is paused for a moment.'] },
   fr: { offline: ['Connexion perdue', 'Reconnexion à l’ordinateur… Alertes d’obstacles en pause.'],
     micUnavailable: ['Micro indisponible', 'Autorisez le micro, puis appuyez sur Réessayer le micro.'],
+    micOff: ['Micro coupé', 'La caméra continue. Activez le micro pour poser une question à voix haute.'],
     cameraUnavailable: ['Caméra indisponible', 'Autorisez la caméra, puis appuyez de nouveau sur Démarrer la caméra.'],
     switching: ['Changement de langue…', 'Le micro est en pause un instant.'] },
   ar: { offline: ['انقطع الاتصال', 'جارٍ إعادة الاتصال بالحاسوب… تنبيهات العوائق متوقفة.'],
     micUnavailable: ['الميكروفون غير متاح', 'اسمح بالوصول إلى الميكروفون ثم اضغط أعد محاولة الميكروفون.'],
+    micOff: ['الميكروفون مغلق', 'تستمر الكاميرا في العمل. شغّل الميكروفون لطرح سؤال بالصوت.'],
     cameraUnavailable: ['الكاميرا غير متاحة', 'اسمح بالوصول إلى الكاميرا ثم اضغط تشغيل الكاميرا من جديد.'],
     switching: ['جارٍ تغيير اللغة…', 'الميكروفون متوقف للحظة.'] },
 };
@@ -62,6 +65,9 @@ const PHASES: Record<UiLanguage, Record<Exclude<Phase, keyof typeof PHASE_EXTRA[
 // Camera overlay: why the current view cannot answer questions. Obstacles are still checked on blurred frames.
 const ISSUE: Record<string, string> = { blur: 'Blurry · obstacles still checked', motion_blur: 'Moving · obstacles still checked', dark: 'Too dark — add light',
   plain: 'Plain surface fills the view', bright: 'Too bright' };
+const MIC_SWITCH: Record<UiLanguage, { on: string; off: string }> = {
+  en: { on: 'Microphone on', off: 'Microphone off' }, fr: { on: 'Micro activé', off: 'Micro coupé' }, ar: { on: 'الميكروفون يعمل', off: 'الميكروفون مغلق' },
+};
 const URGENT_HOLD_MS = 1000;      // an urgent warning waits at most this long for the user to finish speaking
 const RESUME_AFTER_SPEECH_MS = 500; // room echo of the last sentence dies away before the microphone reopens
 const STALL_MS = 3000;
@@ -203,6 +209,9 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
   /** Hands-free listening paused by the app after repeated failures (not a saved preference). */
   const [autoPaused, setAutoPaused] = useState(false);
   const handsFree = p.handsFree && !autoPaused;
+  /** Microphone switch: off releases the device and blocks voice questions; camera streaming is unaffected. */
+  const micOn = p.micOn !== false;
+  const micOnRef = useRef(micOn); micOnRef.current = micOn;
   const speakAnswers = p.speakAnswers && !p.screenReader, speakAlerts = p.speakAlerts && !p.screenReader;
   const alertsOn = p.alertsOn, cues = p.cues;
   const switchingRef = useRef(false); switchingRef.current = switchingLanguage;
@@ -254,7 +263,7 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     clearTimeout(resumeTimer.current);
     resumeTimer.current = setTimeout(() => {
       const l = listener.current;
-      if (!alive.current || !c || controller.current !== c || busy.current || arbiter.current?.busy || !handsFreeRef.current || c.state.camera !== 'running' || switchingRef.current) return;
+      if (!alive.current || !c || controller.current !== c || busy.current || arbiter.current?.busy || !handsFreeRef.current || !micOnRef.current || c.state.camera !== 'running' || switchingRef.current) return;
       if (l?.state === 'paused') { l.resume(); if (cuesRef.current) cue('ready'); }
     }, RESUME_AFTER_SPEECH_MS);
   }, []);
@@ -493,11 +502,17 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     setTurns(items => items.some(i => i.key === key) ? items : [...items, { key, answer: a }].slice(-6));
   }, [state.answer]);
 
-  // Microphone starts only after the camera works (one permission at a time) and stops with it.
+  // Microphone starts only after the camera works (one permission at a time) and stops with it, or when switched off.
   useEffect(() => {
     if (state.camera === 'running') {
       setStartedAt(value => value ?? Date.now());
-      if (supported && !listener.current) {
+      if (!micOn) {
+        // Release the device: no capture, no partial utterance, no fallback recording. A question already sent may finish.
+        if (listener.current) { listener.current.stop(); listener.current = undefined; setListen('off'); }
+        const voice = controller.current?.state.voice;
+        if (voice === 'recording' || voice === 'permission') controller.current?.cancelQuestion(false);
+        setMicError('');
+      } else if (supported && !listener.current) {
         const created = new HandsFreeListener({
           onState: value => {
             if (!alive.current) return;
@@ -512,12 +527,16 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
           onError: message => { if (alive.current) setMicError(message); },
         });
         listener.current = created; setMicError('');
-        void created.start().then(() => { if (!handsFreeRef.current) created.pause(); });
+        // Half-duplex also when switched on mid-answer: never open onto the app's own speech or a pending question.
+        void created.start().then(() => {
+          if (!handsFreeRef.current) created.pause();
+          else if (busy.current || arbiter.current?.busy) { created.pause(); resumeListening(controller.current); }
+        });
       }
     } else if (state.camera === 'stopped' && listener.current) {
       listener.current.stop(); listener.current = undefined; setListen('off');
     }
-  }, [state.camera, supported, answer, micAttempt, releaseHeld, sayNotice]);
+  }, [state.camera, supported, answer, micAttempt, releaseHeld, sayNotice, micOn, resumeListening]);
   // A microphone problem is spoken once (it is otherwise only on screen).
   useEffect(() => {
     if (micError && said.current.mic !== micError) { said.current.mic = micError; sayNotice('mic_unavailable'); }
@@ -568,9 +587,11 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
   const stopSpeaking = () => {
     arbiter.current?.cancel(item => item.kind === 'answer' || item.kind === 'notice');
   };
+  /** Microphone ON/OFF. Never touches the camera, controller session or speaker output. */
+  const toggleMic = () => setPref({ micOn: !micOnRef.current });
   const tapToAsk = () => {
     const c = controller.current, l = listener.current;
-    if (!c || c.state.camera !== 'running') return;
+    if (!c || c.state.camera !== 'running' || !micOnRef.current) return;
     stopSpeaking();
     if (l && l.state !== 'off' && l.state !== 'starting') {
       if (l.state === 'manual') { if (!l.endManual()) { setNotice('Recording was too short. Try again.'); if (handsFreeRef.current) l.resume(); } }
@@ -604,12 +625,12 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     speech.say({ kind: 'answer', group: 'replay', text: last.answer, play: () => session.speak().then(() => 'spoken') });
   };
   // Keyboard shortcuts (announced in Settings and on the buttons): work without finding the button.
-  const keyActions = useRef({ ask: tapToAsk, stop: stopSpeaking, repeat: replay });
-  keyActions.current = { ask: tapToAsk, stop: stopSpeaking, repeat: replay };
+  const keyActions = useRef({ ask: tapToAsk, stop: stopSpeaking, repeat: replay, mic: toggleMic });
+  keyActions.current = { ask: tapToAsk, stop: stopSpeaking, repeat: replay, mic: toggleMic };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!event.altKey || event.ctrlKey || event.metaKey) return;
-      const action = ({ KeyA: 'ask', KeyS: 'stop', KeyR: 'repeat' } as const)[event.code as 'KeyA' | 'KeyS' | 'KeyR'];
+      const action = ({ KeyA: 'ask', KeyS: 'stop', KeyR: 'repeat', KeyM: 'mic' } as const)[event.code as 'KeyA' | 'KeyS' | 'KeyR' | 'KeyM'];
       if (!action) return;
       event.preventDefault(); keyActions.current[action]();
     };
@@ -627,13 +648,13 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     // A streamed answer's first sentence plays while the request is still open: speaking wins over thinking.
     state.speech === 'Speaking answer' ? 'speaking' : state.voice === 'asking' ? 'thinking' : state.speech==='Preparing local speech'?'preparing':
     state.voice === 'recording' || state.voice === 'permission' ? 'recording' :
-    micError && listen === 'off' ? 'micUnavailable' :
+    !micOn ? 'micOff' : micError && listen === 'off' ? 'micUnavailable' :
     listen === 'manual' ? 'manual' : listen === 'hearing' ? 'hearing' : listen === 'calibrating' || listen === 'starting' ? 'calibrating' :
     listen === 'listening' ? 'listening' : listen === 'paused' && handsFree ? 'resuming' : 'paused';
   const [title, hint] = (PHASE_EXTRA[language] as Record<string, [string, string]>)[phase] ?? (PHASES[language] as Record<string, [string, string]>)[phase];
   const answerData = state.answer;
   const u = t.ui, a = appStrings(language);
-  const micText = listen === 'off' ? (micError ? u.unavailable : supported ? u.off : u.tapOnly) :
+  const micText = !micOn ? MIC_SWITCH[language].off : listen === 'off' ? (micError ? u.unavailable : supported ? u.off : u.tapOnly) :
     listen === 'paused' ? (phase === 'speaking' || phase === 'warning' || phase === 'notice' || phase==='preparing' || phase === 'thinking' || phase === 'resuming' || phase === 'switching' ? u.muted : u.paused) : listen === 'hearing' ? u.hearing : listen === 'manual' ? u.recording : u.listening;
   const recordingManually = listen === 'manual' || state.voice === 'recording';
   const limitedText = limitedReason === 'offline' ? OFFLINE_LIMITED[language] : t.limited[limitedReason as keyof typeof t.limited] ?? limitedReason;
@@ -674,7 +695,9 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     <div><strong>{title}</strong><p>{hint}</p></div>
   </div>;
   const errorBlock = (state.error || micError) ? <p className="wl-error" role={speakAnswers ? undefined : 'alert'}>{state.error || micError}</p> : null;
-  const askControl = <button className={`wl-button wl-primary ${recordingManually ? 'recording' : ''}`} disabled={state.camera !== 'running' || busy.current || switchingLanguage}
+  const micControl = <button className={`wl-button wl-mic-switch ${micOn ? 'on' : 'off'}`} role="switch" aria-checked={micOn} aria-keyshortcuts="Alt+M"
+    onClick={toggleMic}><Icon name={micOn ? 'mic' : 'micOff'}/>{micOn ? MIC_SWITCH[language].on : MIC_SWITCH[language].off}</button>;
+  const askControl = <button className={`wl-button wl-primary ${recordingManually ? 'recording' : ''}`} disabled={state.camera !== 'running' || busy.current || switchingLanguage || !micOn}
     ref={askButton} aria-keyshortcuts="Alt+A" onClick={tapToAsk}><Icon name="mic"/>{recordingManually ? u.send : u.tapToAsk}</button>;
   const speechControl = state.speech === 'Speaking answer'
     ? <button className="wl-button" aria-keyshortcuts="Alt+S" onClick={stopSpeaking}><Icon name="stop"/>{u.stopSpeaking}</button>
@@ -682,7 +705,7 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
   const testButton = <button className="wl-button" disabled={state.camera !== 'running'} onClick={testSound}><Icon name="speaker"/>{t.testSound}</button>;
   const recoveryControls = <>
     {state.camera === 'stopped' && <button className="wl-button" onClick={() => void controller.current?.start()}>{u.restartCamera}</button>}
-    {micError&&state.camera==='running'&&<button className="wl-button" onClick={()=>{controller.current?.cancelQuestion();listener.current?.stop();listener.current=undefined;setMicError('');setMicAttempt(n=>n+1);}}>{u.retryMic}</button>}
+    {micError&&micOn&&state.camera==='running'&&<button className="wl-button" onClick={()=>{controller.current?.cancelQuestion();listener.current?.stop();listener.current=undefined;setMicError('');setMicAttempt(n=>n+1);}}>{u.retryMic}</button>}
   </>;
   const srRegion = <p className="wl-visually-hidden" aria-live="polite">{srMessage}</p>;
   const conversationInner = (legacy: boolean) => <>
@@ -721,7 +744,7 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     {answerData?.speech_model_note && <p className="wl-note" role="status">
       {SPEECH_MODEL_NOTES[answerData.speech_model_note] ?? 'The Arabic speech model was not used'}; {speechModelLabel(answerData.speech_model ?? '')} transcribed this question, so recognition may be less accurate.
     </p>}
-    <div className="wl-actions">{askControl}{speechControl}{legacy && testButton}{recoveryControls}</div>
+    <div className="wl-actions">{micControl}{askControl}{speechControl}{legacy && testButton}{recoveryControls}</div>
     {legacy && testResult && <p className="wl-note" role="status">{testResult}</p>}
     <p className="wl-muted">{u.shortcuts}</p>
     <p className="wl-safety">{t.safetyShort}</p>
@@ -858,7 +881,7 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     {phaseBlock}
     {errorBlock}
     {notice && <p className="wl-note">{notice}</p>}
-    <div className="wl-hero-actions">{askControl}{speechControl}{recoveryControls}</div>
+    <div className="wl-hero-actions">{micControl}{askControl}{speechControl}{recoveryControls}</div>
   </div>;
   const showAlert = view === 'home' || view === 'voice' || !!banner;
   const liveSettings = <div className="wl-live-settings">

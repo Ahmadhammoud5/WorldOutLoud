@@ -1,9 +1,10 @@
 /** Inline SVG icons (decorative: always aria-hidden; buttons carry their own text). */
-export type IconName = 'home' | 'mic' | 'memory' | 'help' | 'settings' | 'camera' | 'sparkle' | 'stop' | 'access'
+export type IconName = 'home' | 'mic' | 'micOff' | 'memory' | 'help' | 'settings' | 'camera' | 'sparkle' | 'stop' | 'access'
   | 'speaker' | 'repeat' | 'phone' | 'shield' | 'eye' | 'warning' | 'chevron';
 const PATHS: Record<IconName, string> = {
   home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
   mic: 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zm-7 9a7 7 0 0 0 14 0M12 19v3M8 22h8',
+  micOff: 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zm-7 9a7 7 0 0 0 14 0M12 19v3M8 22h8M3 3l18 18',
   memory: 'M12 7v5l3 2M21 12a9 9 0 1 1-3-6.7M21 4v4h-4',
   help: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zm-2.5-11.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14m0 3h.01',
   settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-3a7.4 7.4 0 0 0-.1-1.3l2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2.2-1.3L14.3 3h-4l-.4 2.4a7.6 7.6 0 0 0-2.2 1.3l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2.6l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 0 0 2.2 1.3l.4 2.4h4l.4-2.4a7.6 7.6 0 0 0 2.2-1.3l2.4 1 2-3.4-2-1.6c.1-.4.1-.9.1-1.3z',

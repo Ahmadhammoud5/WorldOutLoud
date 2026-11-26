@@ -13,6 +13,8 @@ export interface LivePrefs {
   facingAuto: boolean;
   /** Voice-activity listening: just talk, no button. */
   handsFree: boolean;
+  /** Microphone capture allowed. Off: the microphone is released (not merely paused); the camera keeps streaming. */
+  micOn: boolean;
   /** Speak answers and status with the app voice. */
   speakAnswers: boolean;
   /** Short tones when listening starts again and when a question was heard. */
@@ -24,7 +26,7 @@ export interface LivePrefs {
   lowPower: boolean;
 }
 export const DEFAULT_LIVE_PREFS: LivePrefs = {
-  alertsOn: true, speakAlerts: true, facingForward: false, facingAuto: true, handsFree: true, speakAnswers: true, cues: true, screenReader: false, lowPower: false,
+  alertsOn: true, speakAlerts: true, facingForward: false, facingAuto: true, handsFree: true, micOn: true, speakAnswers: true, cues: true, screenReader: false, lowPower: false,
 };
 
 export interface Preferences extends LivePrefs {
@@ -60,6 +62,6 @@ export function savePreferences(value: Preferences) {
   try { localStorage.setItem(KEY, JSON.stringify(value)); } catch { /* private mode: settings last for this visit */ }
 }
 export function livePrefs(value: Preferences): LivePrefs {
-  const { alertsOn, speakAlerts, facingForward, facingAuto, handsFree, speakAnswers, cues, screenReader, lowPower } = value;
-  return { alertsOn, speakAlerts, facingForward, facingAuto, handsFree, speakAnswers, cues, screenReader, lowPower };
+  const { alertsOn, speakAlerts, facingForward, facingAuto, handsFree, micOn, speakAnswers, cues, screenReader, lowPower } = value;
+  return { alertsOn, speakAlerts, facingForward, facingAuto, handsFree, micOn, speakAnswers, cues, screenReader, lowPower };
 }

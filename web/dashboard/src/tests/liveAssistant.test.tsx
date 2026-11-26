@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BackendSessionClient } from '../services/backendServices';
 import { LiveAssistant } from '../components/LiveAssistant';
+import { DEFAULT_LIVE_PREFS } from '../services/preferences';
 import { FakeAudioContext, join, noise, tone } from './audioFixtures';
 
 // Fixture camera, microphone, HTTP, Web Audio and speech: no real devices or AI models.
@@ -458,4 +459,101 @@ it('drops an ordinary warning that became obsolete while the user was still aski
   await feed(noise(1.3));
   expect(f.asks()).toHaveLength(1);
   expect(spoken()).toEqual([]);                              // too old to be useful: not spoken
+});
+
+// ---- Microphone ON/OFF switch: the camera keeps streaming; the microphone is released, not merely paused. ----
+const micSwitch = () => screen.getByRole('switch', { name: /Microphone/ });
+const feedLatest = (samples: Float32Array) => act(async () => { FakeAudioContext.instances.at(-1)!.feed(samples); await vi.advanceTimersByTimeAsync(0); });
+const frames = (f: ReturnType<typeof fixture>) => f.fetcher.mock.calls.filter(([path]) => String(path).endsWith('/frames')).length;
+const micRequests = (f: ReturnType<typeof fixture>) => f.media.mock.calls.filter(([c]) => c.audio).length;
+
+it('starts camera-only with the microphone off: no microphone permission, frames stream, voice asking is disabled', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client} prefs={{ ...DEFAULT_LIVE_PREFS, micOn: false }} onPrefs={() => undefined}/>);
+  await settle(); await settle();
+  expect(f.media.mock.calls.map(([c]) => c.audio ? 'mic' : 'camera')).toEqual(['camera']);
+  expect(phase()).toBe('Microphone off');
+  expect(micSwitch()).toHaveAttribute('aria-checked', 'false');
+  expect(micSwitch()).toHaveTextContent('Microphone off');
+  expect(document.querySelector('[aria-keyshortcuts="Alt+A"]')).toBeDisabled();
+  const before = frames(f);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(frames(f)).toBeGreaterThan(before);
+  expect(f.asks()).toHaveLength(0);
+});
+
+it('switching the microphone off mid-question discards it and releases the device; on again resumes without a new camera', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle();
+  await feed(noise(0.8)); await listenReady();
+  await feed(tone(0.6));
+  expect(phase()).toBe('Hearing you…');
+  await act(async () => { fireEvent.click(micSwitch()); await vi.advanceTimersByTimeAsync(0); });
+  expect(f.mic.stop).toHaveBeenCalled();
+  expect(FakeAudioContext.instances[0].closed).toBe(true);
+  expect(phase()).toBe('Microphone off');
+  await feed(noise(1.3));                          // the rest of the old utterance: nothing is sent
+  expect(f.asks()).toHaveLength(0);
+  const before = frames(f);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(frames(f)).toBeGreaterThan(before);       // camera streaming continues
+  expect(f.camera.stop).not.toHaveBeenCalled();
+
+  await act(async () => { fireEvent.click(micSwitch()); await vi.advanceTimersByTimeAsync(0); });
+  expect(micSwitch()).toHaveAttribute('aria-checked', 'true');
+  expect(f.media.mock.calls.filter(([c]) => !c.audio)).toHaveLength(1);   // same camera stream
+  await feedLatest(noise(0.8)); await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  expect(phase()).toBe('Listening');
+  await feedLatest(join(tone(1), noise(1.3)));
+  expect(f.asks()).toHaveLength(1);
+});
+
+it('switching off while thinking lets the sent question finish and speak, but listening never restarts', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle();
+  await feed(noise(0.8)); await listenReady();
+  await feed(join(tone(1), noise(1.3)));
+  expect(f.asks()).toHaveLength(1);
+  await act(async () => { fireEvent.click(micSwitch()); await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { f.pendingAnswers[0].resolve(reply('What is here?', 'A chair.')); await vi.advanceTimersByTimeAsync(0); });
+  expect(screen.getByText('A chair.')).toBeInTheDocument();
+  expect(speak.mock.calls.map(([u]) => (u as unknown as { text: string }).text)).toContain('A chair.');
+  await act(async () => { utterances.at(-1)!.onend?.(); await vi.advanceTimersByTimeAsync(1000); });
+  expect(phase()).toBe('Microphone off');
+  expect(micRequests(f)).toBe(1);
+  expect(FakeAudioContext.instances.every(c => c.closed)).toBe(true);
+});
+
+it('switching on during a spoken answer does not record the answer; listening resumes after it ends', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle();
+  await feed(noise(0.8)); await listenReady();
+  await feed(join(tone(1), noise(1.3)));
+  await act(async () => { f.pendingAnswers[0].resolve(reply('Q?', 'A table.')); await vi.advanceTimersByTimeAsync(0); });
+  expect(phase()).toBe('Speaking');
+  await act(async () => { fireEvent.click(micSwitch()); await vi.advanceTimersByTimeAsync(0); });  // off
+  await act(async () => { fireEvent.click(micSwitch()); await vi.advanceTimersByTimeAsync(0); });  // on again mid-answer
+  await feedLatest(noise(0.8)); await feedLatest(join(tone(1.5), noise(1.3)));  // the answer leaking into the mic
+  expect(f.asks()).toHaveLength(1);
+  await act(async () => { utterances.at(-1)!.onend?.(); await vi.advanceTimersByTimeAsync(700); });
+  await feedLatest(noise(0.8));                     // the new microphone measures background noise first
+  expect(phase()).toBe('Listening');
+});
+
+it('rapid repeated toggling leaves exactly one open microphone and no duplicate questions', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle();
+  for (let i = 0; i < 5; i++) fireEvent.click(micSwitch());   // ends off
+  await settle();
+  expect(phase()).toBe('Microphone off');
+  expect(FakeAudioContext.instances.every(c => c.closed)).toBe(true);
+  fireEvent.click(micSwitch()); await settle(); await settle();
+  expect(FakeAudioContext.instances.filter(c => !c.closed)).toHaveLength(1);
+  await feedLatest(noise(0.8)); await listenReady();
+  await feedLatest(join(tone(1), noise(1.3)));
+  expect(f.asks()).toHaveLength(1);
 });
