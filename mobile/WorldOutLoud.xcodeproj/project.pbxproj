@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AA9900000000000000000001 /* PremiumTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA9900000000000000000002 /* PremiumTheme.swift */; };
 		F5000000000000000000006B /* StreamingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50000000000000000000007; };
 		F5000000000000000000006A /* CameraStreamingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50000000000000000000006; };
 		F50000000000000000000069 /* StreamingTestScenario.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50000000000000000000005; };
@@ -87,6 +88,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		AA9900000000000000000002 /* PremiumTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PremiumTheme.swift; sourceTree = "<group>"; };
 		F60000000000000000000001 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Configuration/Signing.xcconfig; sourceTree = SOURCE_ROOT; };
 		F50000000000000000000007 /* StreamingUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamingUITests.swift; sourceTree = "<group>"; };
 		F50000000000000000000006 /* CameraStreamingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraStreamingTests.swift; sourceTree = "<group>"; };
@@ -322,6 +324,7 @@
 			isa = PBXGroup;
 			children = (
 				37E24F39DD227AB306059DD8 /* AccessibleActionStyle.swift */,
+				AA9900000000000000000002 /* PremiumTheme.swift */,
 				D925E06C349CE8705A8A26E3 /* HealthProgressStyle.swift */,
 			);
 			path = Components;
@@ -644,6 +647,7 @@
 				A00000000000000000000005 /* CameraPreview.swift in Sources */,
 				A00000000000000000000006 /* CameraView.swift in Sources */,
 				7D6E206D007C1BDEB7D2CE01 /* AccessibleActionStyle.swift in Sources */,
+				AA9900000000000000000001 /* PremiumTheme.swift in Sources */,
 				F8E20E1301EB5C10BA1F5233 /* HealthProgressStyle.swift in Sources */,
 				A00000000000000000000002 /* OpeningScreen.swift in Sources */,
 				A000000000000000000000D3 /* SnapshotQuestionView.swift in Sources */,

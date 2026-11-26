@@ -7,6 +7,9 @@ struct HealthProgressStyle: ProgressViewStyle {
         HStack(spacing: 12) {
             Image(systemName: "arrow.triangle.2.circlepath").accessibilityHidden(true)
             configuration.label
-        }.foregroundStyle(Color(uiColor: .label))
+        }.padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PremiumTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 16))
+            .foregroundStyle(PremiumTheme.accent)
     }
 }

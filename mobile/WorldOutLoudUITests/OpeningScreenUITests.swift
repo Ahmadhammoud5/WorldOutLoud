@@ -3,6 +3,99 @@ import XCTest
 final class OpeningScreenUITests: XCTestCase {
 
     @MainActor
+    func testOceanHelpAndQuickActions() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["--voice-test", "ready", "--server-test", "success"]
+        app.launch()
+        XCTAssertTrue(app.buttons["opening.help"].waitForExistence(timeout: 10))
+        app.buttons["opening.help"].tap()
+        XCTAssertTrue(app.buttons["opening.helpDone"].waitForExistence(timeout: 5))
+        try app.performAccessibilityAudit()
+        attachScreenshot(app, name: "Ocean Help")
+        app.buttons["opening.helpDone"].tap()
+        XCTAssertTrue(app.buttons["opening.helpDone"].waitForNonExistence(timeout: 5))
+        let home = app.scrollViews["opening.content"]
+        XCTAssertTrue(home.exists)
+        home.swipeUp()
+        tapAssistant(app, "opening.quickVoice")
+        XCTAssertTrue(app.buttons["voice.back"].waitForExistence(timeout: 5))
+        expectVoice(app, "Ready to record")
+        app.buttons["voice.back"].tap()
+        home.swipeUp()
+        tapAssistant(app, "opening.quickSettings")
+        XCTAssertTrue(app.buttons["server.save"].waitForExistence(timeout: 5))
+        app.buttons["server.back"].tap()
+        XCTAssertTrue(app.buttons["opening.startCamera"].exists)
+    }
+
+
+    @MainActor
+    func testPremiumLargestTextSaveTarget() throws {
+        let app = openServerSettings(mode: "success", large: true)
+        let field = app.descendants(matching: .any).matching(identifier: "server.url").firstMatch
+        scrollAssistant(app, to: field)
+        field.tap()
+        field.typeText("https://backend.example")
+        scrollAssistant(app, to: app.buttons["server.save"])
+        attachScreenshot(app, name: "Largest text before Save")
+        let before = XCTAttachment(string: app.debugDescription)
+        before.name = "Largest text Save hierarchy"; before.lifetime = .keepAlways; add(before)
+        app.buttons["server.save"].tap()
+        attachScreenshot(app, name: "Largest text after Save")
+        XCTAssertTrue(app.buttons["server.back"].exists)
+        XCTAssertTrue(app.staticTexts["server.configuration"].label.contains("https://backend.example"))
+    }
+
+    @MainActor
+    func testPremiumLightAppearance() throws {
+        try auditPremiumAppearance("Light")
+    }
+
+    @MainActor
+    func testPremiumDarkAppearance() throws {
+        try auditPremiumAppearance("Dark")
+    }
+
+    @MainActor
+    private func auditPremiumAppearance(_ appearance: String) throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let originalAppearance = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = originalAppearance }
+        XCUIDevice.shared.appearance = appearance == "Dark" ? .dark : .light
+        app.launchArguments += ["--voice-test", "ready", "--snapshot-test", "success",
+                                "--server-test", "success"]
+        app.launch()
+        XCUIDevice.shared.appearance = appearance == "Dark" ? .dark : .light
+        XCTAssertEqual(XCUIDevice.shared.appearance, appearance == "Dark" ? .dark : .light)
+        XCTAssertTrue(app.buttons["opening.startCamera"].waitForExistence(timeout: 10))
+        try app.performAccessibilityAudit()
+        attachScreenshot(app, name: "Premium \(appearance) Home")
+        app.buttons["opening.startCamera"].tap()
+        XCTAssertTrue(app.buttons["camera.question"].waitForExistence(timeout: 5))
+        try app.performAccessibilityAudit()
+        attachScreenshot(app, name: "Premium \(appearance) Camera fallback")
+        app.buttons["camera.question"].tap()
+        XCTAssertTrue(app.staticTexts["voice.status"].waitForExistence(timeout: 5))
+        try app.performAccessibilityAudit()
+        attachScreenshot(app, name: "Premium \(appearance) Voice idle")
+        let record = app.buttons["voice.record"]
+        for _ in 0..<12 where !record.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(record.isHittable)
+        XCTAssertGreaterThanOrEqual(record.frame.height, 44)
+        record.tap()
+        expectVoice(app, "Recording")
+        let stop = app.buttons["voice.stop"]
+        for _ in 0..<12 where !stop.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(stop.isHittable)
+        stop.tap()
+        expectVoice(app, "Recording stopped")
+        try app.performAccessibilityAudit()
+        attachScreenshot(app, name: "Premium \(appearance) Voice stopped")
+    }
+
+    @MainActor
     func testOfflineSpeechDiagnosticLanguagesNeverAutoplayOrExposeSend() throws {
         continueAfterFailure = false
         for language in ["en", "fr", "ar"] {
@@ -173,7 +266,8 @@ final class OpeningScreenUITests: XCTestCase {
         scrollAssistant(app, to: app.buttons["assistant.settings"])
         captureVoiceAuditEvidence(app, name: "Control - before ordinary scrolling", textSize: "default")
 
-        let viewport = app.scrollViews.containing(.button, identifier: "voice.record").firstMatch
+        let viewport = app.scrollViews["voice.controls"]
+        XCTAssertTrue(viewport.exists)
         let description = app.staticTexts["Simulator mock controls. No microphone or audio file is used."]
         let title = viewport.staticTexts["Voice Question"]
         let headerBefore = app.buttons["voice.back"].frame
@@ -185,9 +279,7 @@ final class OpeningScreenUITests: XCTestCase {
         // audit scope or assertion in the original failing test is changed.
         for _ in 0..<12 {
             if viewport.frame.contains(description.frame) && title.isHittable { break }
-            let from = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-            let to = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
-            from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
+            viewport.swipeDown()
         }
         XCTAssertTrue(viewport.frame.contains(description.frame))
         XCTAssertTrue(description.isHittable)

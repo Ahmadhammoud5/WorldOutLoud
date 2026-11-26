@@ -20,11 +20,11 @@ struct SnapshotQuestionView: View {
     var body: some View {
         ScrollView {
           VStack(alignment: .leading, spacing: 24) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Ask about one snapshot").font(.headline)
-                Text("Ask sends one current JPEG and your typed question. It does not send a video stream.")
+            PremiumCard {
+                PremiumHeader(title: "Ask about one snapshot", subtitle: "Ask sends one current JPEG and your typed question. It does not send a video stream.", symbol: "text.bubble")
                 TextField("Your question", text: $model.question, axis: .vertical)
-                    .font(.body)
+                    .buttonStyle(AccessibleActionStyle())
+          .font(.body)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("Your question")
                     .focused($editing)
@@ -40,7 +40,7 @@ struct SnapshotQuestionView: View {
                 .accessibilityIdentifier("question.ask")
             }
             if model.isLoading {
-                VStack(alignment: .leading, spacing: 16) {
+                PremiumCard {
                     ProgressView("Asking about this snapshot…")
                         .accessibilityIdentifier("question.loading")
                     Button("Cancel request") { model.cancel() }
@@ -49,7 +49,7 @@ struct SnapshotQuestionView: View {
                 }
             }
             if let reply = model.reply {
-                VStack(alignment: .leading, spacing: 16) {
+                PremiumCard {
                     Text("AI answer about the submitted snapshot").font(.headline)
                     Text(reply.answer).textSelection(.enabled).accessibilityIdentifier("question.answer")
                     Text("Model: \(reply.model)").accessibilityIdentifier("question.model")
@@ -57,25 +57,26 @@ struct SnapshotQuestionView: View {
                 }
             }
             if let error = model.errorMessage {
-                VStack(alignment: .leading, spacing: 16) {
+                PremiumCard {
                     Text("Request failed").font(.headline)
-                    Text(error).accessibilityIdentifier("question.error")
+                    Text(error).foregroundStyle(PremiumTheme.error).accessibilityIdentifier("question.error")
                     Text("To retry, check the connection or camera, then press Ask again for a fresh snapshot.")
                 }
             }
             NavigationLink("Server Settings") { ServerSettingsView() }
                 .frame(minHeight: 44).accessibilityIdentifier("question.settings")
-            VStack(alignment: .leading, spacing: 16) {
+            PremiumCard {
                 Text(isDemo ? "Simulator test fixture and mock response. No network connection."
                      : (configuration.baseURL == nil ? "Configure a server in Server Settings before asking. No automatic uploads." : "Ask sends one snapshot to your configured server. No automatic uploads."))
                     .accessibilityIdentifier("question.connection")
             }
           }
+          .buttonStyle(AccessibleActionStyle())
           .font(.body)
           .padding(24)
           .frame(maxWidth: .infinity, alignment: .leading)
           }
-        .foregroundStyle(.primary)
+        .premiumScreen()
         .navigationTitle("Snapshot question")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { if usesConfiguration { model.use(client: ConfiguredAskService(configuration: configuration)) } }
@@ -83,4 +84,10 @@ struct SnapshotQuestionView: View {
         .onDisappear { model.cancel() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { model.cancel() } }
     }
+}
+
+#Preview("Snapshot · largest text") {
+    NavigationStack { SnapshotQuestionView(frame: { nil }) }
+        .environmentObject(BackendConfiguration(store: MemoryBackendURLStore()))
+        .dynamicTypeSize(.accessibility5)
 }
