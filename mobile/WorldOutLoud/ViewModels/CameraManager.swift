@@ -75,6 +75,10 @@ final class CameraManager: ObservableObject {
         }
     }
 
+    func orient(_ angle: Double) { controller.orient(angle) }
+    func setPreview(_ renderer: SmoothPreviewRenderer?) { controller.setPreview(renderer) }
+    func setDetail(_ dimension: Double?) { controller.setDetail(dimension) }
+
     func stop() {
         guard isActive else { return }
         isActive = false

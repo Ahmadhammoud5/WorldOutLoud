@@ -24,4 +24,4 @@ enum VoiceError: Error, LocalizedError, Equatable {
 }
 
 enum RecordingEvent: Sendable { case finished, interrupted, failed }
-struct RecordingProgress: Sendable { let duration: TimeInterval; let sizeBytes: Int }
+struct RecordingProgress: Sendable { let duration: TimeInterval; let sizeBytes: Int; var averagePower: Float? = nil }

@@ -9,33 +9,28 @@ struct CameraView: View {
 private struct CameraScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @EnvironmentObject private var configuration: BackendConfiguration
     @ObservedObject var camera: CameraManager
-    @StateObject private var streaming: CameraStreamingModel
     private enum Sheet: String, Identifiable {
-        case question, streaming
+        case question
         var id: String { rawValue }
     }
     @State private var activeSheet: Sheet?
 
-    init(camera: CameraManager) {
-        self.camera = camera
-        _streaming = StateObject(wrappedValue: AppDependencies.makeStreaming(camera: camera))
-    }
-
     var body: some View {
         ZStack {
-            // Transfer the preview layer to the streaming sheet, not the
-            // capture session. Only one preview layer is bound at a time.
-            if activeSheet != .streaming {
-                CameraPreview(session: camera.session)
-                    .accessibilityLabel("Local camera preview")
-                    .accessibilityHidden(camera.status != .running)
-            }
+            CameraPreview(session: camera.session)
+                .accessibilityLabel("Local camera preview")
+                .accessibilityHidden(camera.status != .running)
             if camera.status != .running {
-                Color(uiColor: .systemBackground)
+                PremiumTheme.background
                 ScrollView {
-                    VStack(spacing: 24) {
+                  VStack(spacing: 16) {
+                    PremiumCard {
+                        Image(systemName: "camera.viewfinder")
+                            .font(.system(size: 48, weight: .light))
+                            .foregroundStyle(PremiumTheme.accent).accessibilityHidden(true)
                         if camera.status == .requestingPermission || camera.status == .starting {
                             ProgressView().accessibilityLabel("Starting camera")
                         }
@@ -43,22 +38,22 @@ private struct CameraScreen: View {
                             .font(.title2.bold())
                             .accessibilityAddTraits(.isHeader)
                             .accessibilityIdentifier("camera.status")
-                        Text(camera.statusMessage)
-                            .font(.body)
-                            .accessibilityIdentifier("camera.message")
+                        if dynamicTypeSize.isAccessibilitySize {
+                            DisclosureGroup("Camera guidance") { cameraMessage }
+                        } else { cameraMessage }
                         if camera.status == .denied {
                             Button("Open Settings") {
                                 guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
                                 UIApplication.shared.open(url)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(AccessibleActionStyle())
                             .controlSize(.large)
                             .accessibilityHint("Opens this app’s settings so you can review camera permission.")
                             .accessibilityIdentifier("camera.settings")
                         }
                         if [.unavailable, .failed, .interrupted].contains(camera.status) {
                             Button("Try Again") { camera.retry() }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(AccessibleActionStyle())
                                 .controlSize(.large)
                                 .accessibilityIdentifier("camera.retry")
                         }
@@ -68,21 +63,32 @@ private struct CameraScreen: View {
                     .padding(24)
                     .frame(maxWidth: 520)
                     .frame(maxWidth: .infinity)
+                    if dynamicTypeSize.isAccessibilitySize { cameraControls }
+                  }
+                }
+            } else if dynamicTypeSize.isAccessibilitySize {
+                VStack {
+                    Spacer()
+                    ScrollView { cameraControls }.frame(maxHeight: 300)
+                        .background(PremiumTheme.surface)
                 }
             }
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(PremiumTheme.text)
+        .tint(PremiumTheme.accent)
         .navigationTitle("Camera")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(Color(uiColor: .systemBackground), for: .navigationBar)
+        .toolbarBackground(PremiumTheme.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Ask a question", systemImage: "questionmark.bubble") { activeSheet = .question }
-                    .accessibilityIdentifier("camera.question")
-                    .accessibilityHint("Opens a local voice question. Recording starts only when you press Record.")
+            if camera.status != .running {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Ask a question", systemImage: "questionmark.bubble") { activeSheet = .question }
+                        .accessibilityIdentifier("camera.question")
+                        .accessibilityHint("Opens a local voice question. Recording starts only when you press Record.")
+                }
             }
             ToolbarItem(placement: .topBarLeading) {
                 Button("Back", systemImage: "chevron.left") { dismiss() }
@@ -94,36 +100,46 @@ private struct CameraScreen: View {
             NavigationStack {
                 switch sheet {
                 case .question: questionScreen
-                case .streaming: CameraStreamingView(model: streaming, camera: camera)
                 }
             }
+            .presentationContentInteraction(.scrolls)
         }
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 8) {
-                Text("Send to AI uploads your question. Start Streaming separately sends sampled camera frames to your consented session. Nothing uploads automatically.")
+            if !dynamicTypeSize.isAccessibilitySize { cameraControls }
+        }
+        .onAppear { if scenePhase == .active { camera.start() } }
+        .onDisappear { camera.stop() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { camera.start() } else { camera.stop() }
+        }
+    }
+
+    private var cameraMessage: some View {
+        Text(camera.statusMessage).font(.body).accessibilityIdentifier("camera.message")
+    }
+
+    private var cameraControls: some View {
+            VStack(spacing: 16) {
+                Text("Local preview")
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(PremiumTheme.accent).accessibilityHidden(true)
+                Text("Snapshots and audio stay local until you press Send to AI. No automatic uploads.")
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
                     .accessibilityIdentifier("camera.privacy")
-                Button("Streaming") { activeSheet = .streaming }
+                if camera.status == .running {
+                    Button { activeSheet = .question } label: {
+                        Label("Ask a question", systemImage: "mic.fill")
+                    }
                     .buttonStyle(AccessibleActionStyle())
-                    .accessibilityIdentifier("camera.streaming")
-                    .accessibilityHint("Opens explicit Start and Stop controls for your consented session, or a labeled development diagnostic.")
+                    .accessibilityIdentifier("camera.question")
+                    .accessibilityHint("Opens a local voice question. Recording starts only when you press Record.")
+                }
             }
             .padding()
-            .background(Color(uiColor: .systemBackground))
-        }
-        .onAppear {
-            streaming.observe(configuration: configuration)
-            streaming.cameraStatusChanged(camera.status)
-            if scenePhase == .active { camera.start() }
-        }
-        .onChange(of: camera.status) { _, status in streaming.cameraStatusChanged(status) }
-        .onDisappear { streaming.leaveCamera(); camera.stop() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { camera.start() }
-            else { streaming.becameInactive(); camera.stop() }
-        }
+            .background(PremiumTheme.surface)
     }
 
     @ViewBuilder

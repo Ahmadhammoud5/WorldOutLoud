@@ -64,10 +64,13 @@ private final class NativeRecordingResources: @unchecked Sendable {
             let session = AVAudioSession.sharedInstance()
             original = (session.category, session.mode, session.categoryOptions)
             do {
-                try session.setCategory(.record, mode: .measurement, options: [])
+                // Play-and-record (speaker output) lets a short warning cue sound while a question is being
+                // recorded, as on the web; speech output still never overlaps recording (exclusive lease).
+                try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
                 try session.setActive(true)
             } catch { throw VoiceError.session }
             let recorder = try AVAudioRecorder(url: fileURL, settings: AudioRecordingLimits.settings)
+            recorder.isMeteringEnabled = true
             self.recorder = recorder
             let delegate = RecorderEventDelegate(events)
             self.delegate = delegate
@@ -151,7 +154,8 @@ actor NativeAudioRecording: AudioRecording {
         }
         let bytes = (try? resources.fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         guard bytes < AudioRecordingLimits.maxBytes else { throw VoiceError.size }
-        return RecordingProgress(duration: resources.elapsed, sizeBytes: bytes)
+        resources.recorder?.updateMeters()
+        return RecordingProgress(duration: resources.elapsed, sizeBytes: bytes, averagePower: resources.recorder?.averagePower(forChannel: 0))
     }
     func stop() throws -> VoiceRecording {
         guard active else { throw VoiceError.recording }

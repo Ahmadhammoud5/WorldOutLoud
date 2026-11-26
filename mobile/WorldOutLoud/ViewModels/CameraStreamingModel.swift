@@ -99,7 +99,7 @@ final class CameraStreamingModel: ObservableObject {
             case .finished(let failed):
                 self.task = nil
                 self.state = failed ? .failed : .idle
-                self.errorMessage = failed ? "Streaming failed. Check session expiry, server connection and clock synchronization, then start explicitly." : nil
+                self.errorMessage = failed ? (self.isNetworkTransport ? "Streaming failed. Check session expiry, server connection and clock synchronization, then start explicitly." : "The development mock could not stream. Retry to start a new mock session.") : nil
             }
         }
         task = Task {

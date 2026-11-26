@@ -189,3 +189,22 @@ final class CameraFramePipelineTests: XCTestCase {
         }
     }
 }
+
+
+extension CameraFramePipelineTests {
+    func testLiveEncoderResizesJPEGAndMetadataTogether() throws {
+        let pipeline = CameraFramePipeline(encoder: CoreImageJPEGEncoder(quality: 0.6, maxDimension: 16), minimumInterval: 0.4)
+        pipeline.begin()
+        pipeline.process(try makeFrameSample(width: 32, height: 24), uptime: 10, receivedAt: Date(timeIntervalSince1970: 1000))
+        let frame = try XCTUnwrap(pipeline.latestFrame)
+        XCTAssertEqual(frame.width,16);XCTAssertEqual(frame.height,12)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(frame.jpegData as CFData,nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source,0,nil))
+        XCTAssertEqual(image.width,16);XCTAssertEqual(image.height,12)
+        pipeline.process(try makeFrameSample(),uptime:10.3,receivedAt:Date())
+        XCTAssertEqual(pipeline.latestStreamingFrame?.sequence,1)
+        pipeline.process(try makeFrameSample(),uptime:10.5,receivedAt:Date())
+        XCTAssertEqual(pipeline.latestStreamingFrame?.sequence,2)
+        pipeline.end();XCTAssertNil(pipeline.latestFrame)
+    }
+}

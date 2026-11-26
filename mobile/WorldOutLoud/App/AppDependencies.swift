@@ -2,15 +2,6 @@ import Foundation
 
 @MainActor
 enum AppDependencies {
-    static func makeStreaming(camera: CameraManager) -> CameraStreamingModel {
-        #if DEBUG
-        if let diagnostic = StreamingTestScenario.model(source: camera.frameSource,
-            permission: { [weak camera] in camera?.hasCameraPermission == true }) { return diagnostic }
-        #endif
-        return CameraStreamingModel(source: camera.frameSource,
-                                    permission: { [weak camera] in camera?.hasCameraPermission == true })
-    }
-
     static func makeConfiguration() -> BackendConfiguration {
     #if DEBUG && targetEnvironment(simulator)
         let args = ProcessInfo.processInfo.arguments

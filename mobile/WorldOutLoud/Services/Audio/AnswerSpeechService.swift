@@ -28,6 +28,8 @@ protocol AnswerSpeechDriving: AnyObject, Sendable {
 final class AnswerSpeechService: ObservableObject {
     @Published private(set) var isSpeaking = false
     @Published private(set) var message = "Ready to speak."
+    var rate: Float = 0.5
+    var voiceIdentifier = ""
     private let driver: any AnswerSpeechDriving
     private var generation = 0
     init(driver: (any AnswerSpeechDriving)? = nil) { self.driver = driver ?? Self.defaultDriver() }
@@ -42,24 +44,39 @@ final class AnswerSpeechService: ObservableObject {
         #endif
         return NativeAnswerSpeechDriver()
     }
-    func speak(_ answer: String, language: AnswerLanguage) {
+    enum Result: Equatable { case spoken, interrupted, noVoice, busy, failed }
+    /// Completion of the utterance in progress; always called exactly once (also when stopped or replaced).
+    private var pending: (@MainActor (Result) -> Void)?
+    /// Name and language of the voice used last (Diagnostics).
+    private(set) var lastVoice: String?
+
+    func speak(_ answer: String, language: AnswerLanguage) { say(answer, language: language) { _ in } }
+
+    /// Speaks `text` and reports what really happened. A new utterance or `stop()` interrupts the current one.
+    func say(_ text: String, language: AnswerLanguage, rateScale: Float = 1, done: @escaping @MainActor (Result) -> Void) {
         stop()
-        guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { done(.failed); return }
         let token = generation
         do {
-            try driver.speak(answer, language: language) { [weak self] event in
+            if let native = driver as? NativeAnswerSpeechDriver { native.rate = rate * rateScale; native.voiceIdentifier = voiceIdentifier }
+            pending = done
+            try driver.speak(text, language: language) { [weak self] event in
                 guard let self, token == self.generation else { return }
                 self.isSpeaking = false
                 self.message = event == .finished ? "Finished speaking." : "Speech interrupted. Press Replay Answer to start again."
+                let callback = self.pending; self.pending = nil
+                callback?(event == .finished ? .spoken : .interrupted)
             }
             isSpeaking = true
-            message = "Speaking answer in \(language.title)."
+            lastVoice = (driver as? NativeAnswerSpeechDriver)?.lastVoice
+            message = "Speaking in \(language.title)."
         } catch {
             isSpeaking = false
+            pending = nil
             switch error as? AnswerSpeechError {
-            case .unavailable: message = "No available iOS voice for \(language.title). Choose another language or read the answer."
-            case .busy: message = "Audio is in use. Stop recording before speaking."
-            default: message = "Speech could not start. Try again after audio becomes available."
+            case .unavailable: message = "No available iOS voice for \(language.title). Choose another language or read the answer."; done(.noVoice)
+            case .busy: message = "Audio is in use. Stop recording before speaking."; done(.busy)
+            default: message = "Speech could not start. Try again after audio becomes available."; done(.failed)
             }
         }
     }
@@ -68,12 +85,23 @@ final class AnswerSpeechService: ObservableObject {
         driver.stop()
         isSpeaking = false
         message = "Ready to speak."
+        let callback = pending; pending = nil
+        callback?(.interrupted)
+    }
+    /// Test drivers always "have" a voice; the system driver checks the installed iOS voices.
+    func hasVoice(_ language: AnswerLanguage) -> Bool { !(driver is NativeAnswerSpeechDriver) || Self.hasVoice(language) }
+    /// An installed iOS voice exists for this language (otherwise the server's offline voice may be used).
+    static func hasVoice(_ language: AnswerLanguage) -> Bool {
+        AVSpeechSynthesisVoice.speechVoices().contains { $0.language.lowercased().hasPrefix(language.rawValue + "-") || $0.language == language.rawValue }
     }
 }
 
 /// Shares the recorder's exclusive session lease; stale delegate callbacks cannot stop a replay.
 @MainActor
 final class NativeAnswerSpeechDriver: NSObject, AnswerSpeechDriving, AVSpeechSynthesizerDelegate {
+    var rate: Float = 0.5
+    private(set) var lastVoice: String?
+    var voiceIdentifier = ""
     private let synthesizer = AVSpeechSynthesizer()
     private let id = UUID()
     private var utteranceID: ObjectIdentifier?
@@ -85,7 +113,7 @@ final class NativeAnswerSpeechDriver: NSObject, AnswerSpeechDriving, AVSpeechSyn
     func speak(_ text: String, language: AnswerLanguage, completion: @escaping @MainActor (SpeechEvent) -> Void) throws {
         stop()
         let voices = AVSpeechSynthesisVoice.speechVoices()
-        guard let voice = voices.first(where: { $0.language.lowercased().hasPrefix(language.rawValue + "-") || $0.language == language.rawValue }) else {
+        guard let voice = voices.first(where: { $0.identifier == voiceIdentifier && $0.language.hasPrefix(language.rawValue) }) ?? voices.first(where: { $0.language.lowercased().hasPrefix(language.rawValue + "-") || $0.language == language.rawValue }) else {
             throw AnswerSpeechError.unavailable
         }
         guard AudioSessionLease.shared.acquire(id) else { throw AnswerSpeechError.busy }
@@ -99,6 +127,8 @@ final class NativeAnswerSpeechDriver: NSObject, AnswerSpeechDriving, AVSpeechSyn
         self.completion = completion
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
+        utterance.rate = min(0.7, max(0.3, rate))
+        lastVoice = "\(voice.name) (\(voice.language))"
         let identifier = ObjectIdentifier(utterance)
         utteranceID = identifier
         for name in [AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,

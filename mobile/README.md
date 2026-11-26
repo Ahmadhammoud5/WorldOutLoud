@@ -328,6 +328,13 @@ before sending any frames. This milestone adds no disk or network paths.
 
 ## Build and test
 
+A fresh checkout needs no signing setup for the Simulator, tests or an unsigned
+Release build. For a physical iPhone, create the ignored
+`mobile/Configuration/Signing.local.xcconfig` once with the single line
+`DEVELOPMENT_TEAM = <your Apple team ID>`; the tracked `Signing.xcconfig`
+includes it. Never add a team ID to `project.pbxproj`. Backend pairing and the
+native Live Assistant are described in `docs/IOS_PHONE_PAIRING.md`.
+
 From the repository root:
 
 ```bash

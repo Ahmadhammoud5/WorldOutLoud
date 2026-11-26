@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class VoiceRecordingModel: ObservableObject {
     @Published private(set) var state: VoiceState = .permissionNeeded
+    @Published private(set) var averagePower: Float?
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var recording: VoiceRecording?
     @Published private(set) var message: String?
@@ -114,6 +115,7 @@ final class VoiceRecordingModel: ObservableObject {
             guard token == generation, state == .recording else { return }
             guard progress.duration.isFinite, progress.duration >= 0 else { throw VoiceError.recording }
             guard progress.sizeBytes < AudioRecordingLimits.maxBytes else { throw VoiceError.size }
+            averagePower = progress.averagePower
             elapsed = min(progress.duration, 60)
             if progress.duration >= AudioRecordingLimits.captureDuration { stop() }
         } catch { if token == generation && state == .recording { fail(error) } }
