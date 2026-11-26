@@ -1329,3 +1329,44 @@ states, not a performance benchmark, accuracy score or evidence of real-world
 scene understanding. Prompt compliance is not guaranteed for other inputs.
 Raw local observations are retained in the Git-ignored files
 `tests/audio/evaluation/milestone3-e2e.json` and `milestone3-e2e-final.json`.
+
+
+## Native iOS pairing adapter (feature/karim-ios-full-system-pairing)
+
+Browser `/local/*` cookie, Origin and CSRF rules are unchanged. A native URLSession
+client must not impersonate browser Origin/Sec-Fetch headers. The additive
+`/native/*` adapter uses the same `LocalAccess` six-digit code, 15-minute single-use
+expiry, five-attempt/30-second shared lockout, and four-grant budget. Native grants
+share the process-local grant store and expire after eight hours or backend restart.
+
+All native routes require the exact configured LAN HTTPS origin, a private-network
+peer and `X-WOL-Native: 1`. They reject Origin and Sec-Fetch headers and never read
+cookies. The custom header is a browser preflight barrier, **not authentication or
+app attestation**. There are no CORS permissions. TLS/proxy-header/body-limit and
+no-store middleware also cover these routes.
+
+| Method/path | Authentication/body | Response |
+|---|---|---|
+| POST /native/pair | JSON `{ "code": "<six ASCII digits>" }` | `{token, expires_in:28800, protocol:"1.0"}`; no cookie |
+| POST /native/session | Native grant Bearer; JSON `{consent:true, language:"en"}` (`en/fr/ar`) | Existing session `{id,token,expires_at,protocol,...}`, HTTP 201 |
+| DELETE /native/session | Native grant Bearer | Delete only this grant's session; HTTP 204, repeatable |
+| DELETE /native/grant | Native grant Bearer | Delete owned session and revoke grant; HTTP 204 |
+
+Repeated native Start reuses the existing authorized session. A per-grant async lock
+serializes Start/Stop/Disconnect so cancelled/repeated requests do not create orphan
+sessions. Invalid/revoked grants return 401; invalid code is 401, schema-invalid
+code 422; lockout/grant limit 429; wrong address/peer/browser headers 403. A browser
+cookie does not authorize native routes. The operator key is never returned.
+
+After consent, use the returned **session** bearer on the existing `/sessions/{id}`
+APIs. The native grant bearer cannot replace the session bearer. These session
+contracts, expiry, privacy processing, current/auto/historical selection, error
+detail string/list forms, and safety/language prompts are unchanged. Native
+credentials stay in RAM for this app process and are not put in UserDefaults,
+Keychain, URLs, logs or files. Only the validated server origin persists.
+
+The default LAN origin remains an exact private IPv4 origin. Optional
+`--lan-hostname <name>.local` configures an explicit native-only alias on the same
+port and includes it in the mkcert certificate. `WOL_NATIVE_ORIGIN` must match
+that HTTPS .local origin exactly. Browser origins are unchanged; wildcards,
+public domains, different ports and ambiguous URL forms are rejected.

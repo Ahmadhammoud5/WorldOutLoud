@@ -50,6 +50,8 @@ async def lifespan(app: FastAPI):
                 app.state.local_access = LocalAccess(os.environ["WOL_LOCAL_ORIGIN"], integration.settings.key,
                                                      lan_origin=os.environ.get("WOL_LAN_ORIGIN") or None,
                                                      ca_path=os.environ.get("WOL_LAN_CA") or None)
+                from backend.integration.native import configure_origin
+                configure_origin(app.state.local_access, os.environ.get("WOL_NATIVE_ORIGIN"))
                 if app.state.local_access.lan_origin:
                     # Opt-in phone access (start-worldoutloud.ps1 -Lan). The code is shown here and in the
                     # laptop app's Settings; it is single-use and never written to logs or files.
@@ -86,6 +88,8 @@ from backend.integration.routes import router as session_router
 app.include_router(session_router)
 from backend.integration.local import router as local_router
 app.include_router(local_router)
+from backend.integration.native import router as native_router
+app.include_router(native_router)
 DASHBOARD_DIRECTORY = Path(__file__).resolve().parents[1] / "web" / "dashboard" / "dist"
 if DASHBOARD_DIRECTORY.is_dir():
     app.mount("/dashboard", StaticFiles(directory=DASHBOARD_DIRECTORY, html=True), name="dashboard")
@@ -96,7 +100,7 @@ async def integration_security(request: Request, call_next):
     from fastapi.responses import JSONResponse
     integration = getattr(request.app.state, "integration", None)
     scoped = (request.url.path == "/sessions" or request.url.path.startswith("/sessions/")
-              or request.url.path.startswith("/local/"))
+              or request.url.path.startswith("/local/") or request.url.path.startswith("/native/"))
     legacy = request.url.path in {"/ask", "/transcribe", "/assistant/ask"}
     if integration and (scoped or legacy):
         # Trust no forwarded scheme unless Uvicorn was explicitly configured for

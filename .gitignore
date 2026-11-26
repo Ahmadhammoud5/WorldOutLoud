@@ -66,3 +66,7 @@ tests/video/
 # Optional report outputs; Markdown guides remain source documentation.
 /docs/mira/*.docx
 /docs/mira/*RESULTS*.json
+
+# Local resource symlinks used by the Mac native-integration launcher.
+/models
+/.venv

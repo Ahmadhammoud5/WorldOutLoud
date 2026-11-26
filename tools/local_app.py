@@ -56,13 +56,14 @@ def certificate_names(path):
     return valid, set(certificate.get('subjectAltName', ()))
 
 
-def ensure_lan_certificate(ip):
+def ensure_lan_certificate(ip, hostname=None):
     """Reuse or issue (with the already-installed mkcert CA) a leaf certificate for localhost and this LAN IP.
 
     Only the leaf certificate/key are written (ignored data/tls/). The CA's PUBLIC certificate is copied to
     data/tls/lan-ca.pem so a phone can download and trust it; the CA private key is never read or copied."""
     import shutil
     wanted = {('DNS', 'localhost'), ('IP Address', '127.0.0.1'), ('IP Address', ip)}
+    if hostname: wanted.add(('DNS', hostname))
     ready = False
     if LAN_CERT.is_file() and LAN_KEY.is_file():
         valid, names = certificate_names(LAN_CERT)
@@ -74,14 +75,14 @@ def ensure_lan_certificate(ip):
                                "(winget install FiloSottile.mkcert), run 'mkcert -install' once, then start again.")
         LAN_CERT.parent.mkdir(parents=True, exist_ok=True)
         result = subprocess.run([mkcert, "-cert-file", str(LAN_CERT), "-key-file", str(LAN_KEY),
-                                 "localhost", "127.0.0.1", "::1", ip],
-                                capture_output=True, text=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+                                 "localhost", "127.0.0.1", "::1", ip, *([hostname] if hostname else [])],
+                                capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if result.returncode != 0 or not LAN_CERT.is_file():
             raise RuntimeError("mkcert could not issue the Wi-Fi certificate. Run 'mkcert -install' once, then start again.")
         print(f"Issued a local development certificate for localhost and {ip} (data/tls/lan-cert.pem).")
     if mkcert is not None:
         located = subprocess.run([mkcert, "-CAROOT"], capture_output=True, text=True, timeout=30,
-                                 creationflags=subprocess.CREATE_NO_WINDOW)
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         root = Path(located.stdout.strip())/"rootCA.pem"
         if located.returncode == 0 and root.is_file():
             text = root.read_text(encoding="ascii")
@@ -131,7 +132,7 @@ def preflight(port):
         try:
             probe=subprocess.run([os.environ['WOL_OCR_PYTHON'],'-c',
                 "import importlib.util,sys;sys.exit(0 if all(importlib.util.find_spec(p) for p in ['paddle','paddleocr','numpy','cv2']) else 1)"],
-                capture_output=True,timeout=10,creationflags=subprocess.CREATE_NO_WINDOW)
+                capture_output=True,timeout=10,creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             runtime=probe.returncode==0
         except (OSError,subprocess.TimeoutExpired):runtime=False
     ocr=complete and runtime
@@ -167,7 +168,9 @@ def main():
     parser.add_argument("--lan", action="store_true",
                         help="Opt-in: also accept a paired phone on the same private Wi-Fi (binds all interfaces).")
     parser.add_argument("--lan-ip", help="Private IPv4 to announce/certify (default: detected).")
+    parser.add_argument("--lan-hostname", help="Optional explicit .local hostname for native URLSession pairing.")
     args = parser.parse_args()
+    if args.lan_hostname: args.lan_hostname = args.lan_hostname.lower()
     preflight(args.port)
     lan_ip = lan_ca = None
     cert, key_file = ROOT/"data/tls/desktop-cert.pem", ROOT/"data/tls/desktop-key.pem"
@@ -175,7 +178,13 @@ def main():
         lan_ip = args.lan_ip or detect_lan_ip()
         if not private_ipv4(lan_ip):
             raise RuntimeError("The LAN address must be a private IPv4 address (192.168.x.x, 10.x.x.x or 172.16-31.x.x).")
-        lan_ca = ensure_lan_certificate(lan_ip)
+        if args.lan_hostname:
+            from backend.integration.native import configure_origin
+            from backend.integration.local import LocalAccess
+            probe = LocalAccess(f"https://localhost:{args.port}", "validation-only", lan_origin=f"https://{lan_ip}:{args.port}")
+            try: configure_origin(probe, f"https://{args.lan_hostname}:{args.port}")
+            except ValueError: raise RuntimeError("Native LAN hostname must be a valid lowercase .local hostname.") from None
+        lan_ca = ensure_lan_certificate(lan_ip, args.lan_hostname)
         cert, key_file = LAN_CERT, LAN_KEY
     if args.check:
         return
@@ -187,8 +196,11 @@ def main():
     os.environ.update(WOL_INTEGRATION_ENABLED="1", WOL_LOCAL_ORIGIN=origin)
     os.environ.pop("WOL_LAN_ORIGIN", None)
     os.environ.pop("WOL_LAN_CA", None)
+    os.environ.pop("WOL_NATIVE_ORIGIN", None)
     if lan_ip:
         os.environ["WOL_LAN_ORIGIN"] = f"https://{lan_ip}:{args.port}"
+        if args.lan_hostname:
+            os.environ["WOL_NATIVE_ORIGIN"] = f"https://{args.lan_hostname}:{args.port}"
         if lan_ca:
             os.environ["WOL_LAN_CA"] = str(lan_ca)
     context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -223,6 +235,8 @@ def main():
         print(f"Phone access ON (same private Wi-Fi only): https://{lan_ip}:{args.port}/dashboard/\n"
               "The pairing code appears below once the backend is ready. Certificate for the phone to trust "
               f"(see docs/PHONE_ACCESS.md): https://{lan_ip}:{args.port}/local/ca.crt")
+    if args.lan_hostname:
+        print(f"Native iOS hostname: https://{args.lan_hostname}:{args.port}")
     import uvicorn
     # Loopback only, unless phone access was explicitly requested (-Lan). LAN mode binds every IPv4
     # interface; the Windows firewall rule (tools/lan-firewall.ps1) limits it to the Private profile/subnet,
