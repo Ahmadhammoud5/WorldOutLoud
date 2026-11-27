@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SmoothPreview, estimateShift, THUMB_W, THUMB_H } from '../services/smoothPreview';
+import { SmoothPreview, blurBox, BLUR_CELLS, estimateShift, THUMB_W, THUMB_H } from '../services/smoothPreview';
 
 vi.mock('@mediapipe/tasks-vision', () => ({ FilesetResolver: { forVisionTasks: () => Promise.reject(new Error('missing wasm')) }, FaceDetector: {} }));
 
@@ -53,9 +53,10 @@ it('keeps showing motion as a coarse mosaic with faces masked when server region
   mosaicCanvas(late.calls);
   late.preview.server = { boxes: [[0.5, 0.1, 0.6, 0.3]], at: Date.now() - 3000 };
   late.tick();
-  // raw frame -> downscaled -> drawn back blocky (never shown at full detail) -> this frame's face masked on top.
+  // raw frame -> downscaled -> enlarged smoothly (never shown at full detail) -> this frame's face protected on top
+  // (the fixture canvas cannot blur, so the safe solid fallback is recorded).
   expect(late.calls.slice(0, 3)).toEqual(['frame', 'downscale', 'frame']);
-  expect(late.calls[3]).toMatch(/^mask 60,52,160,176$/);
+  expect(late.calls.filter(c => c.startsWith('mask'))).toEqual(['mask 60,52,160,176']);
   expect(late.preview.stats.state).toBe('live');
   expect(late.preview.stats.mosaic).toBe(1);
 });
@@ -129,4 +130,49 @@ it('shows at most maxFps frames per second and nothing while off screen (phone w
   preview.paused = true; tick();
   expect(drawn.filter(c => c === 'frame').length).toBe(1);   // paused: no drawing, no detection
   expect(calls).toBe(1);
+});
+
+/** Recording 2D context for the blur's work canvases and the preview canvas. */
+function recorder(canvas: { width: number; height: number }, log: unknown[][], name: string) {
+  return { canvas, imageSmoothingEnabled: false, imageSmoothingQuality: 'low', fillStyle: '', shadowColor: '', shadowBlur: 0, shadowOffsetX: 0,
+    globalCompositeOperation: 'source-over', save() {}, restore() {}, clearRect() {},
+    drawImage: (...a: unknown[]) => log.push([name, 'draw', ...a]), fillRect: (...a: unknown[]) => log.push([name, 'fill', ...a]) };
+}
+function scratchCanvases(log: unknown[][]) {
+  const make = (name: string) => { const c = { width: 0, height: 0 } as { width: number; height: number; getContext?: () => unknown };
+    c.getContext = () => recorder(c, log, name); return c as unknown as HTMLCanvasElement; };
+  return { tiny: make('tiny'), mid: make('mid'), patch: make('patch') };
+}
+
+it('blurs a face box irreversibly: only a few averages are read, and the box itself is redrawn opaque', () => {
+  const log: unknown[][] = [];
+  const main = { width: 1280, height: 720 } as { width: number; height: number };
+  const context = recorder(main, log, 'preview') as unknown as CanvasRenderingContext2D;
+  const scratch = scratchCanvases(log);
+  expect(blurBox(context, 400, 200, 120, 160, scratch)).toBe(true);
+  // The whole region (box plus fade band) is reduced to about BLUR_CELLS cells across the box: nothing finer is kept.
+  const read = log.find(entry => entry[0] === 'tiny' && entry[1] === 'draw')!;
+  expect(read[2]).toBe(main);
+  expect(scratch.tiny.width * 160 / (Number(read[5]) )).toBeLessThanOrEqual(BLUR_CELLS + 0.5);
+  expect(scratch.tiny.width).toBeLessThanOrEqual(BLUR_CELLS * 2);
+  expect(scratch.tiny.height).toBeLessThanOrEqual(BLUR_CELLS * 2);
+  // Last draw on the preview: the opaque blurred pixels exactly over the box (soft fade drawn before it, outside).
+  const drawn = log.filter(entry => entry[0] === 'preview' && entry[1] === 'draw');
+  expect(drawn[0][2]).toBe(scratch.patch);
+  const last = drawn.at(-1)!;
+  expect(last[2]).toBe(scratch.mid);
+  expect(last.slice(7).map(Number)).toEqual([400, 200, 120, 160]);
+});
+
+it('falls back to a solid mask when the blur cannot be made, and clips boxes at the frame edge', () => {
+  const log: unknown[][] = [];
+  const main = { width: 1280, height: 720 };
+  const context = recorder(main, log, 'preview') as unknown as CanvasRenderingContext2D;
+  const broken = { tiny: { getContext: () => null }, mid: { getContext: () => null }, patch: { getContext: () => null } } as unknown as Parameters<typeof blurBox>[5];
+  expect(blurBox(context, -30, 650, 100, 100, broken)).toBe(false);
+  expect(log).toEqual([['preview', 'fill', 0, 650, 70, 70]]);
+  log.length = 0;
+  expect(blurBox(context, 1250, -20, 60, 90, scratchCanvases(log))).toBe(true);   // partly outside: the visible part
+  const last = log.filter(entry => entry[0] === 'preview' && entry[1] === 'draw').at(-1)!;
+  expect(last.slice(7).map(Number)).toEqual([1250, 0, 30, 70]);
 });

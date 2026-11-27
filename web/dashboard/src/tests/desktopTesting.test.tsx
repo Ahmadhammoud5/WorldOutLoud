@@ -78,20 +78,54 @@ it('plays only authenticated stored-answer speech and cancels pending or active 
   const f=fixture();await f.controller.start();await vi.advanceTimersByTimeAsync(0);
   const instances:{src:string;play:ReturnType<typeof vi.fn>;pause:ReturnType<typeof vi.fn>;onended:(()=>void)|null;onerror:(()=>void)|null}[]=[];
   vi.stubGlobal('Audio',class {
-    play=vi.fn().mockResolvedValue(undefined);pause=vi.fn();onended=null;onerror=null;
+    currentTime=0;ontimeupdate:(()=>void)|null=null;
+    play=vi.fn(()=>{setTimeout(()=>{this.currentTime=0.3;this.ontimeupdate?.();},10);return Promise.resolve();});pause=vi.fn();onended=null;onerror=null;
     constructor(public src:string){instances.push(this);}
   });
   f.controller.state={...f.controller.state,speechVoices:{fr:'French fixture'},answer:{question_id:21,question:'Question?',answer:'Réponse.',language:'fr',evidence_mode:'current',frame_id:107,sampled_at:new Date().toISOString()}};
   const reply=()=>new Response(new Uint8Array(64),{headers:{'Content-Type':'audio/wav','X-WOL-Speech-Voice':'French fixture'}});
   f.fetcher.mockImplementationOnce(async()=>reply());
-  const playing=f.controller.speak();await vi.advanceTimersByTimeAsync(0);
+  const playing=f.controller.speak();await vi.advanceTimersByTimeAsync(20);
   const request=f.fetcher.mock.calls.find(([path])=>String(path).endsWith('/speech'))!;
   expect(JSON.parse(String(request[1]!.body))).toEqual({question_id:21});
   expect(f.controller.state.speech).toBe('Speaking answer');
-  f.controller.stopSpeech();await playing;expect(instances[0].pause).toHaveBeenCalled();expect(instances[0].src).toBe('');
+  // One shared element for every clip (iPhone Safari unlocks an element, not the page); stopping only pauses it.
+  f.controller.stopSpeech();await playing;expect(instances[0].pause).toHaveBeenCalled();
   const late=deferred<Response>();f.fetcher.mockImplementationOnce(()=>late.promise);
   const pending=f.controller.speak();f.controller.stopSpeech();late.resolve(reply());await pending;
   expect(instances).toHaveLength(1);expect(f.controller.state.speech).toBe('Idle');f.controller.dispose();
+});
+
+it('plays every clip on the element the Start tap unlocked, and reports a blocked clip instead of staying silent',async()=>{
+  // 2026-11-27 paired-iPhone report: no sound. Each clip used a new Audio() started after a fetch; Safari refuses that.
+  const {primeSpeechAudio}=await import('../services/audioOutput');
+  const f=fixture();await f.controller.start();await vi.advanceTimersByTimeAsync(0);
+  const instances:{src:string;play:ReturnType<typeof vi.fn>;pause:ReturnType<typeof vi.fn>;paused:boolean;onended:(()=>void)|null;onerror:(()=>void)|null}[]=[];
+  let allowed=false;
+  vi.stubGlobal('speechSynthesis',{speak:vi.fn(),cancel:vi.fn(),getVoices:()=>[]});   // no device voice: the banner is the only recovery
+  vi.stubGlobal('Audio',class {
+    play=vi.fn(()=>{if(!allowed)return Promise.reject(Object.assign(new Error('blocked'),{name:'NotAllowedError'}));
+      setTimeout(()=>{this.currentTime=0.3;this.ontimeupdate?.();},10);return Promise.resolve();});
+    pause=vi.fn();paused=true;onended=null;onerror=null;src='';currentTime=0;ontimeupdate:(()=>void)|null=null;
+    constructor(){instances.push(this);}
+  });
+  f.controller.state={...f.controller.state,naturalVoices:{en:'kokoro-af_heart'}};
+  const reply=()=>new Response(new Uint8Array(64),{headers:{'Content-Type':'audio/wav','X-WOL-Speech-Voice':'kokoro-af_heart'}});
+  // Not unlocked yet: the clip is refused, and the page says so (button "Turn sound on").
+  f.fetcher.mockImplementationOnce(async()=>reply());
+  expect(await f.controller.speakNotice('test','This is a test.','en')).toBe('failed');
+  expect(f.controller.state.audioBlocked).toBe(true);
+  expect(f.controller.state.speech).toContain('blocked');
+  // The tap: silence on the SAME element, then later clips (warnings, answers) play without another tap.
+  allowed=true;primeSpeechAudio();f.controller.soundTurnedOn();
+  expect(f.controller.state.audioBlocked).toBe(false);
+  f.fetcher.mockImplementationOnce(async()=>reply());
+  const second=f.controller.speakNotice('test','This is a test.','en');await vi.advanceTimersByTimeAsync(20);
+  expect(instances).toHaveLength(1);
+  expect(instances[0].play).toHaveBeenCalledTimes(3);   // refused clip, the tap's silence, the next clip
+  expect(instances[0].src).toMatch(/^blob:/);
+  instances[0].onended?.();expect(await second).toBe('spoken');
+  f.controller.dispose();
 });
 
 it('negotiates auth and uploads bounded sampled JPEGs without restarting continuous preview',async()=>{
@@ -266,4 +300,66 @@ it('survives isolated 503 frame analyses but stops after three in a row',async()
   for(let i=0;i<3;i++)await vi.advanceTimersByTimeAsync(1000);
   expect(f.controller.state.camera).toBe('stopped');expect(f.controller.state.error).toMatch(/Frame upload failed/);
   f.controller.dispose();
+});
+
+it('asks for the natural laptop voice only when it is chosen and offered for the language', () => {
+  const client = { request: vi.fn() } as unknown as BackendSessionClient;
+  const controller = new DesktopTestingController(client, document.createElement('video'), vi.fn(), vi.fn());
+  controller.state = { ...controller.state, naturalVoices: { en: 'kokoro-af_heart', fr: 'kokoro-ff_siwis' } };
+  // Arabic: no natural laptop voice; the device's own voice (Apple's on an iPhone) or Piper, as before.
+  expect(['en', 'fr', 'ar'].map(language => controller.serverVoice(language))).toEqual(['natural', 'natural', undefined]);
+  controller.naturalVoice = false;                                   // Settings: the device's own voice, as before
+  expect(controller.serverVoice('en')).toBeUndefined();
+  controller.naturalVoice = true;
+  controller.state = { ...controller.state, naturalVoices: {} };     // an older backend without the natural voice
+  expect(controller.serverVoice('en')).toBeUndefined();
+});
+
+it('speaks warnings in the natural voice first, and in the same language with the device voice if no sound started', async () => {
+  // 2026-11-27 iPhone report: English/French (Kokoro) silent, Arabic (device voice) heard. Silence is never the answer.
+  const request = vi.fn().mockRejectedValue(new Error('laptop busy'));
+  const controller = new DesktopTestingController({ request } as unknown as BackendSessionClient, document.createElement('video'), vi.fn(), vi.fn());
+  controller.state = { ...controller.state, naturalVoices: { en: 'kokoro-af_heart' } };
+  const speak = vi.fn();
+  vi.stubGlobal('speechSynthesis', { speak, cancel: vi.fn(), getVoices: () => [{ localService: true, lang: 'en-US', name: 'Samantha' }] });
+  vi.stubGlobal('SpeechSynthesisUtterance', class { voice: unknown; lang = ''; rate = 1; onstart: (() => void) | null = null; onend: (() => void) | null = null; onerror: (() => void) | null = null; constructor(public text: string) {} });
+  try {
+    const pending = controller.speakPriority('This is a test of the warning sound.', 'en', { phrase: 'test' }, 'Speaking warning');
+    await vi.waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
+    const [path, , init, timeout] = request.mock.calls[0];
+    expect([path, JSON.parse(String(init.body)), timeout]).toEqual(['/speech', { phrase: 'test', voice: 'natural' }, 6000]);
+    const utterance = speak.mock.calls[0][0];
+    expect([utterance.text, utterance.lang]).toEqual(['This is a test of the warning sound.', 'en-US']);   // same words, same language
+    expect(controller.state.speechOutput).toBe('device voice (fallback)');
+    utterance.onstart(); utterance.onend();
+    expect(await pending).toBe('spoken');
+    controller.naturalVoice = false;                   // Settings off: the device voice directly
+    void controller.speakPriority('This is a test of the warning sound.', 'en', { phrase: 'test' }, 'Speaking warning');
+    expect(speak).toHaveBeenCalledTimes(2);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('plays laptop voice clips through Web Audio when the Start tap resumed it, without the audio element', async () => {
+  const started: number[] = [];
+  const sources: { onended: (() => void) | null }[] = [];
+  class FakeContext {
+    state = 'running'; destination = {};
+    resume = vi.fn(() => Promise.resolve());
+    decodeAudioData = vi.fn(async () => ({ duration: 1.2 }));
+    createBufferSource() { const source = { buffer: null, onended: null as (() => void) | null, connect: vi.fn(), start: vi.fn(() => started.push(1)), stop: vi.fn() }; sources.push(source); return source; }
+  }
+  vi.stubGlobal('AudioContext', FakeContext);
+  const audio = vi.fn();
+  vi.stubGlobal('Audio', audio);
+  const request = vi.fn(async () => new Response(new Uint8Array(64), { headers: { 'Content-Type': 'audio/wav', 'X-WOL-Speech-Voice': 'kokoro-af_heart' } }));
+  const controller = new DesktopTestingController({ request } as unknown as BackendSessionClient, document.createElement('video'), vi.fn(), vi.fn());
+  controller.state = { ...controller.state, naturalVoices: { en: 'kokoro-af_heart' } };
+  try {
+    const pending = controller.speakPriority('Careful, there is a chair directly ahead.', 'en', { phrase: 'test' }, 'Speaking warning');
+    await vi.waitFor(() => expect(started).toHaveLength(1));
+    expect(controller.state.speechOutput).toBe('Web Audio');
+    expect(audio).not.toHaveBeenCalled();
+    sources[0].onended?.();
+    expect(await pending).toBe('spoken');
+  } finally { vi.unstubAllGlobals(); }
 });

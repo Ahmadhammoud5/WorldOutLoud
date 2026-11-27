@@ -8,6 +8,7 @@ const en = {
     watching: 'Watching', directionNeeded: 'Only "very close": set camera direction', notWatching: 'Not watching', alertsOff: 'Alerts off', inView: 'in view', limited: 'Limited',
     alertsToggle: 'Obstacle alerts', speakAlertsToggle: 'Speak alerts (off: tone only)', facingToggle: 'Camera faces where I walk',
     handsFreeToggle: 'Hands-free listening', speakAnswersToggle: 'Speak answers aloud',
+    naturalVoiceToggle: 'Natural voice for answers (made on the laptop, offline)',
     cuesToggle: 'Short sounds when I start listening and when I heard you',
     speakAnswersHint: 'Turn this off if you use a screen reader: answers, warnings and status are then announced by your screen reader instead of the app voice.',
     shortcuts: 'Keyboard: Alt+A to ask (press again to send), Alt+S to stop speaking, Alt+R to repeat the last answer.',
@@ -51,6 +52,7 @@ const fr: Strings = {
     watching: 'Surveillance', directionNeeded: 'Seulement « tout près » : réglez la direction', notWatching: 'Inactif', alertsOff: 'Alertes désactivées', inView: 'en vue', limited: 'Limité',
     alertsToggle: 'Alertes d’obstacles', speakAlertsToggle: 'Énoncer les alertes (sinon : son seul)', facingToggle: 'La caméra regarde là où je marche',
     handsFreeToggle: 'Écoute mains libres', speakAnswersToggle: 'Lire les réponses à voix haute',
+    naturalVoiceToggle: 'Voix naturelle pour les réponses (créée sur l’ordinateur, hors ligne)',
     cuesToggle: 'Petits sons quand j’écoute et quand je vous ai entendu',
     speakAnswersHint: 'Désactivez si vous utilisez un lecteur d’écran : réponses, alertes et état seront annoncés par votre lecteur d’écran au lieu de la voix de l’application.',
     shortcuts: 'Clavier : Alt+A pour parler (de nouveau pour envoyer), Alt+S pour arrêter la voix, Alt+R pour répéter la dernière réponse.',
@@ -97,6 +99,7 @@ const ar: Strings = {
     watching: 'يراقب', directionNeeded: 'فقط «قريب جدًا»: حدّد اتجاه الكاميرا', notWatching: 'لا يراقب', alertsOff: 'التنبيهات متوقفة', inView: 'في الصورة', limited: 'محدود',
     alertsToggle: 'تنبيهات العوائق', speakAlertsToggle: 'نطق التنبيهات (وإلا نغمة فقط)', facingToggle: 'الكاميرا موجهة إلى حيث أمشي',
     handsFreeToggle: 'الاستماع التلقائي', speakAnswersToggle: 'قراءة الإجابات بصوت عالٍ',
+    naturalVoiceToggle: 'صوت طبيعي للإجابات (يُنشأ على الحاسوب، دون إنترنت)',
     cuesToggle: 'أصوات قصيرة عندما أبدأ الاستماع وعندما أسمعك',
     speakAnswersHint: 'أوقف هذا الخيار إذا كنت تستخدم قارئ شاشة: سيعلن قارئ الشاشة الإجابات والتنبيهات والحالة بدلًا من صوت التطبيق.',
     shortcuts: 'لوحة المفاتيح: Alt+A للسؤال (ومرة أخرى للإرسال)، Alt+S لإيقاف الكلام، Alt+R لإعادة آخر إجابة.',
@@ -142,7 +145,7 @@ export const strings = (language: UiLanguage) => STRINGS[language] ?? en;
 
 /** Fixed spoken notices; identical to backend/integration/awareness.py NOTICES (server speaks them by key with Piper).
  *  First person and brief; the camera is named only when the user must act on it (tests/test_blind_first.py checks the copy). */
-export const NOTICES: Record<'test' | 'limited_dark' | 'limited_blur' | 'limited_plain' | 'limited_bright' | 'limited_stalled' | 'restored' | 'ready' | 'not_heard' | 'view_dark' | 'view_unclear' | 'view_none' | 'failed' | 'busy' | 'listening_paused' | 'mic_unavailable' | 'camera_stopped' | 'no_memory' | 'on_battery', Record<UiLanguage, string>> = {
+export const NOTICES: Record<'test' | 'limited_dark' | 'limited_blur' | 'limited_plain' | 'limited_bright' | 'limited_stalled' | 'restored' | 'ready' | 'not_heard' | 'view_dark' | 'view_unclear' | 'view_none' | 'failed' | 'busy' | 'listening_paused' | 'mic_unavailable' | 'camera_stopped' | 'no_memory' | 'on_battery' | 'connection_lost' | 'connection_restored', Record<UiLanguage, string>> = {
   test: { en: "This is a test of the warning sound.", fr: "Ceci est un test du son d'alerte.", ar: "هذه تجربة لصوت التنبيه." },
   limited_dark: { en: "It's too dark for me to see. I can't warn you about obstacles.", fr: "Il fait trop sombre, je ne vois rien. Je ne peux pas signaler les obstacles.", ar: "المكان مظلم جدًا ولا أستطيع الرؤية. لا يمكنني تنبيهك إلى العوائق." },
   limited_blur: { en: "My view is blurry. Please hold the camera steady.", fr: "Ma vue est floue. Tenez la caméra immobile, s’il vous plaît.", ar: "الرؤية غير واضحة. ثبّت الكاميرا من فضلك." },
@@ -162,5 +165,7 @@ export const NOTICES: Record<'test' | 'limited_dark' | 'limited_blur' | 'limited
   camera_stopped: { en: "The camera has stopped. I can no longer see.", fr: "La caméra s'est arrêtée. Je ne vois plus rien.", ar: "توقفت الكاميرا. لم أعد أستطيع الرؤية." },
   no_memory: { en: "I don't remember seeing anything like that.", fr: "Je ne me souviens pas d'avoir vu cela.", ar: "لا أتذكر أنني رأيت شيئًا كهذا." },
   on_battery: { en: "Your computer is running on battery, so my answers may be slow. Plug in the charger for faster answers.", fr: "L'ordinateur fonctionne sur batterie, mes réponses peuvent être lentes. Branchez le chargeur pour des réponses plus rapides.", ar: "الحاسوب يعمل على البطارية، لذلك قد تتأخر إجاباتي. صِل الشاحن لإجابات أسرع." },
+  connection_lost: { en: "I've lost the connection to the laptop. I can't warn you about obstacles.", fr: "J'ai perdu la connexion avec l'ordinateur. Je ne peux pas signaler les obstacles.", ar: "انقطع الاتصال بالحاسوب. لا يمكنني تنبيهك إلى العوائق." },
+  connection_restored: { en: "I'm connected to the laptop again.", fr: "Je suis de nouveau connecté à l'ordinateur.", ar: "عاد الاتصال بالحاسوب." },
 };
 export type NoticeKey = keyof typeof NOTICES;

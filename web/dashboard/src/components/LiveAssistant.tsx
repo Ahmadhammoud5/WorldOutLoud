@@ -5,6 +5,8 @@ import { DesktopTestingController, initialDesktopState, type AskOutcome, type Aw
 import { HandsFreeListener, type ListenerState } from '../services/voiceActivity';
 import { SmoothPreview, type PreviewStats } from '../services/smoothPreview';
 import { SpeechArbiter } from '../services/speechArbiter';
+import { outputContext, primeSpeechAudio } from '../services/audioOutput';
+import { INTERRUPTS_QUESTION, URGENT, pickHeld } from '../services/warningPolicy';
 import { NOTICES, strings, type NoticeKey, type UiLanguage } from '../i18n';
 import { CLIENT_NOTICES, appStrings, type ClientNoticeKey } from '../appStrings';
 import { DEFAULT_LIVE_PREFS, type LivePrefs } from '../services/preferences';
@@ -35,6 +37,11 @@ const AWAKE_NOTE: Record<UiLanguage, string> = {
   en: 'Keep the screen on: if the phone locks, Live stops and what I remembered is deleted. Set Auto-Lock to Never while testing.',
   fr: 'Gardez l’écran allumé : si le téléphone se verrouille, le direct s’arrête et ce que j’ai mémorisé est effacé. Réglez le verrouillage automatique sur Jamais pendant le test.',
   ar: 'أبقِ الشاشة مضاءة: إذا قُفل الهاتف يتوقف البث المباشر وتُحذف الأشياء التي تذكرتها. اضبط القفل التلقائي على «أبدًا» أثناء التجربة.' };
+// The browser refused to play a voice clip (iPhone Safari needs a tap first): shown, never silent.
+const SOUND_BLOCKED: Record<UiLanguage, [string, string]> = {
+  en: ['The browser blocked the voice. Answers and warnings are only shown on screen.', 'Turn sound on'],
+  fr: ['Le navigateur a bloqué la voix. Les réponses et alertes sont seulement affichées.', 'Activer le son'],
+  ar: ['منع المتصفح الصوت. تظهر الإجابات والتنبيهات على الشاشة فقط.', 'تشغيل الصوت'] };
 const OFFLINE_LIMITED: Record<UiLanguage, string> = { en: 'No connection to the laptop.', fr: 'Pas de connexion à l’ordinateur.', ar: 'لا يوجد اتصال بالحاسوب.' };
 const PHASES: Record<UiLanguage, Record<Exclude<Phase, keyof typeof PHASE_EXTRA['en']>, [string, string]>> = {
   en: {
@@ -97,14 +104,16 @@ let earconContext: AudioContext | undefined;
 const isAppleTouch = () => { try { return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); } catch { return false; } };
 /** Creates/resumes the cue's audio context. Call from a click so the browser allows sound. */
 export function primeAudio() {
-  try { earconContext ??= new AudioContext(); void earconContext.resume?.(); } catch { /* speech still works */ }
+  // Voice clips (Kokoro/Piper WAV) play on one element that must first be started inside a tap (audioOutput.ts).
+  primeSpeechAudio();
+  try { earconContext ??= outputContext() ?? new AudioContext(); void earconContext.resume?.(); } catch { /* speech still works */ }
   // iOS Safari only lets speech synthesis start after it was first used inside a tap: a silent utterance unlocks it.
   try { if (isAppleTouch() && window.speechSynthesis && window.SpeechSynthesisUtterance) { const unlock = new SpeechSynthesisUtterance(' '); unlock.volume = 0; window.speechSynthesis.speak(unlock); } } catch { /* optional */ }
 }
 /** Short two-tone cue (~0.25 s, quiet) so a warning is noticed without masking surroundings. */
 function earcon(): string {
   try {
-    earconContext ??= new AudioContext();
+    earconContext ??= outputContext() ?? new AudioContext();
     const context = earconContext;
     if (context.state === 'suspended') void context.resume?.();
     const start = context.currentTime, gain = context.createGain();
@@ -122,7 +131,7 @@ function earcon(): string {
  */
 function cue(kind: 'ready' | 'sent') {
   try {
-    earconContext ??= new AudioContext();
+    earconContext ??= outputContext() ?? new AudioContext();
     const context = earconContext, start = context.currentTime, gain = context.createGain(), tone = context.createOscillator();
     if (context.state === 'suspended') void context.resume?.();
     gain.gain.setValueAtTime(0.05, start); gain.gain.exponentialRampToValueAtTime(0.001, start + 0.09); gain.connect(context.destination);
@@ -132,7 +141,7 @@ function cue(kind: 'ready' | 'sent') {
 /** Descending two-note tone: Live has stopped (camera and microphone are off). */
 export function stopCue() {
   try {
-    earconContext ??= new AudioContext();
+    earconContext ??= outputContext() ?? new AudioContext();
     const context = earconContext, start = context.currentTime, gain = context.createGain();
     gain.gain.setValueAtTime(0.08, start); gain.gain.exponentialRampToValueAtTime(0.001, start + 0.3); gain.connect(context.destination);
     [660, 440].forEach((frequency, index) => {
@@ -141,8 +150,6 @@ export function stopCue() {
     });
   } catch { /* optional */ }
 }
-// Only high-priority hazards are spoken at all (backend risk layer), so every spoken hazard may interrupt.
-const URGENT = (alert: AwarenessAlert) => alert.closer || alert.kind === 'near_field' || alert.kind === 'looming' || alert.priority === 'high';
 /** Spoken explanation of a failed question (the on-screen error text gives the details). */
 function noticeFor(outcome: AskOutcome, error: string): NoticeKey | undefined {
   if (outcome === 'no-speech') return 'not_heard';
@@ -279,10 +286,15 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     speech.say({ kind: 'notice', text, repeatable: options.repeatable, play: () => c.speakNotice(key, text, languageRef.current, 'Speaking notice'),
       onDone: outcome => { log(text, String(outcome)); options.onDone?.(String(outcome)); } });
   }, [log]);
-  /** A notice only the browser can say (no network needed): local voice, else the screen reader. */
+  /** A notice only the browser can say (no network needed): the natural voice fetched beforehand when chosen,
+   *  else the local voice, else the screen reader. */
   const sayClient = useCallback((key: ClientNoticeKey) => {
     const c = controller.current, speech = arbiter.current, language = languageRef.current, text = CLIENT_NOTICES[key][language];
     if (!c || !speech || switchingRef.current) return;
+    if (speakAlertsRef.current && c.hasNaturalNotice(key, language)) {
+      speech.say({ kind: 'notice', text, play: () => c.playNaturalNotice(key, language, 'Speaking notice', text), onDone: outcome => log(text, String(outcome)) });
+      return;
+    }
     if (!speakAlertsRef.current || !c.localVoice(language)) { setSrMessage(previous => previous === text ? `${text} ` : text); return; }
     speech.say({ kind: 'notice', text, play: () => c.speakText(text, language, undefined, 'Speaking notice'), onDone: outcome => log(text, String(outcome)) });
   }, [log]);
@@ -307,8 +319,12 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     const items = held.current; held.current = [];
     if (!items.length) return;
     if (interrupted) setNotice('A warning interrupted your question. Please ask again.');
-    items.forEach(item => sayWarning(item.alert, item.at, item.capturedAt));
-  }, [sayWarning]);
+    // No backlog after the question: only the most important recent warning is still said (urgent first, then the
+    // newest); older ones are dropped (the obstacle tracker keeps watching and warns again if it gets closer).
+    const pick = pickHeld(items, Date.now());
+    items.filter(item => item !== pick).forEach(item => log(item.alert.text, `#${item.alert.id} not spoken: held during the question, superseded or old`));
+    if (pick) sayWarning(pick.alert, pick.at, pick.capturedAt);
+  }, [sayWarning, log]);
   const onAwareness = useCallback((awareness: AwarenessState) => {
     // Every alert of the frame is delivered (the server sends at most two, most important first).
     const alerts = awareness.alerts;
@@ -318,14 +334,16 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     alerts.forEach(a => log(a.text, `#${a.id} received ${Number.isFinite(capturedAt) ? `${Date.now() - capturedAt} ms after capture` : ''}${alertsRef.current ? '' : ' · alerts off: not announced'}`));
     if (!alertsRef.current) return;
     setBanner({ text: alerts.map(a => a.text).join(' '), language: alerts[0].language, at: Date.now() });
-    earcon(); navigator.vibrate?.(150);
+    const state = listener.current?.state, speaking = state === 'hearing' || state === 'manual';
+    // While the user is speaking: no tone either (it disturbed the question and its transcription), unless it is
+    // measured danger that may cut in.
+    if (!speaking || alerts.some(INTERRUPTS_QUESTION)) { earcon(); navigator.vibrate?.(150); }
     if (!speakAlertsRef.current) { alerts.forEach(a => log(a.text, 'tone only (speech off)')); return; }
-    const state = listener.current?.state;
-    if (state === 'hearing' || state === 'manual') {
-      // Never talk over the user's question: ordinary warnings wait until it has been sent (then they are
-      // spoken while the answer is prepared); an urgent one interrupts after URGENT_HOLD_MS.
+    if (speaking) {
+      // Never talk over the user's question: warnings wait until it has been sent (then at most one recent one is
+      // spoken while the answer is prepared); only measured approach/looming interrupts, after URGENT_HOLD_MS.
       held.current = [...held.current, ...alerts.map(alert => ({ alert, at: Date.now(), capturedAt }))].slice(-3);
-      if (alerts.some(URGENT)) { clearTimeout(holdTimer.current); holdTimer.current = setTimeout(() => releaseHeld(true), URGENT_HOLD_MS); }
+      if (alerts.some(INTERRUPTS_QUESTION)) { clearTimeout(holdTimer.current); holdTimer.current = setTimeout(() => releaseHeld(true), URGENT_HOLD_MS); }
       return;
     }
     alerts.forEach(alert => sayWarning(alert, undefined, capturedAt));
@@ -494,7 +512,10 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     setAnalysisFps(analysed.current.length / 5);
   }, [state.processed]);
   useEffect(() => { if (!banner) return; const clear = setTimeout(() => setBanner(undefined), 8000); return () => clearTimeout(clear); }, [banner]);
-  useLayoutEffect(() => { if (controller.current) { controller.current.refreshHistory = refreshHistory; controller.current.historicalFrame = historicalFrame;controller.current.speechLanguage=speechLanguage; } }, [refreshHistory, historicalFrame,speechLanguage]);
+  // Natural voice: the phone-only notices ("connection lost") are fetched while the laptop is reachable.
+  useEffect(() => { if (p.naturalVoice !== false && !languagePending) controller.current?.prefetchClientNotices(language); }, [language, languagePending, p.naturalVoice]);
+  useLayoutEffect(() => { if (controller.current) { controller.current.refreshHistory = refreshHistory; controller.current.historicalFrame = historicalFrame;controller.current.speechLanguage=speechLanguage;
+    controller.current.naturalVoice = p.naturalVoice !== false; } }, [refreshHistory, historicalFrame,speechLanguage,p.naturalVoice]);
   // Conversation transcript: every new answer becomes a turn.
   useEffect(() => {
     const a = state.answer; if (!a) return;
@@ -694,7 +715,9 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     <span className="wl-phase-icon" aria-hidden="true"/>
     <div><strong>{title}</strong><p>{hint}</p></div>
   </div>;
-  const errorBlock = (state.error || micError) ? <p className="wl-error" role={speakAnswers ? undefined : 'alert'}>{state.error || micError}</p> : null;
+  const soundBlock = state.audioBlocked && state.camera === 'running' ? <p className="wl-error" role="alert">{SOUND_BLOCKED[language][0]}{' '}
+    <button className="wl-button wl-primary" onClick={() => { primeAudio(); controller.current?.soundTurnedOn(); }}>{SOUND_BLOCKED[language][1]}</button></p> : null;
+  const errorBlock = (state.error || micError) ? <p className="wl-error" role={speakAnswers ? undefined : 'alert'}>{state.error || micError}</p> : soundBlock;
   const micControl = <button className={`wl-button wl-mic-switch ${micOn ? 'on' : 'off'}`} role="switch" aria-checked={micOn} aria-keyshortcuts="Alt+M"
     onClick={toggleMic}><Icon name={micOn ? 'mic' : 'micOff'}/>{micOn ? MIC_SWITCH[language].on : MIC_SWITCH[language].off}</button>;
   const askControl = <button className={`wl-button wl-primary ${recordingManually ? 'recording' : ''}`} disabled={state.camera !== 'running' || busy.current || switchingLanguage || !micOn}

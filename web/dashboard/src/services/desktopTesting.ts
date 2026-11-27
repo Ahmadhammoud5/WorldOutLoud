@@ -2,6 +2,7 @@ import { BackendSessionClient, SessionRequestError } from './backendServices';
 import { defaultVad } from './voiceActivity';
 import { greyThumb, makeThumbContext } from './smoothPreview';
 import { MotionSensor } from './deviceMotion';
+import { blockedByBrowser, playOnContext, speechAudio } from './audioOutput';
 
 /** Trailing silence the listener waits for before it treats speech as finished (part of the perceived wait). */
 const END_SILENCE_MS = defaultVad.endSilenceMs;
@@ -115,6 +116,12 @@ export interface DesktopState {
   currentAt?: string; quality?: FrameQuality; lastReason?: string;
   detector?: string; ocrEnabled?: boolean;
   speechVoices?: Record<string,string>; speechVoice?: string;
+  /** Natural laptop voice by language (Kokoro: English, French), from the session status. */
+  naturalVoices?: Record<string,string>;
+  /** The browser refused to play a voice clip until the user taps (iPhone Safari autoplay rule). */
+  audioBlocked?: boolean;
+  /** How the last voice clip was played (Web Audio, audio element, device voice fallback): real-device diagnostics. */
+  speechOutput?: string;
   awareness?: AwarenessState;
   /** Privacy report and server-redacted preview (data URL) of the latest frame; raw video is never shown. */
   privacy?: PrivacyState; preview?: string;
@@ -249,7 +256,8 @@ export class DesktopTestingController {
       if(status.protocol!=='1.0' || !Number.isSafeInteger(status.last_sequence) || !Number.isFinite(expires)) throw new Error('Invalid session status.');
       if(expires<=Date.now()) { this.expire('Session expired. Leave and create a new session.');return; }
       this.sequence=status.last_sequence+1;
-      this.update({speechVoices:status.speech_voices??{}});
+      this.update({speechVoices:status.speech_voices??{},naturalVoices:status.speech_natural_voices??{}});
+      this.prefetchClientNotices(typeof status.language==='string'?status.language:this.uiLanguage);
       this.lastVideoTime=-Infinity;this.detailLeft=0;
       clearTimeout(this.expiryTimer);
       this.expiryTimer=setTimeout(()=>this.expire('Session expired. Leave and create a new session.'),expires-Date.now());
@@ -466,8 +474,9 @@ export class DesktopTestingController {
       this.streamed=undefined;
       if(this.streamAnswers){
         body.append('stream','true');
-        // Server-side Piper audio only when this browser has no local voice for the expected language.
-        body.append('speech',this.localVoice(this.speechLanguage??this.uiLanguage)?'local':'piper');
+        // The natural laptop voice when chosen (Settings) and available; else server Piper audio only when this browser
+        // has no local voice for the expected language.
+        body.append('speech',this.serverVoice(this.speechLanguage??this.uiLanguage)??(this.localVoice(this.speechLanguage??this.uiLanguage)?'local':'piper'));
       }
       const reply=await this.client.request('/assistant/ask',question.signal,{method:'POST',body},300000);
       const answer=(reply.headers.get('Content-Type')??'').startsWith('application/x-ndjson')
@@ -499,6 +508,36 @@ export class DesktopTestingController {
       this.update({voice:'ready',error:message});
       return status===404 ? 'no-evidence' : status===429 ? 'busy' : status===422 ? 'no-speech' : 'failed';
     } finally {if(this.question===question)this.question=undefined;}
+  }
+  /** Answers in the natural laptop voice (Settings → Natural voice). */
+  naturalVoice = true;
+  /** Natural audio of the connection notices, fetched while connected (key:language -> WAV); memory only. */
+  private naturalNotices = new Map<string, Blob>();
+  /** Fetches the natural audio of the phone-only notices for ``language`` (they are said when the laptop is gone). */
+  prefetchClientNotices(language: string) {
+    if(!this.serverVoice(language)||!this.active)return;
+    for(const key of ['connection_lost','connection_restored']) {
+      if(this.naturalNotices.has(`${key}:${language}`))continue;
+      void this.client.request('/speech',this.active.signal,{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({phrase:key,voice:'natural'})},30000)
+        .then(async response=>{if(response.headers.get('Content-Type')==='audio/wav'){const blob=await response.blob();if(blob.size)this.naturalNotices.set(`${key}:${language}`,blob);}})
+        .catch(()=>undefined);
+    }
+  }
+  /** Natural audio of a phone-only notice is ready (natural voice chosen). */
+  hasNaturalNotice(key: string, language: string) { return this.naturalVoice&&this.naturalNotices.has(`${key}:${language}`); }
+  /** Plays a prefetched phone-only notice in the natural voice (works without the laptop). */
+  playNaturalNotice(key: string, language: string, label='Speaking notice', text?: string): Promise<PriorityOutcome> {
+    const blob=this.naturalNotices.get(`${key}:${language}`);
+    if(!blob)return Promise.resolve('no-voice');
+    this.stopSpeech();
+    const generation=this.speechGeneration;
+    const clip=blob.arrayBuffer().then(buffer=>this.playBytes(buffer,generation,label,'Natural voice (laptop: Kokoro)'));
+    return text?this.withDeviceVoice(clip,text,language,label,generation):clip;
+  }
+  /** 'natural' when answers in ``language`` should use the natural laptop voice, else undefined. */
+  serverVoice(language?: string): 'natural'|undefined {
+    return this.naturalVoice&&language&&this.state.naturalVoices?.[language]?'natural':undefined;
   }
   /** A local (on-device) browser voice for this language, if any. */
   localVoice(language?: string) {
@@ -542,7 +581,21 @@ export class DesktopTestingController {
   speakText(text: string, language: string, audio?: string, label='Speaking answer'): Promise<PriorityOutcome> {
     this.stopSpeech();
     const generation=this.speechGeneration;
-    if(audio)return this.playWav(audio,generation,label);
+    if(audio)return this.withDeviceVoice(this.playWav(audio,generation,label),text,language,label,generation);
+    return this.speakLocal(text,language,label);
+  }
+  /** A server clip that never started (blocked, not decodable, stuck): the same words with this device's voice in the
+   *  same language, so the user is not left in silence (2026-11-27 iPhone report: English/French Kokoro silent while
+   *  Arabic, spoken by the device voice, worked). Never after a clip started: nothing is said twice. */
+  private async withDeviceVoice(clip: Promise<PriorityOutcome>, text: string, language: string, label: string, generation: number): Promise<PriorityOutcome> {
+    const outcome=await clip;
+    if(outcome!=='failed'||generation!==this.speechGeneration||!this.localVoice(language))return outcome;
+    this.update({speechOutput:'device voice (fallback)'});
+    return this.speakLocal(text,language,label);
+  }
+  /** This device's own voice (speech synthesis); the caller has already stopped earlier speech. */
+  private speakLocal(text: string, language: string, label: string): Promise<PriorityOutcome> {
+    const generation=this.speechGeneration;
     const voice=this.localVoice(language),synthesis=window.speechSynthesis;
     if(!voice||!window.SpeechSynthesisUtterance){this.update({speech:'No local voice for this language; the answer is shown on screen.'});return Promise.resolve('no-voice');}
     const utterance=new SpeechSynthesisUtterance(text);utterance.voice=voice;utterance.lang=voice.lang;
@@ -563,18 +616,54 @@ export class DesktopTestingController {
     let bytes: Uint8Array<ArrayBuffer>;
     try {bytes=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));}catch {return Promise.resolve('failed');}
     if(!bytes.length||bytes.length>8*1024*1024)return Promise.resolve('failed');
-    const url=URL.createObjectURL(new Blob([bytes],{type:'audio/wav'})),audio=new Audio(url);this.speechAudio=audio;
+    const made=this.serverVoice(this.state.answer?.language?.split('-')[0]??this.speechLanguage??this.uiLanguage)?'Natural voice (laptop: Kokoro)':'Piper (offline CPU)';
+    return this.playBytes(bytes.buffer,generation,label,made);
+  }
+  /** Current Web Audio clip (stopSpeech stops it). */
+  private speechClip?: {stop():void};
+  /**
+   * Plays one server WAV clip. 1) Web Audio, on the context the Start tap resumed: no per-element unlock, no media
+   * loading of a blob URL. 2) The shared audio element (audioOutput.ts), accepted only if its time really advances.
+   * 'failed' means nothing was heard from this clip (the caller may then use the device voice); 'spoken' once it started.
+   */
+  private async playBytes(data: ArrayBuffer, generation: number, label: string, voice: string): Promise<PriorityOutcome> {
+    const answer=label==='Speaking answer';
+    const clip=await playOnContext(data);
+    if(generation!==this.speechGeneration){clip?.stop();return 'skipped';}
+    if(clip){
+      this.speechClip=clip;
+      if(answer)this.markSpeechStart('piper');
+      this.update({speech:label,speechOutput:'Web Audio',...(this.state.audioBlocked?{audioBlocked:false}:{}),...(answer?{speechVoice:voice}:{})});
+      await new Promise<void>(resolve=>{
+        const timer=setTimeout(()=>{clip.stop();},Math.max(5000,clip.seconds*1000+5000));
+        const done=()=>{clearTimeout(timer);if(this.finishSpeech===finish)this.finishSpeech=undefined;resolve();};
+        const finish=()=>{clip.stop();done();};this.finishSpeech=finish;
+        void clip.ended.then(done);
+      });
+      if(this.speechClip===clip)this.speechClip=undefined;
+      if(generation===this.speechGeneration)this.update({speech:'Finished speaking'});
+      return 'spoken';
+    }
+    const url=URL.createObjectURL(new Blob([data],{type:'audio/wav'})),audio=speechAudio();audio.src=url;this.speechAudio=audio;
     return new Promise<PriorityOutcome>(resolve=>{
       let played=false;
-      const done=(message?:string)=>{clearTimeout(timer);audio.onended=null;audio.onerror=null;URL.revokeObjectURL(url);
+      const ended=()=>{progress();done('Finished speaking');},failed=()=>done('Local audio playback failed.');
+      // Its time must advance soon after play() resolved, or the clip is treated as not heard (stuck, muted route).
+      const progress=()=>{if(audio.currentTime>0.05&&!played){played=true;clearTimeout(stuck);
+        if(answer)this.markSpeechStart('piper');
+        this.update({speech:label,speechOutput:'audio element',...(this.state.audioBlocked?{audioBlocked:false}:{}),...(answer?{speechVoice:voice}:{})});}};
+      let stuck:ReturnType<typeof setTimeout>|undefined;
+      const done=(message?:string)=>{clearTimeout(timer);clearTimeout(stuck);if(audio.onended===ended){audio.onended=null;audio.onerror=null;audio.ontimeupdate=null;}URL.revokeObjectURL(url);
         if(this.speechAudio===audio)this.speechAudio=undefined;if(this.finishSpeech===finish)this.finishSpeech=undefined;
         if(message&&generation===this.speechGeneration)this.update({speech:message});resolve(played?'spoken':'failed');};
       const finish=()=>done();this.finishSpeech=finish;
-      const timer=setTimeout(()=>{audio.pause();done('Speech playback timed out.');},60000);
-      audio.onended=()=>done('Finished speaking');audio.onerror=()=>done('Local audio playback failed.');
-      void audio.play().then(()=>{played=true;if(generation!==this.speechGeneration){audio.pause();done();return;}
-        if(label==='Speaking answer')this.markSpeechStart('piper');this.update({speech:label,...(label==='Speaking answer'?{speechVoice:'Piper (offline CPU)'}:{})});})
-        .catch(()=>done('Browser blocked audio. Press Speak again to enable playback.'));
+      const timer=setTimeout(()=>{if(audio.onended===ended)audio.pause();done('Speech playback timed out.');},60000);
+      audio.onended=ended;audio.onerror=failed;audio.ontimeupdate=progress;
+      void audio.play().then(()=>{
+        if(generation!==this.speechGeneration){audio.pause();done();return;}
+        stuck=setTimeout(()=>{if(!played){audio.pause();done('Audio did not start playing.');}},2500);})
+        .catch(error=>{if(blockedByBrowser(error))this.update({audioBlocked:true});
+          done(blockedByBrowser(error)?'The browser blocked sound. Tap "Turn sound on".':'Local audio playback failed.');});
     });
   }
   /** The user started speaking: let the server wake the speech model/GPU now (no audio is sent). */
@@ -631,10 +720,14 @@ export class DesktopTestingController {
   }
   stopSpeech() {
     this.speechGeneration++;this.speechRequest?.abort();this.speechRequest=undefined;
-    if(this.speechAudio){this.speechAudio.pause();this.speechAudio.src='';this.speechAudio=undefined;}
+    // Shared element (audioOutput.ts): pause only. Clearing src would fire a late 'error' into the next clip.
+    if(this.speechAudio){this.speechAudio.pause();this.speechAudio=undefined;}
+    this.speechClip?.stop();this.speechClip=undefined;
     this.finishSpeech?.();window.speechSynthesis?.cancel();this.update({speech:'Idle'});
   }
   private finishSpeech?: ()=>void;
+  /** The user tapped "Turn sound on" (the tap itself unlocked audio, audioOutput.primeSpeechAudio). */
+  soundTurnedOn() { this.update({audioBlocked:false}); }
   /** Speaks the current answer with a local voice; resolves when playback ends or cannot start. */
   speak(): Promise<void> {
     const answer=this.state.answer,synthesis=window.speechSynthesis;
@@ -642,6 +735,12 @@ export class DesktopTestingController {
     this.stopSpeech();
     const language=answer.language?.split('-')[0];
     if(!language){this.update({speech:'Answer language is unknown. Choose a speech language and ask again.'});return Promise.resolve();}
+    // Natural laptop voice: audio already attached to this answer, else made for the stored answer.
+    if(this.serverVoice(language)){
+      const generation=this.speechGeneration;
+      if(this.streamed?.audio)return this.withDeviceVoice(this.playWav(this.streamed.audio,generation,'Speaking answer'),answer.answer,language,'Speaking answer',generation).then(()=>undefined);
+      if(Number.isSafeInteger(answer.question_id))return this.withDeviceVoice(this.speakOffline({question_id:answer.question_id,voice:'natural'},generation).then(played=>played?'spoken':'failed'),answer.answer,language,'Speaking answer',generation).then(()=>undefined);
+    }
     const voice=synthesis?.getVoices?.().find(v=>v.localService && v.lang.split('-')[0]===language);
     // Piper audio the server already attached to this (streamed-mode) answer: no extra /speech request.
     if(!voice&&this.streamed?.audio)return this.playWav(this.streamed.audio,this.speechGeneration,'Speaking answer').then(()=>undefined);
@@ -722,11 +821,16 @@ export class DesktopTestingController {
   speakNotice(key: string, text: string, language: string, label='Speaking warning'): Promise<PriorityOutcome> {
     return this.speakPriority(text, language, {phrase:key}, label);
   }
-  /** Interrupts any answer; local voice when available, otherwise Piper by server key. Reports what really happened. */
+  /** Interrupts any answer. Natural voice chosen (and offered for the language): the laptop's natural audio for this
+   *  server text (already being made since the alert was created; the warning tone has played), never the old voice
+   *  instead. Otherwise local voice when available, else Piper by server key. Reports what really happened. */
   speakPriority(text: string, language: string, offline: {alert_id?: number; phrase?: string}, label: string): Promise<PriorityOutcome> {
     if(this.state.camera!=='running' && !offline.phrase)return Promise.resolve('skipped');
     this.stopSpeech();
     const synthesis=window.speechSynthesis,generation=this.speechGeneration;
+    // Natural voice first; if no sound started (not ready in 6 s, blocked, not decodable), the device voice in the same
+    // language says it (the warning tone has already played).
+    if(this.serverVoice(language))return this.withDeviceVoice(this.speakOffline({...offline,voice:'natural'},generation,label,6000).then(played=>played?'spoken':'failed'),text,language,label,generation);
     const voice=synthesis?.getVoices?.().find(v=>v.localService && v.lang.split('-')[0]===language);
     if(!voice || !window.SpeechSynthesisUtterance) {
       if(this.state.speechVoices?.[language])return this.speakOffline(offline,generation,label).then(played=>played?'spoken':'failed');
@@ -744,29 +848,21 @@ export class DesktopTestingController {
       try {synthesis.speak(utterance);this.update({speech:label});}catch {done('failed','Browser blocked speech.');}
     });
   }
-  private async speakOffline(body:{question_id?:number;alert_id?:number;phrase?:string},generation:number,label='Speaking answer'):Promise<boolean> {
+  private async speakOffline(body:{question_id?:number;alert_id?:number;phrase?:string;voice?:'natural'|'piper'},generation:number,label='Speaking answer',timeout=120000):Promise<boolean> {
     let played=false;
     const request=new AbortController();this.speechRequest=request;
-    let url:string|undefined;
     const current=()=>generation===this.speechGeneration&&!this.disposed&&!request.signal.aborted;
     this.update({speech:'Preparing local speech'});
     try {
-      const response=await this.client.request('/speech',request.signal,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)},120000);
+      const response=await this.client.request('/speech',request.signal,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)},timeout);
       if(response.headers.get('Content-Type')!=='audio/wav')throw new Error('Invalid local speech format.');
       const blob=await response.blob();if(!current())return false;
       if(!blob.size||blob.size>8*1024*1024)throw new Error('Invalid local speech size.');
-      url=URL.createObjectURL(blob);const audio=new Audio(url);this.speechAudio=audio;
-      await new Promise<void>(resolve=>{
-        const done=(message?:string)=>{clearTimeout(timer);audio.onended=null;audio.onerror=null;
-          if(this.finishSpeech===finish)this.finishSpeech=undefined;if(message&&current())this.update({speech:message});resolve();};
-        const finish=()=>done();this.finishSpeech=finish;
-        const timer=setTimeout(()=>{audio.pause();done('Speech playback timed out. Press Speak again.');},120000);
-        audio.onended=()=>done('Finished speaking');audio.onerror=()=>done('Local audio playback failed. Press Speak again.');
-        void audio.play().then(()=>{played=true;if(body.question_id!==undefined)this.markSpeechStart('piper');if(current())this.update({speech:label,speechVoice:`${response.headers.get('X-WOL-Speech-Voice')??'Piper'} (offline CPU)`});else done();})
-          .catch(()=>done('Browser blocked audio. Press Speak again to enable playback.'));
-      });
+      const voice=`${response.headers.get('X-WOL-Speech-Voice')??'Piper'} (laptop)`;
+      if(this.speechRequest===request)this.speechRequest=undefined;   // downloaded: stopSpeech now stops the playback
+      played=await this.playBytes(await blob.arrayBuffer(),generation,body.question_id!==undefined?'Speaking answer':label,voice)==='spoken';
     }catch(error){if(current())this.update({speech:error instanceof SessionRequestError?`Local speech failed (HTTP ${error.status}). Check voice provisioning or session expiry.`:'Local speech failed. Check the backend and try Speak again.'});}
-    finally{if(url)URL.revokeObjectURL(url);if(this.speechRequest===request){this.speechRequest=undefined;this.speechAudio=undefined;}}
+    finally{if(this.speechRequest===request)this.speechRequest=undefined;}
     return played;
   }
   /** Abandons the pending question/recording; ``stopSpeech`` false keeps caller-sequenced playback going. */

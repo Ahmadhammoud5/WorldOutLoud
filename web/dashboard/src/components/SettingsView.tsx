@@ -64,6 +64,7 @@ export function SettingsView({ a, prefs, update, selectLanguage, switching, live
     <section className="wl-card" aria-labelledby="set-speech">
       <h2 id="set-speech">{a.sSpeech}</h2>
       <Switch id="set-answers" checked={prefs.speakAnswers && !sr} disabled={sr} onChange={value => update({ speakAnswers: value })} label={u.speakAnswersToggle}/>
+      <Switch id="set-natural" checked={prefs.naturalVoice && !sr} disabled={sr} onChange={value => update({ naturalVoice: value })} label={u.naturalVoiceToggle}/>
       <Switch id="set-handsfree" checked={prefs.handsFree} onChange={value => update({ handsFree: value })} label={u.handsFreeToggle}/>
       <Switch id="set-cues" checked={prefs.cues} onChange={value => update({ cues: value })} label={u.cuesToggle}/>
       <p className="wl-muted">{u.shortcuts}</p>

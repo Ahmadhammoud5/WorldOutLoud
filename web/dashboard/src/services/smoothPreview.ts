@@ -6,7 +6,7 @@
  *   1. faces found in THIS frame by MediaPipe BlazeFace (on-device, WebAssembly; Apache-2.0),
  *   2. the server's latest full redaction regions (YuNet + pose heads; covers small, profile and
  *      partly hidden faces BlazeFace misses), widened according to their age,
- * all as solid grey boxes. Fail closed: if the detector is not loaded, throws, or the server
+ * all covered by the same irreversible privacy blur as stored images (blurBox; solid grey if it cannot be made). Fail closed: if the detector is not loaded, throws, or the server
  * regions are older than MAX_SERVER_AGE_MS, nothing new is drawn and the caller falls back to the
  * server-redacted preview. This is a display aid only: stored/served/VLM images keep the server's
  * redaction (docs/PRIVACY.md). Automatic face detection cannot guarantee every face is covered.
@@ -83,6 +83,65 @@ function overlap(a: number[], b: number[]) {
   return smaller > 0 ? ix * iy / smaller : 0;
 }
 const MASK = '#6e6e6e';
+/** Privacy blur (same rule as backend privacy.blur_regions): a box keeps at most BLUR_CELLS colour averages across
+ * its longer side, smoothly enlarged, with a soft fade OUTSIDE the box only. */
+export const BLUR_CELLS = 4;
+// Narrow soft edge outside the fully blurred box (0.15 spilled onto neighbouring objects; same as privacy.py).
+const BLUR_FEATHER = 0.05;
+
+type Scratch = { tiny: HTMLCanvasElement; mid: HTMLCanvasElement; patch: HTMLCanvasElement };
+
+/**
+ * Replaces the box (x, y, w, h) of ``context``'s canvas by an irreversible privacy blur of itself, in place and
+ * synchronously (nothing is painted in between). Returns false if it could not, after filling the box with the
+ * solid mask instead (safe fallback): the box is never left unprotected.
+ */
+export function blurBox(context: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, scratch: Scratch): boolean {
+  const canvas = context.canvas as HTMLCanvasElement | undefined;
+  const W = canvas?.width ?? Infinity, H = canvas?.height ?? Infinity;
+  const x1 = Math.max(0, Math.floor(x)), y1 = Math.max(0, Math.floor(y));
+  const x2 = Math.min(W, Math.ceil(x + w)), y2 = Math.min(H, Math.ceil(y + h));
+  if (x2 <= x1 || y2 <= y1) return true;
+  try {
+    if (!canvas) throw new Error('no canvas');
+    const side = Math.max(x2 - x1, y2 - y1), pad = Math.max(2, Math.round(side * BLUR_FEATHER));
+    // Region read: the box and a fade band of 2 x pad around it (already blurred boxes are read blurred).
+    const ex1 = Math.max(0, x1 - 2 * pad), ey1 = Math.max(0, y1 - 2 * pad);
+    const ex2 = Math.min(W, x2 + 2 * pad), ey2 = Math.min(H, y2 + 2 * pad);
+    const ew = ex2 - ex1, eh = ey2 - ey1, cell = side / BLUR_CELLS;
+    const cw = Math.max(1, Math.round(ew / cell)), ch = Math.max(1, Math.round(eh / cell));
+    const tiny = scratch.tiny.getContext('2d'), mid = scratch.mid.getContext('2d'), patch = scratch.patch.getContext('2d');
+    if (!tiny || !mid || !patch) throw new Error('no 2d context');
+    scratch.tiny.width = cw; scratch.tiny.height = ch;
+    tiny.imageSmoothingEnabled = true; tiny.imageSmoothingQuality = 'high';
+    tiny.drawImage(canvas, ex1, ey1, ew, eh, 0, 0, cw, ch);                    // the only information kept
+    const k = 8, mw = cw * k, mh = ch * k, sx = mw / ew, sy = mh / eh;            // 8 px per cell
+    scratch.mid.width = mw; scratch.mid.height = mh;
+    mid.imageSmoothingEnabled = true; mid.imageSmoothingQuality = 'high';
+    mid.drawImage(scratch.tiny, 0, 0, mw, mh);
+    // Soft edge: a canvas shadow of the box widened by ``pad`` (shadow blur = pad): ~1 at the box edge, fading out.
+    scratch.patch.width = mw; scratch.patch.height = mh;
+    patch.clearRect(0, 0, mw, mh);
+    const bx = (x1 - ex1) * sx, by = (y1 - ey1) * sy, bw = (x2 - x1) * sx, bh = (y2 - y1) * sy, p = pad * sx;
+    patch.save();
+    patch.shadowColor = '#000'; patch.shadowBlur = p; patch.shadowOffsetX = 4 * mw;   // only the shadow lands here
+    patch.fillStyle = '#000'; patch.fillRect(bx - p - 4 * mw, by - p, bw + 2 * p, bh + 2 * p);
+    patch.restore();
+    patch.globalCompositeOperation = 'source-in';
+    patch.drawImage(scratch.mid, 0, 0);
+    patch.globalCompositeOperation = 'source-over';
+    const smoothing = context.imageSmoothingEnabled;
+    context.imageSmoothingEnabled = true;
+    context.drawImage(scratch.patch, ex1, ey1, ew, eh);
+    // The box itself: opaque blurred pixels only (no raw pixel can show through a partly transparent edge).
+    context.drawImage(scratch.mid, bx, by, bw, bh, x1, y1, x2 - x1, y2 - y1);
+    context.imageSmoothingEnabled = smoothing;
+    return true;
+  } catch {
+    context.fillStyle = MASK; context.fillRect(x1, y1, x2 - x1, y2 - y1);
+    return false;
+  }
+}
 
 type Detector = { detectForVideo(video: HTMLVideoElement, time: number): { detections: { boundingBox?: { originX: number; originY: number; width: number; height: number }; categories?: { score: number }[] }[] }; close(): void };
 
@@ -117,6 +176,12 @@ export class SmoothPreview {
   private held: number[] = [];
   private mosaicShown: number[] = [];
   private tiny?: HTMLCanvasElement;
+  /** Small work canvases of the privacy blur (a few cells of each masked box; never the whole frame). */
+  private scratch?: Scratch;
+  private blur(context: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+    this.scratch ??= { tiny: document.createElement('canvas'), mid: document.createElement('canvas'), patch: document.createElement('canvas') };
+    blurBox(context, x, y, w, h, this.scratch);
+  }
   /** Copy of the last fully masked frame, shown again when a new frame cannot be masked safely. */
   private backup?: HTMLCanvasElement;
   /** BlazeFace runs on every n-th shown frame; in between its last faces are reused, enlarged. */
@@ -200,9 +265,10 @@ export class SmoothPreview {
 
   /**
    * The camera moved faster than the server's face check could follow (2026-11-23 iPhone report: the preview froze
-   * as "dropped frames" whenever the phone moved). Instead of holding the last frame, show THIS frame as a coarse
-   * mosaic (MOSAIC_BLOCKS across the short side) with this frame's on-device faces masked on top: motion stays
-   * visible, faces stay unidentifiable. Fail closed: a detector error paints the last masked frame / grey.
+   * as "dropped frames" whenever the phone moved). Instead of holding the last frame, show THIS frame reduced to
+   * MOSAIC_BLOCKS across the short side and smoothly enlarged (a heavy whole-view blur; same information as the
+   * former blocky mosaic), with this frame's on-device faces blurred again on top: motion stays visible, faces stay
+   * unidentifiable. Fail closed: a detector error paints the last masked frame / grey.
    */
   private mosaic(context: CanvasRenderingContext2D, width: number, height: number, now: number, loopStarted: number) {
     let faces: { x: number; y: number; w: number; h: number }[] = [];
@@ -221,11 +287,10 @@ export class SmoothPreview {
     if (!tiny) { context.fillStyle = MASK; context.fillRect(0, 0, width, height); return; }
     tiny.drawImage(this.canvas, 0, 0, this.tiny.width, this.tiny.height);
     const smoothing = context.imageSmoothingEnabled;
-    context.imageSmoothingEnabled = false;
+    context.imageSmoothingEnabled = true;
     context.drawImage(this.tiny, 0, 0, width, height);
     context.imageSmoothingEnabled = smoothing;
-    context.fillStyle = MASK;
-    for (const f of faces) context.fillRect(f.x - f.w * 0.5, f.y - f.h * 0.6, f.w * 2, f.h * 2.2);
+    for (const f of faces) this.blur(context, f.x - f.w * 0.5, f.y - f.h * 0.6, f.w * 2, f.h * 2.2);
     this.nextAllowed = performance.now() + (performance.now() - loopStarted);
     this.mosaicShown = [...this.mosaicShown.filter(t => now - t < 1000), now];
     this.frames = [...this.frames.filter(t => now - t < 1000), now];
@@ -292,14 +357,13 @@ export class SmoothPreview {
       // Previous frame's faces (about 33-66 ms old), widened by 10% each side for movement.
       found = this.lastFound.map(f => ({ ...f, x: f.x - 0.1 * f.w, y: f.y - 0.1 * f.h, w: 1.2 * f.w, h: 1.2 * f.h }));
     }
-    context.fillStyle = MASK;
     const area = (x: number, y: number, w: number, h: number) => Math.max(0, Math.min(x + w, width) - Math.max(x, 0)) * Math.max(0, Math.min(y + h, height) - Math.max(y, 0));
     let deviceArea = 0, serverArea = 0, serverShown = 0;
     const device: number[][] = [], masks: MaskInfo[] = [];
     for (const f of found) {
       const padX = f.w * this.facePad, padY = f.h * this.facePad;
       const box = [f.x - padX, f.y - padY * 1.3, f.w + 2 * padX, f.h + 2.3 * padY];
-      context.fillRect(box[0], box[1], box[2], box[3]); deviceArea += area(box[0], box[1], box[2], box[3]);
+      this.blur(context, box[0], box[1], box[2], box[3]); deviceArea += area(box[0], box[1], box[2], box[3]);
       const normalized = [box[0] / width, box[1] / height, (box[0] + box[2]) / width, (box[1] + box[3]) / height];
       device.push(normalized);
       masks.push({ source: 'blazeface', score: f.score, box: normalized, ageMs: 0, reason: detectNow ? 'face in this frame (on device)' : 'face in the previous frame (on device), widened' });
@@ -312,7 +376,7 @@ export class SmoothPreview {
       if (this.skipCovered && device.some(d => overlap(d, [x1, y1, x2, y2]) >= 0.5)) return;
       const w = (x2 - x1) * width, h = (y2 - y1) * height;
       const box = [x1 * width - w * grow, y1 * height - h * grow, w * (1 + 2 * grow), h * (1 + 2 * grow)];
-      context.fillRect(box[0], box[1], box[2], box[3]); serverArea += area(box[0], box[1], box[2], box[3]); serverShown++;
+      this.blur(context, box[0], box[1], box[2], box[3]); serverArea += area(box[0], box[1], box[2], box[3]); serverShown++;
       const info = this.server.masks?.[index];
       masks.push({ source: `server:${info?.source ?? 'region'}`, score: info?.score ?? null, ageMs: Math.round(serverAge), raw: [rx1, ry1, rx2, ry2],
         box: [box[0] / width, box[1] / height, (box[0] + box[2]) / width, (box[1] + box[3]) / height],

@@ -17,6 +17,9 @@ export interface LivePrefs {
   micOn: boolean;
   /** Speak answers and status with the app voice. */
   speakAnswers: boolean;
+  /** Answers in the natural voice made on the laptop (Kokoro: English, French). Off: this device's
+   *  own voice, as before (Piper when the device has none for the language). Warnings keep the fastest voice. */
+  naturalVoice: boolean;
   /** Short tones when listening starts again and when a question was heard. */
   cues: boolean;
   /** Screen-reader mode: the app voice is silent; answers, warnings and status go to the screen reader. */
@@ -26,7 +29,7 @@ export interface LivePrefs {
   lowPower: boolean;
 }
 export const DEFAULT_LIVE_PREFS: LivePrefs = {
-  alertsOn: true, speakAlerts: true, facingForward: false, facingAuto: true, handsFree: true, micOn: true, speakAnswers: true, cues: true, screenReader: false, lowPower: false,
+  alertsOn: true, speakAlerts: true, facingForward: false, facingAuto: true, handsFree: true, micOn: true, speakAnswers: true, naturalVoice: true, cues: true, screenReader: false, lowPower: false,
 };
 
 export interface Preferences extends LivePrefs {
@@ -62,6 +65,6 @@ export function savePreferences(value: Preferences) {
   try { localStorage.setItem(KEY, JSON.stringify(value)); } catch { /* private mode: settings last for this visit */ }
 }
 export function livePrefs(value: Preferences): LivePrefs {
-  const { alertsOn, speakAlerts, facingForward, facingAuto, handsFree, micOn, speakAnswers, cues, screenReader, lowPower } = value;
-  return { alertsOn, speakAlerts, facingForward, facingAuto, handsFree, micOn, speakAnswers, cues, screenReader, lowPower };
+  const { alertsOn, speakAlerts, facingForward, facingAuto, handsFree, micOn, speakAnswers, naturalVoice, cues, screenReader, lowPower } = value;
+  return { alertsOn, speakAlerts, facingForward, facingAuto, handsFree, micOn, speakAnswers, naturalVoice, cues, screenReader, lowPower };
 }
