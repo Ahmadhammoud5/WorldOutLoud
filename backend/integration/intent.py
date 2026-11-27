@@ -9,7 +9,17 @@ from backend.integration.memory import normalized
 
 DESCRIBE = re.compile(r"\b(describe|description|look around|tell me (about|everything)|decri|decrire|decrivez)\w*|(^|\s)(صف|وصف|اوصف)(\s|$|[؟?.])")
 PATH = re.compile(r"\b(path|in (my|the) way|way (ahead|forward)|walk|walking|cross|traverser|obstacles?|obstruct\w*|block\w*|bump|go (forward|ahead|straight)|move (forward|ahead)|"
-                  r"chemin|passage|avancer|marcher|degage\w*|bloqu\w*|obstacle)\b|طريق|عائق|عوائق|امشي|المشي|اتقدم|التقدم|ممر|اعبر|العبور")
+                  r"chemin|passage|avancer|marcher|degage\w*|bloqu\w*|obstacle)\b|طريق|عائق|عوائق|امشي|المشي|اتقدم|التقدم|ممر|اعبر|العبور|"
+                  # "Is there anything in front of me?", "what's directly ahead?", "quelque chose devant moi", "في شي قدامي"
+                  # (2026-11-26 phone test: these were answered as general descriptions). A plain "what is in front of
+                  # me?" / "qu'est-ce qu'il y a devant moi ?" / "شو في قدامي" stays a general question.
+                  r"\b(anything|something)\b[^.?!]{0,25}\b(ahead|in front)\b|\b(directly|right|straight) ahead\b|"
+                  r"\bwhat'?s ahead\b|\bwhat is ahead\b|"
+                  r"\b(quelque chose|quoi que ce soit|rien)\b[^.?!]{0,25}\bdevant\b|\bjuste devant\b|"
+                  r"(شي|شيء|اشي|حاجة)\s*(في\s*)?(قدام|كدام|امام)|(قدام|كدام|امام)\w*\s*(شي|شيء)|"
+                  # "في ... قدامي؟" / "هل يوجد ... أمامي؟" (is there ... in front of me): Lebanese ق is often heard as ك
+                  # (Whisper: "في شير كدامي" for "في شي قدامي", 2026-11-26). "شو في قدامي" (what is) does not start so.
+                  r"^(هل\s+)?(في|فيه|فيي|يوجد|توجد)\s+\S+\s+(قدام|كدام|امام)")
 DISTANCE = re.compile(r"\b(how far|distance|how close|meters?|metres?|feet|steps|a quelle distance|loin|proche|"
                       r"near me|close to me|nearby|getting closer|coming closer|approaching|se rapproche\w*|pres de moi)\b|"
                       r"كم يبعد|كم تبعد|مسافة|بعيد|قريب|متر|يقترب|تقترب|قديش بعيد")
@@ -67,6 +77,18 @@ AHEAD = {'en': {'center': 'directly ahead','left': 'ahead, on your left', 'right
 OBSTRUCTED = {'en': {True: "There's {label} {where}. It may be in your way.", False: 'I can see {label} {where}. It may be in your way.'},
               'fr': {True: 'Il y a {label} {where}. Le passage semble encombré.', False: 'Je vois {label} {where}. Le passage semble encombré.'},
               'ar': {True: 'يوجد {label} {where}. قد يعيق طريقك.', False: 'يوجد {label} {where}. قد يعيق طريقك.'}}
+# Forward camera, object straight ahead (the user's wording, 2026-11-26): named even when it is not yet close.
+AHEAD_CAREFUL = {'en': "There's {label} directly ahead of you. Be careful.",
+                 'fr': 'Il y a {label} juste devant vous. Faites attention.',
+                 'ar': 'يوجد {label} أمامك مباشرة. انتبه.'}
+# A second, different object in the forward area: mentioned once, calmly.
+ALSO = {'en': "There's also {label} {where}.", 'fr': 'Il y a aussi {label} {where}.', 'ar': 'ويوجد أيضًا {label} {where}.'}
+ALSO_WHERE = {'en': {'center': 'ahead', 'left': 'on your left', 'right': 'on your right'},
+              'fr': {'center': 'devant vous', 'left': 'à votre gauche', 'right': 'à votre droite'},
+              'ar': {'center': 'أمامك', 'left': 'على يسارك', 'right': 'على يمينك'}}
+# Lowest floor contact (image fraction) for an object to be named in a path ANSWER. Lower than the proactive warnings
+# (awareness.in_path: 0.5 and floor contact near the bottom): asked before walking, a chair farther ahead is mentioned.
+QUESTION_FLOOR = 0.4
 NO_OBSTACLE = {'en': "I don't see anything in the way, but I can't confirm the path is clear.",
                'fr': "Je ne vois rien sur le passage, mais je ne peux pas confirmer qu'il est libre.",
                'ar': 'لا أرى شيئًا يعيق الطريق، لكن لا يمكنني التأكد من أنه خالٍ.'}
@@ -100,7 +122,7 @@ def reported_obstacles(live_objects):
     for o in live_objects or []:
         box = o.get('box')
         if o.get('obstacle_class') and (o.get('lower_centre') or (
-                box and 0.25 <= (box[0] + box[2]) / 2 <= 0.75 and box[3] >= 0.5)):
+                box and 0.25 <= (box[0] + box[2]) / 2 <= 0.75 and box[3] >= QUESTION_FLOOR)):
             found.append(o)
     # Strict path-zone objects first, then most central, lowest (nearest the bottom edge), most confident.
     return sorted(found, key=lambda o: (not o.get('lower_centre'), o['position'] != 'center',
@@ -115,13 +137,21 @@ def path_answer(live_objects, language, forward=False):
         return None
     language = language if language in OBSTRUCTED else 'en'
     first = obstacles[0]
-    name = LABELS[first['label']][LANG_INDEX[language]]
-    if language == 'en':
-        name = ('an ' if name[0].lower() in 'aeiou' else 'a ') + name.lower()
-    elif language == 'fr':
-        name = name[0].lower() + name[1:]
-    where = (AHEAD if forward else VIEW)[language][first['position']]
-    return OBSTRUCTED[language][bool(forward)].format(label=name, where=where)
+
+    def name(label):
+        noun = LABELS[label][LANG_INDEX[language]]
+        if language == 'en':
+            return ('an ' if noun[0].lower() in 'aeiou' else 'a ') + noun.lower()
+        return noun[0].lower() + noun[1:] if language == 'fr' else noun
+    if forward and first['position'] == 'center':
+        text = AHEAD_CAREFUL[language].format(label=name(first['label']))
+    else:
+        text = OBSTRUCTED[language][bool(forward)].format(label=name(first['label']),
+                                                          where=(AHEAD if forward else VIEW)[language][first['position']])
+    other = next((o for o in obstacles[1:] if o['label'] != first['label'] or o['position'] != first['position']), None)
+    if forward and other is not None:
+        text += ' ' + ALSO[language].format(label=name(other['label']), where=ALSO_WHERE[language][other['position']])
+    return text
 
 
 def guard(answer, question, language, live_objects=None, forward=False):

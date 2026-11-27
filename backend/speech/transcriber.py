@@ -3,6 +3,7 @@
 import gc
 import logging
 import os
+import re
 from io import BytesIO
 from itertools import chain
 from pathlib import Path
@@ -173,6 +174,64 @@ ARABIC_MIN_COMMIT = 3 * 1024 ** 3
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 MAX_AUDIO_SECONDS = 60
 SAMPLE_RATE = 16000
+
+
+SUPPORTED_LANGUAGES = ("en", "fr", "ar")
+# Automatic mode: the session language the person selected weighs this much more than Whisper's raw probability
+# (a tie-breaker for short or accented questions; a confidently detected other language still wins).
+PRIOR_WEIGHT = 3.0
+# Whisper's probability for a supported language above which the selected language is not consulted.
+CONFIDENT = 0.5
+# When Whisper names an unsupported language, English or French below this probability is not real evidence.
+LATIN_PLAUSIBLE = 0.2
+_ARABIC_LETTER = re.compile(r"[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]")
+_LATIN_LETTER = re.compile(r"[A-Za-zÀ-ɏ]")
+
+
+def choose_language(detected: str | None, probabilities: dict, text: str, prior: str | None = None,
+                    allowed: tuple = SUPPORTED_LANGUAGES) -> str | None:
+    """Spoken language in automatic mode, restricted to the languages WorldOutLoud answers in. Evidence, strongest first:
+
+    1. Arabic letters in the transcript: Arabic (Whisper sometimes names the language wrongly but writes Arabic).
+    2. A transcript that reads clearly as French or English (function words, backend/integration/language.py): that
+       language. What the person actually said outranks the language selected in Settings.
+    3. Whisper named a language WorldOutLoud does not answer in, and English/French are implausible (< LATIN_PLAUSIBLE):
+       the more likely of French and Arabic (short Lebanese questions; the session language must not decide).
+    4. A confident Whisper detection (>= CONFIDENT) among ``allowed``.
+    5. Only then the selected session language (``prior``) breaks the tie, weighted PRIOR_WEIGHT times. (Decoding the
+       audio in each language and keeping the best log-probability was measured too: 1 of 2 residual cases, at two
+       extra decodes; not kept.)
+
+    Measured (docs/PERFORMANCE.md §11-12): short Lebanese questions came back as Latin, Spanish or Portuguese, and
+    every non-supported pick produced an English answer; the first version of this rule let the selected language
+    outweigh a moderately confident French detection, so French could be answered in English."""
+    arabic, latin = len(_ARABIC_LETTER.findall(text or "")), len(_LATIN_LETTER.findall(text or ""))
+    first = re.search(r"[^\W\d_]", text or "")
+    # Mixed Lebanese questions ("شو في on my right?", "وين الـ door؟"): Arabic when Arabic letters dominate, when Whisper
+    # itself heard Arabic, or when the question starts in Arabic (borrowed English/French object names stay quoted).
+    if "ar" in allowed and arabic and (arabic >= latin or detected == "ar" or (first and _ARABIC_LETTER.match(first.group()))):
+        return "ar"
+    from backend.integration.language import written_language
+    written = written_language(text)
+    if written in allowed:
+        return written
+    known = {code: float(probabilities.get(code, 0.0)) for code in allowed}
+    if ("ar" in allowed and detected not in SUPPORTED_LANGUAGES
+            and max((known.get(code, 0.0) for code in ("en", "fr") if code in allowed), default=0.0) < LATIN_PLAUSIBLE):
+        # Whisper could not place the speech (it named Latin, Spanish, Portuguese...), the transcript does not read as
+        # English or French, and neither has a real probability. English is Whisper's strongest language (noisy
+        # English questions were never named another language); French is often heard as Spanish/Italian, Lebanese
+        # Arabic as Latin/Portuguese/Spanish. The more likely of French and Arabic, never the selected session
+        # language: that turned "شو في قدامي؟" (la 0.13, ar 0.13, fr 0.07, en 0.06 x 3) into an English answer.
+        # Measured (docs/PERFORMANCE.md §13): 345/360 decisions correct vs 315/360 before, French unchanged or better.
+        return "fr" if "fr" in allowed and known.get("fr", 0.0) > known.get("ar", 0.0) else "ar"
+    best = max(known, key=known.get) if known else None
+    if best is not None and known[best] >= CONFIDENT:
+        return best
+    scores = {code: value * (PRIOR_WEIGHT if code == prior else 1.0) for code, value in known.items()}
+    if any(scores.values()):
+        return max(scores, key=scores.get)
+    return detected if detected in allowed else (prior if prior in allowed else None)
 
 
 class TranscriptionError(Exception):
@@ -350,7 +409,11 @@ class SpeechTranscriber:
             return "arabic_model_skipped_low_memory"
         return None
 
-    def transcribe(self, data: bytes, *, language: str | None = None) -> TranscriptionResponse:
+    def transcribe(self, data: bytes, *, language: str | None = None, allowed: tuple | None = None,
+                   prior: str | None = None) -> TranscriptionResponse:
+        """``language``: forced language (hint). Without it Whisper detects the language; with ``allowed`` the result
+        is restricted to those languages (``choose_language``, ``prior`` = the session language) and the audio is
+        transcribed again in the chosen language when Whisper had picked another one."""
         if language not in {None,'en','fr','ar'}:
             raise TranscriptionError(422,'Choose English, French, Arabic or automatic speech recognition.')
         if not data:
@@ -375,11 +438,11 @@ class SpeechTranscriber:
                     model, used, note = self._get_arabic_model()
                 else:
                     model, used = self._get_model(), self.model_name
-                def run(current):
+                def run(current, forced=None):
                     segments, info = current.transcribe(
                         audio,
                         task="transcribe",
-                        language=hint,
+                        language=forced or hint,
                         beam_size=1,
                         best_of=1,
                         temperature=0.0,
@@ -388,7 +451,14 @@ class SpeechTranscriber:
                     )
                     # Whisper returns a generator: inference finishes during iteration.
                     found = " ".join(segment.text.strip() for segment in segments).strip()
-                    return found, (info.language if found else None)
+                    if found and allowed and not (forced or hint):
+                        chosen = choose_language(info.language, dict(info.all_language_probs or []), found, prior, allowed)
+                        if chosen and chosen != info.language:
+                            # Whisper decoded in a language WorldOutLoud does not answer in (or the weaker one):
+                            # decode once more in the chosen language so the question text matches the answer language.
+                            again, _ = run(current, chosen)
+                            return again or found, chosen
+                    return found, ((forced or info.language) if found else None)
                 try:
                     text, language = run(model)
                 except Exception as exc:

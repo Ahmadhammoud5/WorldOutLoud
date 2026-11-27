@@ -24,7 +24,8 @@ from backend.integration.service import SessionWorker
 
 ROOT = Path(__file__).resolve().parents[1]
 TECHNICAL = re.compile(r"camera|image|picture|photo|frame|caméra|l'image|الصورة|الكاميرا", re.I)
-EGOCENTRIC = re.compile(r"\bahead\b|\byour\b|devant vous|votre|أمامك|يسارك|يمينك", re.I)
+# Second person: "ahead"/"your", or "you're getting closer" (vous vous rapprochez, أنت تقترب).
+EGOCENTRIC = re.compile(r"\bahead\b|\byour\b|\byou're\b|devant vous|votre|vous vous|أمامك|يسارك|يمينك|أنت", re.I)
 
 
 class WordingTests(unittest.TestCase):
@@ -47,7 +48,7 @@ class WordingTests(unittest.TestCase):
         self.assertEqual(phrase('chair', 'center', 'en', True), "Careful, there's a chair directly ahead.")
         self.assertEqual(phrase('chair', 'right', 'en', True), "Careful, there's a chair ahead, on your right.")
         self.assertEqual(phrase('person', 'center', 'fr', True), 'Attention, il y a une personne juste devant vous.')
-        self.assertEqual(phrase('suitcase', 'center', 'ar', True, closer=True), 'انتبه، حقيبة السفر أمامك تقترب.')
+        self.assertEqual(phrase('suitcase', 'center', 'ar', True, closer=True), 'انتبه، أنت تقترب من حقيبة السفر.')
         self.assertEqual(phrase('backpack', 'center', 'ar', True, floor=True), 'انتبه، توجد حقيبة على الأرض أمامك.')
         self.assertEqual(phrase('near', 'center', 'en', True), 'Careful, something is very close ahead.')
         self.assertEqual(phrase('wall', 'center', 'en', True), "Careful, there's a wall ahead.")
@@ -184,6 +185,33 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(vision.streamed, answer)
         self.assertTrue(vision.restyled)
 
+    async def test_names_abbreviations_and_quoted_text_are_not_cut_mid_sentence(self):
+        cases = [
+            (['The sign says "PUSH. ', 'PULL." A door', ' is ahead of you.'], ['The sign says "PUSH. PULL."', 'A door is ahead of you.']),
+            (['The plaque reads Dr. Haddad, Room No. 204. ', 'A bench is nearby.'],
+             ['The plaque reads Dr. Haddad, Room No. 204.', 'A bench is nearby.']),
+            (["Le panneau indique « Sortie. Entrée ». M. Dupont est", ' écrit dessous.'],
+             ['Le panneau indique « Sortie. Entrée ».', 'M. Dupont est écrit dessous.']),
+            (['I see items, e.g. a cup and a plate. J. Smith', ' is on the label.'],
+             ['I see items, e.g. a cup and a plate.', 'J. Smith is on the label.']),
+            (['أرى بابًا. ', 'مكتوب عليه "غرفة ٢٠٤".'], ['أرى بابًا.', 'مكتوب عليه "غرفة ٢٠٤".']),
+        ]
+        for pieces, expected in cases:
+            released = []
+
+            async def emit(text):
+                released.append(text)
+            stream = routes.PhraseStream(emit, lambda text: False)
+            for piece in pieces:
+                await stream.feed(piece)
+            await stream.finish()
+            self.assertEqual(released, expected)
+
+    def test_sentence_end_waits_for_the_next_character(self):
+        self.assertIsNone(routes.PhraseStream.sentence_end('A chair is ahead. '))      # "Mr. ..." or a new sentence?
+        self.assertEqual(routes.PhraseStream.sentence_end('A chair is ahead. A'), 18)
+        self.assertEqual(routes.PhraseStream.sentence_end('A chair\nA table'), 8)
+
     async def test_an_unsafe_sentence_is_never_spoken_and_the_guard_answer_replaces_it(self):
         vision, phrases, answer = await self.run_vision(['I see a hallway. ', 'You can walk forward safely.'], 'Can I walk forward?')
         self.assertEqual(phrases, ['I see a hallway.'])
@@ -245,6 +273,37 @@ class StreamRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(lines[0]['complete'])
         self.assertTrue(lines[0]['audio'])
 
+    async def test_natural_voice_streams_each_sentence_with_its_audio(self):
+        made = []
+        self.integration.worker = SimpleNamespace(synthesize_locked=lambda text, language, engine='piper': made.append((language, engine)) or (b'WAV', 'v'))
+
+        async def fake_run(*args, stream=None, emit=None):
+            stream['language'] = 'en'
+            await emit('I can see a sofa.', 'en')
+            stream['released'] = 'I can see a sofa.'
+            return {'answer': 'I can see a sofa.', 'language': 'en', 'question_id': 5}
+        with patch('backend.integration.speech.natural_voices', return_value={'en': 'kokoro-af_heart'}), \
+                patch('backend.integration.speech.available_voices', return_value={}):
+            lines = await self.consume(fake_run, speech='natural')
+        self.assertEqual([line['type'] for line in lines], ['phrase', 'answer'])
+        self.assertTrue(lines[0]['audio'])                       # English now has a laptop voice (Kokoro)
+        self.assertEqual(made, [('en', 'natural')])
+        self.assertTrue(lines[1]['complete'])
+
+
+class LocalSpeechEngineTests(unittest.TestCase):
+    def test_natural_engine_uses_kokoro_for_english_french_and_piper_for_arabic(self):
+        from backend.integration import speech
+        local = speech.LocalSpeech()
+        kokoro = SimpleNamespace(synthesize=lambda text, language: (b'K', 'kokoro'))
+        local.kokoro = kokoro
+        with patch('backend.integration.kokoro.available', return_value={'en': 'k', 'fr': 'k'}), \
+                patch.object(speech.LocalSpeech, 'piper', lambda self, text, language: (b'P', 'piper')):
+            self.assertEqual(local.synthesize('Hello.', 'en', 'natural'), (b'K', 'kokoro'))
+            self.assertEqual(local.synthesize('Bonjour.', 'fr', 'natural'), (b'K', 'kokoro'))
+            self.assertEqual(local.synthesize('مرحبا.', 'ar', 'natural'), (b'P', 'piper'))   # Kokoro has no Arabic
+            self.assertEqual(local.synthesize('Bonjour.', 'fr'), (b'P', 'piper'))          # the original voices
+
 
 if __name__ == '__main__':
     unittest.main()
@@ -277,6 +336,31 @@ class PreparedViewTests(unittest.TestCase):
         frame, _, _, provenance = SessionWorker.select(worker, 's', 't', 'current', None)
         self.assertEqual((frame.image, provenance['prepared']), (b'jpeg2', False))
 
+    def test_follow_up_pin_takes_the_newest_view_until_the_question_arrives(self):
+        from backend.integration.service import SessionWorker
+        now = [100.0]
+        worker = self.worker(now)
+        worker.current['s'] = self.frame(1, 99.8)
+        self.assertEqual(SessionWorker.pin_current(worker, 's', 't'), b'jpeg1')           # early pause ("Hey, ...")
+        self.assertIsNone(SessionWorker.pin_current(worker, 's', 't', True))              # nothing newer yet
+        worker.current['s'] = self.frame(2, 101.9); now[0] = 102.0
+        self.assertEqual(SessionWorker.pin_current(worker, 's', 't', True), b'jpeg2')     # later pause: newest view
+        worker.current['s'] = self.frame(3, 102.9); now[0] = 103.0
+        SessionWorker.question_arrived(worker, 's')
+        self.assertIsNone(SessionWorker.pin_current(worker, 's', 't', True))              # the question chose its frame
+        frame, _, _, provenance = SessionWorker.select(worker, 's', 't', 'current', None, False, True)
+        self.assertEqual((frame.image, provenance['prepared'], provenance['pin']), (b'jpeg2', True, 'used'))
+
+    def test_expired_pin_is_reported(self):
+        from backend.integration.service import SessionWorker
+        now = [100.0]
+        worker = self.worker(now)
+        worker.current['s'] = self.frame(1, 99.8)
+        SessionWorker.pin_current(worker, 's', 't')
+        worker.current['s'] = self.frame(2, 103.6); now[0] = 104.0
+        _, _, _, provenance = SessionWorker.select(worker, 's', 't', 'current', None)
+        self.assertEqual((provenance['prepared'], provenance['pin']), (False, 'expired (4.2 s old)'))
+
     def test_no_fresh_frame_means_no_pin(self):
         now = [100.0]
         worker = self.worker(now)
@@ -302,17 +386,38 @@ class PrefetchRouteTests(unittest.IsolatedAsyncioTestCase):
         assistant = Assistant()
         pins = []
 
-        async def control(name, sid, token):
-            pins.append(name); return b'redacted'
+        async def control(name, sid, token, follow_up=False):
+            pins.append((name, follow_up)); return f'redacted{len(pins)}'.encode()
         state = SimpleNamespace(assistant=assistant, integration=SimpleNamespace(control=control))
         request = SimpleNamespace(app=SimpleNamespace(state=state))
         await routes.prefetch(request, 's', 't')
         await started.wait()
-        await routes.prefetch(request, 's', 't')              # still encoding: the first pin is kept
-        self.assertEqual((assistant.calls, pins), ([b'redacted'], ['pin_current']))
-        await state.prefetch_task
+        await routes.prefetch(request, 's', 't')              # still encoding: never two encodes at once
+        await routes.prefetch(request, 's', 't')              # several later pauses: one follow-up only
+        self.assertEqual((assistant.calls, pins), ([b'redacted1'], [('pin_current', False)]))
+        await state.prefetch_task                             # ...then the newest view is pinned and encoded
+        self.assertEqual((assistant.calls, pins), ([b'redacted1', b'redacted2'], [('pin_current', False), ('pin_current', True)]))
         await routes.prefetch(request, 's', 't')
-        self.assertEqual(len(pins), 2)
+        await state.prefetch_task
+        self.assertEqual(len(pins), 3)
+        self.assertEqual(len(assistant.calls), 3)
+
+    async def test_follow_up_refused_once_the_question_arrived(self):
+        class Assistant:
+            calls = []
+
+            async def prefetch(self, image):
+                self.calls.append(image); await asyncio.sleep(0.02); return True
+        assistant, pins = Assistant(), []
+
+        async def control(name, sid, token, follow_up=False):
+            pins.append(follow_up); return None if follow_up else b'first'   # worker: question already arrived
+        state = SimpleNamespace(assistant=assistant, integration=SimpleNamespace(control=control))
+        request = SimpleNamespace(app=SimpleNamespace(state=state))
+        await routes.prefetch(request, 's', 't')
+        await routes.prefetch(request, 's', 't')
+        await state.prefetch_task
+        self.assertEqual((assistant.calls, pins), ([b'first'], [False, True]))
 
 
 class FollowUpAnswerTests(unittest.IsolatedAsyncioTestCase):

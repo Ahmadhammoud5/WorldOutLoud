@@ -249,16 +249,20 @@ BROWSER_MONITOR=r"""(async()=>{
   const started=performance.now(),at=()=>Math.round(performance.now()-started)/1000;
   const frames=[],speech=[],statuses={},asks=[],listenerLog=[],previewLog=[],maskSamples=[];
   if(MASK_AUDIT){
-    // Reads the DISPLAYED preview canvas 4x/s: frame barcode, mask-grey cells (160x90 bits) and
-    // the mask sources the preview drew. Masked pixels only; nothing leaves this machine.
-    const grid=document.createElement('canvas');grid.width=160;grid.height=90;
-    const gctx=grid.getContext('2d',{willReadFrequently:true});gctx.imageSmoothingEnabled=false;
+    // Reads the DISPLAYED preview canvas 4x/s: frame barcode, masked cells (160x90 bits: 8x8 blocks whose fine
+    // detail is gone, i.e. privacy-blurred or solid; evaluate_preview_masks.smooth_blocks) and the mask sources
+    // the preview drew. Masked pixels only; nothing leaves this machine.
     setInterval(()=>{const c=document.querySelector('canvas.wl-preview');
       if(!c||c.hidden||!c.width){maskSamples.push({t:at(),live:false});return;}
-      const row=c.getContext('2d').getImageData(0,c.height-8,300,1).data;
+      const ctx=c.getContext('2d');const row=ctx.getImageData(0,c.height-8,300,1).data;
       const bar=[...Array(15)].map((_,b)=>{const x=b*20+10;return Math.round((row[x*4]+row[x*4+1]+row[x*4+2])/3);});
-      gctx.drawImage(c,0,0,160,90);const d=gctx.getImageData(0,0,160,90).data;const bytes=new Uint8Array(1800);
-      for(let i=0;i<14400;i++){if(d[i*4]===110&&d[i*4+1]===110&&d[i*4+2]===110)bytes[i>>3]|=128>>(i&7);}
+      const W=c.width,H=c.height,px=ctx.getImageData(0,0,W,H).data,g=new Float32Array(W*H);const bytes=new Uint8Array(1800);
+      for(let i=0;i<W*H;i++)g[i]=0.299*px[i*4]+0.587*px[i*4+1]+0.114*px[i*4+2];
+      const bw=W/160,bh=H/90;
+      for(let i=0;i<14400;i++){const x0=Math.floor((i%160)*bw),y0=Math.floor(Math.floor(i/160)*bh);let s=0,n=0;
+        for(let y=Math.max(1,y0);y<Math.min(H-1,y0+bh);y++)for(let x=Math.max(1,x0);x<Math.min(W-1,x0+bw);x++){const k=y*W+x;
+          s+=Math.abs(4*g[k]-g[k-1]-g[k+1]-g[k-W]-g[k+W]);n++;}
+        if(n&&s/n<1.5)bytes[i>>3]|=128>>(i&7);}
       let bin='';bytes.forEach(v=>bin+=String.fromCharCode(v));
       maskSamples.push({t:at(),live:true,bar,mask:btoa(bin),masks:JSON.parse(c.dataset.masks||'[]'),motion:JSON.parse(c.dataset.motion||'null'),fps:Number(c.dataset.fps||0)});},250);
   }
@@ -432,11 +436,14 @@ class StoredFrameAudit:
             thumb=cv2.resize(cv2.cvtColor(image,cv2.COLOR_BGR2GRAY),(64,36)).astype(np.float32)
             index=int(np.argmin([np.abs(thumb-t).mean() for t in thumbs]))
             segment=segments[index]
-            # Masked = the solid grey, or a flat region: Mira's low-light CLAHE enhancement of dark
-            # frames (after redaction) shifts the mask's grey level but keeps it uniform.
+            # Protected = (almost) no fine detail left: true for the privacy blur (a smooth function of a few
+            # averages), the solid fallback and Mira's later low-light enhancement of either; a real face
+            # has eyes, mouth and texture. Fine detail = grey minus its own sigma-2 smoothing, 7x7 local spread.
             gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY).astype(np.float32)
-            mean=cv2.blur(gray,(7,7));std=np.sqrt(np.maximum(cv2.blur(gray*gray,(7,7))-mean*mean,0))
-            masked=(np.abs(image.astype(np.int16)-110)<=14).all(axis=2)|(std<2.5)
+            fine=gray-cv2.GaussianBlur(gray,(0,0),2.0)
+            # 1.6 is conservative (2026-11-26, 368 WIDER faces >= 32 px, JPEG q85): 93% of blurred faces count as
+            # protected, 1.4% of UNblurred faces would; a privacy audit must under-, never over-report protection.
+            masked=np.sqrt(np.maximum(cv2.blur(fine*fine,(7,7)),0))<1.6
             for face in segment['faces']:
                 x1,y1,x2,y2=face['box']
                 area=masked[max(0,y1):y2,max(0,x1):x2]

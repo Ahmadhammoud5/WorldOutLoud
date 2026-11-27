@@ -5,6 +5,7 @@ Inference fixtures below are explicit mocks; they establish no model accuracy.
 
 import asyncio
 from io import BytesIO
+from datetime import datetime
 import os
 from pathlib import Path
 import threading
@@ -322,6 +323,19 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         self.assertEqual(worker.ocr_pending,[])
         self.clock += 2
         self.assertEqual(self.ingest(2).status_code,200)
+
+    def test_a_phone_clock_45_s_ahead_streams_and_stale_frames_are_still_refused(self):
+        post = lambda sequence, at: self.client.post(self.prefix+'/frames', headers=self.auth,
+            files={'image':('frame.jpg',self.jpeg,'image/jpeg')}, data={'sequence':sequence,'sampled_at':at})
+        first = post(1, self.clock + 45)
+        self.assertEqual(first.status_code, 200, first.text)               # was 422 on every frame
+        self.assertEqual(first.json()['clock_offset_s'], -45.5)
+        self.clock += 0.5
+        second = post(2, self.clock + 45)
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(datetime.fromisoformat(second.json()['sampled_at']).timestamp(), self.clock + 45)   # phone's own time
+        self.clock += 30
+        self.assertEqual(post(3, self.clock + 45 - 20).status_code, 422)  # 20 s old on the phone's clock: still refused
 
     def test_invalid_timestamp_encoding_and_chunked_body_are_bounded(self):
         response = self.client.post(self.prefix+'/frames',headers=self.auth,

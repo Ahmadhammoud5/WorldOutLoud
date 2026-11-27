@@ -48,6 +48,16 @@ def script_language(text, quoted=()):
     return 'mixed'
 
 
+def written_language(text):
+    """'en' or 'fr' when a (question) transcript reads clearly as that language — at least two of its function words
+    and more than the other language's — else None. Used to pick the answer language in automatic mode."""
+    words = re.findall(r"[a-zà-ÿ']+", QUOTED.sub(' ', text or '').casefold())
+    en, fr = sum(w in EN_WORDS for w in words), sum(w in FR_WORDS for w in words)
+    if max(en, fr) < 2 or en == fr:
+        return None
+    return 'fr' if fr > en else 'en'
+
+
 HYBRID = re.compile(r'[؀-ۿ][A-Za-z]|[A-Za-z][؀-ۿ]')   # "البottle": a broken half-translation
 
 
@@ -68,7 +78,9 @@ def matches(text, language, quoted=()):
 # The last instruction before the question (the 4B model follows the final instruction best).
 DIRECTIVE = {
     'ar': ("Language rule: reply only in Arabic (أجب باللغة العربية فقط), even if earlier answers, object names or "
-           "visible text are in English. Keep names and text written on things exactly as written, in quotation marks."),
+           "visible text are in English. Use simple, natural spoken Arabic; when the question is in Lebanese Arabic, "
+           "answer in the same friendly Lebanese way (for example «في كرسي وطاولة» rather than «يوجد كرسي وطاولة»). "
+           "Keep names and text written on things exactly as written, in quotation marks."),
     'fr': ("Language rule: reply only in French (réponds uniquement en français), even if earlier answers, object names or "
            "visible text are in another language. Keep names and text written on things exactly as written."),
     'en': ("Language rule: reply only in English, even if earlier answers or visible text are in another language. "

@@ -127,7 +127,7 @@ class CurrentEvidenceTests(unittest.TestCase):
                              "sampled_at": "t", "frame_id": None}
         frame, frame_id, sampled_at, provenance = live.select("s", "t", "current", None)
         self.assertEqual((frame.image, frame_id, sampled_at), (b"jpeg", None, "t"))
-        self.assertEqual(provenance, {"source": "live", "sequence": 7, "age_seconds": 1.5, "perception": None, "live_objects": None, "facing": "unknown", "prepared": False})
+        self.assertEqual(provenance, {"source": "live", "sequence": 7, "age_seconds": 1.5, "perception": None, "live_objects": None, "facing": "unknown", "prepared": False, "pin": "none"})
 
     def test_stored_live_frame_carries_only_its_own_detections_and_text(self):
         row = {"id": 4, "objects": [{"label": "chair", "confidence": .8}], "ocr_text": "Room 204", "detector": "yolo26n"}

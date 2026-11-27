@@ -1,4 +1,10 @@
-"""Local, lazy CPU speech for languages missing from native browser voices."""
+"""Local, lazy CPU speech made on the laptop (WAV), for the web and iPhone apps.
+
+Two engines, both offline, free and on the CPU (the GPU stays with Qwen and Whisper):
+* ``piper``   — the original voices (French siwis, Arabic kareem): fast, but robotic.
+* ``natural`` — Kokoro-82M for English (af_heart) and French (ff_siwis). Kokoro has no Arabic: Arabic keeps the
+  device's own voice (Apple's on an iPhone), else Piper; see docs/AI_MODELS_AND_COMPARISONS.md §3.4.
+"""
 from io import BytesIO
 import importlib.util
 import json
@@ -13,9 +19,17 @@ MAX_WAV=8*1024*1024
 
 
 def available_voices():
+    """Piper voices by language (the ``piper`` engine)."""
     if importlib.util.find_spec('piper') is None:return {}
     return {language:name for language,name in VOICES.items()
             if all((ROOT/language/(name+suffix)).is_file() for suffix in ('.onnx','.onnx.json'))}
+
+
+def natural_voices():
+    """Languages the ``natural`` engine speaks itself (Kokoro: English, French). Clients choose it per language; for
+    other languages they keep their own voice or Piper (an iPhone's Arabic voice is better than Piper's)."""
+    from backend.integration import kokoro
+    return kokoro.available()
 
 
 class BoundedAudio(BytesIO):
@@ -27,9 +41,24 @@ class BoundedAudio(BytesIO):
 
 class LocalSpeech:
     """Owned by the existing serialized worker; only one voice model stays loaded."""
-    def __init__(self):self.language=None;self.voice=None
+    def __init__(self):self.language=None;self.voice=None;self.kokoro=None
 
-    def synthesize(self,text,language):
+    def synthesize(self,text,language,engine='piper'):
+        """(WAV bytes, voice name). ``engine`` 'natural' uses Kokoro for English/French, Piper otherwise."""
+        if not isinstance(text,str) or not text.strip() or len(text)>2000:
+            raise HTTPException(422,'The stored answer is not suitable for speech.')
+        if engine=='natural' and self.kokoro_voice(language) is not None:
+            return self.kokoro.synthesize(text,language)
+        return self.piper(text,language)
+
+    def kokoro_voice(self,language):
+        """The loaded Kokoro voice (kept: ~0.1-0.3 GB RAM) when it speaks ``language``, else None."""
+        from backend.integration import kokoro
+        if language not in kokoro.available():return None
+        if self.kokoro is None:self.kokoro=kokoro.KokoroVoice()
+        return self.kokoro
+
+    def piper(self,text,language):
         if language not in available_voices():
             raise HTTPException(503,'No provisioned offline voice for this language. Install a matching Windows voice or provision the documented local speech voice.')
         if not isinstance(text,str) or not text.strip() or len(text)>2000:

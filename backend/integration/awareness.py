@@ -79,6 +79,13 @@ REID_SECONDS = 10.0       # a lost track re-found within this time is the SAME o
 REID_IOU = 0.2
 REID_SHIFT = 0.25         # max centre movement (image fraction) for a re-found, similar-sized box
 CLOSER_RATIO = 1.4        # box area growth since announcement that suggests approach
+MENTION_TTL = 20.0        # s a path answer's object stays "already told" until its track appears (AwarenessTracker.mention)
+# Repetition (2026-11-27 phone report): the same named warning (same object kind, same direction) is not said again
+# within this time when its track was lost and re-created (brief occlusion, box jumps); escalations still are.
+NAMED_REANNOUNCE = 20.0
+# "Something is very close" right after a named warning straight ahead restates the same danger. (The looming
+# "something is close ahead" is NOT suppressed: it comes with time to contact about 2 s, an escalation.)
+GENERIC_AFTER_NAMED = 3.0
 MATCH_IOU = 0.3
 NEAR_FIELD = 0.6          # any obstacle box covering this much of the image: "something very close"
 NEAR_UNVERIFIED = 0.25    # an unverified "person" this large in the centre: "something very close"
@@ -142,14 +149,16 @@ BODY_GROUPS = {'head': (0, 1, 2, 3, 4), 'shoulders': (5, 6), 'hips': (11, 12), '
 PHRASES = {
     'en': {'where': {'center': 'directly ahead', 'left': 'ahead, on your left', 'right': 'ahead, on your right'},
            'named': "Careful, there's {a} {where}.", 'floor': "Careful, there's {a} on the floor {where}.",
-           'closer': 'Careful, the {noun} ahead is getting closer.'},
+           # "Getting closer" (2026-11-26, the user's wording): said only after the box grew over frames in which the
+           # camera was measured steady (a turn or pan never counts), i.e. while the person walks toward it.
+           'closer': "Careful, you're getting closer to the {noun}."},
     'fr': {'where': {'center': 'juste devant vous', 'left': 'devant vous, à gauche', 'right': 'devant vous, à droite'},
            'named': 'Attention, il y a {a} {where}.', 'floor': 'Attention, il y a {a} par terre {where}.',
-           'closer': 'Attention, {the} devant vous se rapproche.', 'closer_plural': 'Attention, {the} devant vous se rapprochent.'},
+           'closer': 'Attention, vous vous rapprochez {of_the}.'},
     'ar': {'where': {'center': 'أمامك مباشرة', 'left': 'أمامك، على يسارك', 'right': 'أمامك، على يمينك'},
            'named': {False: 'انتبه، يوجد {a} {where}.', True: 'انتبه، توجد {a} {where}.'},
            'floor': {False: 'انتبه، يوجد {a} على الأرض {where}.', True: 'انتبه، توجد {a} على الأرض {where}.'},
-           'closer': {False: 'انتبه، {the} أمامك يقترب.', True: 'انتبه، {the} أمامك تقترب.'}},
+           'closer': 'انتبه، أنت تقترب من {the}.'},
 }
 # Large unidentified/unverified box or looming surface: factual, no class name, no movement claim.
 NEAR_PHRASES = {'en': {True: 'Careful, something is very close ahead.', False: 'Careful, something is very close.'},
@@ -298,13 +307,12 @@ def phrase(label, where, language, forward, closer=False, floor=False):
         return words['floor' if floor else 'named'].format(a=a, where=place)
     if language == 'fr':
         if closer:
-            definite = FR_DEFINITE[noun]
-            template = words['closer_plural'] if definite.startswith('Les ') else words['closer']
-            return template.format(the=definite[0].lower() + definite[1:])
+            article, rest = FR_DEFINITE[noun].split(' ', 1)    # "La chaise" -> de la chaise, "Le canapé" -> du canapé
+            return words['closer'].format(of_the={'La': 'de la', 'Le': 'du', 'Les': 'des'}[article] + ' ' + rest)
         return words['floor' if floor else 'named'].format(a=noun[0].lower() + noun[1:], where=place)
     feminine = noun in AR_FEMININE
     if closer:
-        return words['closer'][feminine].format(the=AR_DEFINITE.get(noun, 'ال' + noun))
+        return words['closer'].format(the=AR_DEFINITE.get(noun, 'ال' + noun))
     return words['floor' if floor else 'named'][feminine].format(a=noun, where=place)
 
 
@@ -354,10 +362,40 @@ class AwarenessTracker:
         self.plain_last: float | None = None
         self.textured_at: float | None = None
         self.plain_armed = True
+        self.mentioned = []   # (label, normalized box, time) named in a spoken path answer, not yet matched to a track
+        # (label, direction) -> time a named warning was said; kept across stream resets (it is what the user heard).
+        self.named_said = {}
+        self.ahead_named_at: float | None = None   # last named warning straight ahead
+
+    def mention(self, label, box, at):
+        """A path ANSWER just named this object ("There's a chair directly ahead of you"). Its track counts as announced
+        from now on: the same unchanged chair is not announced again, and a measured approach (growth over steady
+        camera frames, `_closer`) says "you're getting closer to the chair". An object farther ahead has no track yet
+        (it is outside the warning area): the mention waits MENTION_TTL for it to come into the area."""
+        self.mentioned = [m for m in self.mentioned if at - m[2] <= MENTION_TTL and m[0] != label] + [(label, tuple(box), at)]
+        self._apply_mentions(at)
+
+    def _named_ahead_recently(self, now):
+        return self.ahead_named_at is not None and 0 <= now - self.ahead_named_at < GENERIC_AFTER_NAMED
+
+    def _apply_mentions(self, now):
+        kept = []
+        for label, box, at in self.mentioned:
+            if now - at > MENTION_TTL:
+                continue
+            cx = (box[0] + box[2]) / 2
+            track = next((t for t in self.tracks if t.label == label and t.announced_area is None and
+                          (iou(t.box, box) >= REID_IOU or abs((t.box[0] + t.box[2]) / 2 - cx) <= REID_SHIFT)), None)
+            if track is None:
+                kept.append((label, box, at))
+            else:
+                track.announced_area = area(track.box)
+        self.mentioned = kept
 
     def reset(self):
         self.tracks.clear()
         self.lost.clear()
+        self.mentioned = []
         self.last_frame = None
         self.near_seen = self.near_announced = self.last_named = None
         self.last_bright = self.expanded_at = self.close_surface_at = self.inspecting_at = None
@@ -583,6 +621,8 @@ class AwarenessTracker:
             track.on_surface = bool(entry.get('on_surface'))
             matched.add(track.id)
             entry['track'] = track.id
+        if self.mentioned:
+            self._apply_mentions(captured_at)
         obstacles, due = [], []
         for track in self.tracks:
             if track.id not in matched:
@@ -639,6 +679,15 @@ class AwarenessTracker:
             if not closer and track.label != 'near' and self.last_named is not None                     and captured_at - self.last_named < WARNING_GAP:
                 entry['decision'] = 'queued_after_recent_warning'
                 continue
+            if not closer and track.label != 'near' and captured_at - self.named_said.get((track.label, where), -1e9) < NAMED_REANNOUNCE:
+                # Same words said moments ago for (very likely) the same object: its track was lost and re-created.
+                track.announced_area = area(track.box)
+                entry['decision'] = 'same_warning_said_recently'
+                continue
+            if track.label == 'near' and self._named_ahead_recently(captured_at):
+                track.announced_area = area(track.box); self.near_announced = captured_at
+                entry['decision'] = 'covered_by_named_warning'
+                continue
             texts.add(text)
             track.approach_announced |= closer
             track.announced_area = area(track.box)
@@ -647,6 +696,9 @@ class AwarenessTracker:
                 self.near_announced = captured_at
             else:
                 self.last_named = captured_at
+                self.named_said[(track.label, where)] = captured_at
+                if where == 'center':
+                    self.ahead_named_at = captured_at
             alerts.append({'id': self.next_alert, 'label': track.label, 'direction': where,
                            'facing': 'forward' if forward else 'unknown', 'closer': closer,
                            'kind': 'near_field' if track.label == 'near' else 'named',
@@ -858,4 +910,10 @@ NOTICES = {
     'on_battery': {'en': 'Your computer is running on battery, so my answers may be slow. Plug in the charger for faster answers.',
                    'fr': "L'ordinateur fonctionne sur batterie, mes réponses peuvent être lentes. Branchez le chargeur pour des réponses plus rapides.",
                    'ar': 'الحاسوب يعمل على البطارية، لذلك قد تتأخر إجاباتي. صِل الشاحن لإجابات أسرع.'},
+    # Said by the phone when the laptop is unreachable: the app fetches these while connected (natural voice) and
+    # keeps them; same texts as web appStrings.ts CLIENT_NOTICES.
+    'connection_lost': {'en': "I've lost the connection to the laptop. I can't warn you about obstacles.", 'fr': "J'ai perdu la connexion avec l'ordinateur. Je ne peux pas signaler les obstacles.",
+                       'ar': 'انقطع الاتصال بالحاسوب. لا يمكنني تنبيهك إلى العوائق.'},
+    'connection_restored': {'en': "I'm connected to the laptop again.", 'fr': "Je suis de nouveau connecté à l'ordinateur.",
+                           'ar': 'عاد الاتصال بالحاسوب.'},
 }

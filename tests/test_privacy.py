@@ -1,4 +1,4 @@
-"""Face privacy: solid masking, pose heads, fail-closed ingestion, redacted copies only.
+"""Face privacy: irreversible blur, pose heads, fail-closed ingestion, redacted copies only.
 
 Synthetic detector outputs (no model weights). Real-image coverage is measured by
 tools/integration/evaluate_privacy.py (WIDER FACE) and docs/PRIVACY.md.
@@ -7,6 +7,7 @@ import base64
 import json
 from io import BytesIO
 import unittest
+import unittest.mock
 from unittest.mock import MagicMock
 
 import cv2
@@ -45,6 +46,24 @@ def textured(width=640, height=360):
     return np.random.default_rng(1).integers(0, 256, (height, width, 3), dtype=np.uint8)
 
 
+def detail(image):
+    """Fine detail (eyes, mouth, texture): the image minus its own smooth version, per channel."""
+    image = image.astype(np.float32)
+    return image - cv2.GaussianBlur(image, (0, 0), 2.0)
+
+
+def assert_protected(test, redacted, original, box, jpeg_noise=0.0):
+    """No detail of the original survives inside ``box`` (x1, y1, x2, y2), whatever the mask looks like:
+    hardly any fine detail is left, and what is left is unrelated to the original detail."""
+    x1, y1, x2, y2 = box
+    left, before = detail(redacted)[y1:y2, x1:x2], detail(original)[y1:y2, x1:x2]
+    test.assertGreater(before.std(), 20)   # the fixture really had detail to remove
+    # At most a few percent of the original detail level is left (the smooth cell gradients of a tiny box).
+    test.assertLess(left.std(), max(1.5, 0.05 * before.std()) + jpeg_noise, 'fine detail survived the privacy blur')
+    correlation = abs(np.corrcoef(left.ravel(), before.ravel())[0, 1]) if left.std() > 0 else 0.0
+    test.assertLess(correlation, 0.15, 'blurred pixels still follow the original detail')
+
+
 def pose(box, head=True):
     points = np.zeros((17, 3))
     if head:
@@ -55,26 +74,94 @@ def pose(box, head=True):
 
 
 class RedactionTests(unittest.TestCase):
-    def test_face_is_solidly_masked_and_input_is_unchanged(self):
+    def test_face_is_blurred_irreversibly_and_input_is_unchanged(self):
         frame = textured()
         original = frame.copy()
         result = redactor(faces=[(100, 80, 60, 70)]).redact(frame)
         self.assertTrue(np.array_equal(frame, original))
-        region = result.image[80:150, 100:160]
-        self.assertTrue((region == privacy.MASK_COLOUR).all())  # solid, not a cosmetic blur
+        x1, y1, x2, y2, source = result.regions[0]
+        self.assertEqual(source, 'face')
+        assert_protected(self, result.image, original, (x1, y1, x2, y2))
         self.assertEqual(result.faces, 1)
+        # Not a solid box: the blurred face keeps a natural (smooth) appearance.
+        self.assertFalse((result.image[y1:y2, x1:x2] == privacy.MASK_COLOUR).all())
         # Text elsewhere is untouched (OCR next to a person keeps working).
         self.assertTrue(np.array_equal(result.image[250:300, 400:600], original[250:300, 400:600]))
 
-    def test_profile_face_found_only_by_pose_head_keypoints_is_masked(self):
-        result = redactor(poses=[pose((270, 60, 370, 360))]).redact(textured(), [((270, 60, 370, 360), 0.8)])
+    def test_face_detail_cannot_be_recovered(self):
+        """Two faces that differ only in fine detail (eyes, mouth, skin texture) give the same blurred pixels:
+        only a few colour averages of the region remain, so no deblurring can restore the detail."""
+        rng = np.random.default_rng(3)
+        base = cv2.resize(rng.integers(60, 200, (9, 16, 3), dtype=np.uint8), (640, 360), interpolation=cv2.INTER_CUBIC)
+        checker = ((np.indices((360, 640)).sum(axis=0) % 2) * 80 - 40)[..., None].astype(np.int16)
+        plain, detailed = base.copy(), base.copy()
+        detailed[90:150, 200:260] = np.clip(base[90:150, 200:260].astype(np.int16) + checker[90:150, 200:260], 0, 255)
+        a, b = plain.copy(), detailed.copy()
+        privacy.blur_regions(a, [(200, 90, 260, 150)]); privacy.blur_regions(b, [(200, 90, 260, 150)])
+        self.assertLess(np.abs(a[90:150, 200:260].astype(int) - b[90:150, 200:260].astype(int)).max(), 3)
+
+    def test_multiple_faces_are_all_blurred(self):
+        frame = textured()
+        faces = [(40, 40, 50, 60), (250, 60, 70, 80), (480, 200, 40, 50)]
+        result = redactor(faces=faces).redact(frame)
+        self.assertEqual(result.faces, 3)
+        for x1, y1, x2, y2, _ in result.regions:
+            assert_protected(self, result.image, frame, (x1, y1, x2, y2))
+
+    def test_faces_at_the_frame_edge_and_partly_outside_are_blurred(self):
+        frame = textured()
+        # Left edge, right edge, top-left corner and bottom edge; the last two are cut off by the frame.
+        faces = [(0, 120, 50, 60), (600, 100, 40, 60), (-20, -25, 60, 70), (300, 320, 60, 70)]
+        result = redactor(faces=faces).redact(frame)
+        self.assertEqual(len(result.regions), 4)
+        for x1, y1, x2, y2, _ in result.regions:
+            self.assertTrue(0 <= x1 < x2 <= 640 and 0 <= y1 < y2 <= 360)
+            assert_protected(self, result.image, frame, (x1, y1, x2, y2))
+
+    def test_moving_face_is_blurred_in_every_frame(self):
+        for step in range(8):   # the box found in each frame is blurred in that same frame
+            frame = textured()
+            result = redactor(faces=[(60 + 55 * step, 90 + 10 * step, 60, 70)]).redact(frame)
+            x1, y1, x2, y2, _ = result.regions[0]
+            assert_protected(self, result.image, frame, (x1, y1, x2, y2))
+
+    def test_soft_edge_lies_outside_the_box_only(self):
+        frame = textured()
+        out = frame.copy()
+        privacy.blur_regions(out, [(200, 100, 280, 200)])
+        assert_protected(self, out, frame, (200, 100, 280, 200))
+        band = privacy.BLUR_FEATHER * 100   # fade width: 15% of the longer side (100 px)
+        self.assertFalse(np.array_equal(out[150, 200 - 4], frame[150, 200 - 4]))       # just outside: blended
+        far = int(200 - band - 2)
+        self.assertTrue(np.array_equal(out[90:210, :far], frame[90:210, :far]))        # beyond the fade: untouched
+
+    def test_overlapping_smaller_box_does_not_reexpose_detail(self):
+        frame = textured()
+        out = frame.copy()
+        privacy.blur_regions(out, [(100, 80, 260, 260), (150, 120, 190, 160)])   # a head box inside a large face box
+        assert_protected(self, out, frame, (100, 80, 260, 260))
+
+    def test_blur_failure_falls_back_to_a_solid_mask(self):
+        frame = textured()
+        with unittest.mock.patch.object(privacy.cv2, 'resize', side_effect=RuntimeError('no memory')):
+            self.assertEqual(privacy.blur_regions(frame, [(10, 10, 60, 70)]), 0)
+        self.assertTrue((frame[10:70, 10:60] == privacy.MASK_COLOUR).all())
+
+    def test_profile_face_found_only_by_pose_head_keypoints_is_blurred(self):
+        frame = textured()
+        result = redactor(poses=[pose((270, 60, 370, 360))]).redact(frame, [((270, 60, 370, 360), 0.8)])
         self.assertEqual((result.faces, result.heads), (0, 1))
-        self.assertTrue((result.image[92:100, 300:340] == privacy.MASK_COLOUR).all())
+        x1, y1, x2, y2, _ = result.regions[0]
+        self.assertTrue(x1 <= 300 and y1 <= 92 and x2 >= 340 and y2 >= 100)
+        assert_protected(self, result.image, frame, (x1, y1, x2, y2))
 
     def test_small_person_without_head_keypoints_gets_a_head_band(self):
-        result = redactor(poses=[]).redact(textured(), [((500, 200, 520, 260), 0.5)])
+        frame = textured()
+        result = redactor(poses=[]).redact(frame, [((500, 200, 520, 260), 0.5)])
         self.assertEqual(result.bands, 1)
-        self.assertTrue((result.image[200:215, 500:520] == privacy.MASK_COLOUR).all())
+        x1, y1, x2, y2, _ = result.regions[0]
+        self.assertTrue(x1 <= 500 and y1 <= 200 and x2 >= 520 and y2 >= 215)
+        assert_protected(self, result.image, frame, (x1, y1, x2, y2))
 
     def test_pose_runs_on_every_frame_even_without_a_detected_person(self):
         # Gating pose on detector persons missed a large profile face end to end.
@@ -141,14 +228,16 @@ class IngestPrivacyTests(unittest.TestCase):
         worker.db.prune_memory.return_value = set()
         worker.db.connection.transaction.return_value.__enter__ = lambda *a: None
         worker.db.connection.transaction.return_value.__exit__ = lambda *a: False
+        frame = cv2.imdecode(np.frombuffer(jpeg(textured()), np.uint8), cv2.IMREAD_COLOR)
         result = worker.ingest('s', 't', jpeg(textured()), 1, 99.5)
         self.assertEqual(result['privacy']['status'], 'redacted')
-        self.assertTrue((stored['frame'][85:145, 105:155] == privacy.MASK_COLOUR).all())
+        assert_protected(self, stored['frame'], frame, (85, 59, 175, 167))
         for copy in (worker.latest['s']['image'], worker.current['s']['image'], base64.b64decode(result['preview'])):
             decoded = cv2.imdecode(np.frombuffer(copy, np.uint8), cv2.IMREAD_COLOR)
             scale = decoded.shape[1] / 640
-            patch = decoded[int(90 * scale):int(140 * scale), int(110 * scale):int(150 * scale)].astype(int)
-            self.assertLess(np.abs(patch - privacy.MASK_COLOUR[0]).mean(), 6)  # mask survives JPEG
+            reference = cv2.resize(frame, (decoded.shape[1], decoded.shape[0]), interpolation=cv2.INTER_AREA)
+            box = tuple(int(v * scale) for v in (90, 64, 170, 162))
+            assert_protected(self, decoded, reference, box, jpeg_noise=2.5)  # the blur survives JPEG
 
     def test_privacy_failure_stores_and_exposes_nothing_but_warnings_continue(self):
         worker = self.worker(redactor(error=RuntimeError('model crashed')))
@@ -167,7 +256,8 @@ class IngestPrivacyTests(unittest.TestCase):
         worker = self.worker(redactor(faces=[(100, 80, 60, 70)]))
         data = worker.protect_image(jpeg(textured()))
         decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-        self.assertLess(np.abs(decoded[90:140, 110:150].astype(int) - privacy.MASK_COLOUR[0]).mean(), 6)
+        frame = cv2.imdecode(np.frombuffer(jpeg(textured()), np.uint8), cv2.IMREAD_COLOR)
+        assert_protected(self, decoded, frame, (90, 64, 170, 162), jpeg_noise=2.5)
         failing = self.worker(redactor(error=ValueError('x')))
         with self.assertRaises(Exception) as caught:
             failing.protect_image(jpeg(textured()))
@@ -260,6 +350,42 @@ class ObjectVetoTests(unittest.TestCase):
         for label in ('tv', 'laptop', 'cell phone', 'car', 'chair', 'dining table'):
             self.assertEqual(privacy.select_faces([self.FACE], [], [], 640, 360, objects=[((180, 80, 290, 190), label, 0.9)]),
                              [self.FACE[0]], label)
+
+    def test_a_dog_or_cat_face_is_not_masked_but_a_person_with_a_pet_is(self):
+        # 2026-11-26 phone report: animal faces were blurred. Pets and toys only: a rider's face lies inside a horse.
+        for label in ('dog', 'cat', 'bird', 'teddy bear'):
+            self.assertEqual(privacy.select_faces([self.FACE], [], [], 640, 360, objects=[((180, 80, 290, 190), label, 0.8)]), [], label)
+        person = ((170, 60, 300, 360), 0.6)
+        self.assertEqual(privacy.select_faces([self.FACE], [], [person], 640, 360, objects=[((180, 80, 290, 190), 'dog', 0.8)]),
+                         [self.FACE[0]])
+        for label in ('horse', 'elephant', 'cow'):
+            self.assertEqual(privacy.select_faces([self.FACE], [], [], 640, 360, objects=[((180, 80, 290, 190), label, 0.9)]),
+                             [self.FACE[0]], label)
+
+    def test_pose_head_on_a_detected_dog_is_not_masked_unless_the_detector_sees_a_person(self):
+        item = redactor(faces=[])
+        dog_pose = pose((280, 70, 360, 200))
+        dog = ((260, 60, 380, 220), 'dog', 0.85)
+        frame = np.zeros((360, 640, 3), np.uint8)
+        on_dog = item.redact(frame, [], faces=[], poses=[dog_pose], objects=[dog])
+        self.assertEqual(on_dog.regions, [])
+        self.assertIn('pose_head_on_animal', [c[1] for c in on_dog.candidates])
+        with_person = item.redact(frame, [((280, 70, 360, 200), 0.7)], faces=[], poses=[dog_pose], objects=[dog])
+        self.assertEqual([r[4] for r in with_person.regions], ['pose_head'])
+
+    def test_a_low_confidence_pose_person_the_detector_does_not_see_is_not_a_head(self):
+        # 2026-11-27 fan report: a shaken or distant fan became a 0.2-0.4 pose "person" with head keypoints.
+        item, frame = redactor(faces=[]), np.zeros((360, 640, 3), np.uint8)
+        phantom = pose((280, 70, 360, 200)); phantom.confidence = 0.3
+        self.assertEqual(item.redact(frame, [], faces=[], poses=[phantom]).regions, [])
+        # The same weak pose person where the obstacle detector also sees a person: masked (privacy first).
+        self.assertEqual([r[4] for r in item.redact(frame, [((275, 60, 365, 210), 0.3)], faces=[], poses=[phantom]).regions], ['pose_head'])
+        confident = pose((280, 70, 360, 200)); confident.confidence = 0.45
+        self.assertEqual([r[4] for r in item.redact(frame, [], faces=[], poses=[confident]).regions], ['pose_head'])
+        # And a weak YuNet face is no longer "corroborated" by that phantom person.
+        weak = ((300, 90, 340, 200), 0.4)
+        self.assertEqual(item.redact(frame, [], faces=[weak], poses=[phantom]).regions, [])
+        self.assertEqual([r[4] for r in item.redact(frame, [], faces=[weak], poses=[confident]).regions][:1], ['face'])
 
     def test_weak_object_detections_and_partial_overlap_do_not_veto(self):
         self.assertEqual(privacy.select_faces([self.FACE], [], [], 640, 360, objects=[((180, 80, 290, 190), 'clock', 0.3)]), [self.FACE[0]])

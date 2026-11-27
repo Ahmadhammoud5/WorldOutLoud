@@ -25,6 +25,18 @@ QUERIES = {
     "textured_wall": ["brick wall interior", "tiled wall bathroom"],
     "bottle_label": ["mineral water bottle label", "water bottle label close-up", "bottle label text"],
 }
+# Face-privacy false positives (2026-11-26 phone report: animals, drawings, logos and circles were blurred).
+# Photos showing a person are excluded by evaluate_face_negatives (detector + inspection), not here.
+FACE_NEGATIVE_QUERIES = {
+    "dog": ["dog portrait close-up", "dog face"],
+    "cat": ["cat face close-up", "cat portrait"],
+    "animal_drawing": ["cartoon animal drawing", "animal face illustration"],
+    "logo": ["company logo sign", "round logo emblem"],
+    "smiley": ["smiley face icon", "emoji yellow face"],
+    "round_sign": ["round road sign", "circle symbol sign"],
+    # 2026-11-27 phone report: an electric fan was blurred (the existing negatives are ceiling fans).
+    "electric_fan": ["electric desk fan", "standing electric fan", "table fan front view", "oscillating fan"],
+}
 FREE = ("cc0", "public domain", "pd", "cc by", "cc-by")
 
 
@@ -38,11 +50,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--per-query", type=int, default=8)
     parser.add_argument("--out", default="data/audit/real-surfaces")
+    parser.add_argument("--set", choices=("surfaces", "face-negatives"), default="surfaces")
+    parser.add_argument("--only", nargs="*", help="fetch only these categories of the set")
     args = parser.parse_args()
     out = Path(args.out)
     sources_path = out / "sources.json"
     sources = json.loads(sources_path.read_text(encoding="utf-8")) if sources_path.exists() else {}
-    for category, queries in QUERIES.items():
+    for category, queries in (FACE_NEGATIVE_QUERIES if args.set == "face-negatives" else QUERIES).items():
+        if args.only and category not in args.only:
+            continue
         folder = out / category
         folder.mkdir(parents=True, exist_ok=True)
         for query in queries:

@@ -96,7 +96,14 @@ class TrackerTests(unittest.TestCase):
         later = STALE_GAP + 1.5
         first_after_gap = tracker.update([CHAIR], W, H, later)
         self.assertEqual((first_after_gap['obstacles'], first_after_gap['alerts']), ([], []))  # fresh confirmation needed
-        self.assertEqual(len(tracker.update([CHAIR], W, H, later + 0.5)['alerts']), 1)
+        # 2026-11-27: the same chair, same place, after a short stall is not announced again (it was just said)...
+        again = tracker.update([CHAIR], W, H, later + 0.5)
+        self.assertEqual((again['alerts'], again['candidates'][0]['decision']), ([], 'same_warning_said_recently'))
+        # ...but it is after NAMED_REANNOUNCE (a new situation).
+        from backend.integration.awareness import NAMED_REANNOUNCE
+        much_later = later + NAMED_REANNOUNCE + 5
+        tracker.update([CHAIR], W, H, much_later)
+        self.assertEqual(len(tracker.update([CHAIR], W, H, much_later + 0.5)['alerts']), 1)
 
     def test_unusable_frames_report_unavailable_and_age_out_tracks(self):
         tracker = ForwardTracker()
@@ -109,13 +116,13 @@ class TrackerTests(unittest.TestCase):
         # Announced when near; growth after that (camera steady) escalates once to "getting closer".
         frames = [[det('person', 0.42, 0.45, 0.56, 0.90)]] * 2 + [[det('person', 0.36, 0.25, 0.62, 0.99)]] * 3
         alerts = [a['text'] for r in self.feed(ForwardTracker(), frames, forward=True, motion=STEADY) for a in r['alerts']]
-        self.assertEqual(alerts, ["Careful, there's a person directly ahead.", 'Careful, the person ahead is getting closer.'])
+        self.assertEqual(alerts, ["Careful, there's a person directly ahead.", "Careful, you're getting closer to the person."])
         # Without a camera-motion measurement, growth is never interpreted as approach.
         unknown = self.feed(ForwardTracker(), frames, forward=True)
         self.assertEqual([a['text'] for r in unknown for a in r['alerts']], ["Careful, there's a person directly ahead."])
         self.assertEqual(unknown[-1]['candidates'][0]['growth'], 'not_interpreted_camera_moving_or_unknown')
-        self.assertEqual(phrase('dining table', 'center', 'ar', True, closer=True), 'انتبه، الطاولة أمامك تقترب.')
-        self.assertEqual(phrase('chair', 'center', 'fr', True, closer=True), 'Attention, la chaise devant vous se rapproche.')
+        self.assertEqual(phrase('dining table', 'center', 'ar', True, closer=True), 'انتبه، أنت تقترب من الطاولة.')
+        self.assertEqual(phrase('chair', 'center', 'fr', True, closer=True), 'Attention, vous vous rapprochez de la chaise.')
 
     def test_phrases_never_claim_clear_safe_or_distance(self):
         for language in ('en', 'fr', 'ar'):
@@ -143,7 +150,7 @@ class AnswerTests(unittest.TestCase):
 
     def test_path_answer_names_the_in_path_obstacle_factually(self):
         self.assertEqual(path_answer(self.LIVE, 'en'), 'I can see a bed on the right. It may be in your way.')
-        self.assertEqual(path_answer(self.LIVE, 'fr', forward=True), 'Il y a un lit devant vous, à droite. Le passage semble encombré.')
+        self.assertEqual(path_answer(self.LIVE, 'fr', forward=True), 'Il y a un lit devant vous, à droite. Le passage semble encombré. Il y a aussi une chaise à votre gauche.')
         self.assertEqual(path_answer(self.LIVE, 'ar'), 'يوجد سرير على اليمين. قد يعيق طريقك.')
         self.assertIsNone(path_answer([self.LIVE[2]], 'en'))  # a TV is not an obstacle
         self.assertIsNone(path_answer(None, 'en'))
@@ -270,7 +277,7 @@ class ReidentificationTests(unittest.TestCase):
         self.assertEqual(sum(len(r['alerts']) for r in (tracker.update(f, W, H, 0.5 * i) for i, f in enumerate(frames))), 1)
 
     def test_french_plural_and_warm_up_language_phrases(self):
-        self.assertEqual(phrase('toilet', 'center', 'fr', False, closer=True), 'Attention, les toilettes devant vous se rapprochent.')
+        self.assertEqual(phrase('toilet', 'center', 'fr', False, closer=True), 'Attention, vous vous rapprochez des toilettes.')
 
 
 class Pose:

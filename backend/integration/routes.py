@@ -46,6 +46,10 @@ class Consent(BaseModel):
     language: Literal["en", "fr", "ar"] = "en"
 
 
+# A natural-voice warning waits at most this long (it is normally ready while the client plays the warning tone).
+NATURAL_WAIT = 4.0
+
+
 class SpeechRequest(BaseModel):
     # Exactly one: a stored answer, or a recent server-generated obstacle alert.
     question_id: int | None = None
@@ -53,7 +57,10 @@ class SpeechRequest(BaseModel):
     # Fixed server phrase (awareness.NOTICES): warning-sound test, limited awareness, session/question state.
     phrase: Literal['test', 'limited_dark', 'limited_blur', 'limited_plain', 'limited_bright', 'limited_stalled', 'restored', 'ready', 'not_heard',
                     'view_dark', 'view_unclear', 'view_none', 'failed', 'busy', 'listening_paused',
-                    'mic_unavailable', 'camera_stopped', 'on_battery', 'no_memory'] | None = None
+                    'mic_unavailable', 'camera_stopped', 'on_battery', 'no_memory',
+                    'connection_lost', 'connection_restored'] | None = None
+    # 'natural': Kokoro (English/French) or Piper (Arabic); 'piper': the original voices.
+    voice: Literal['piper', 'natural'] = 'piper'
 
 
 class SessionLanguage(BaseModel):
@@ -99,16 +106,39 @@ async def prefetch(request:Request,sid:str,token=Depends(authorized)):
     that same frame while it is within the 3 s freshness limit. One pre-encode at a time; nothing is
     stored, and only the already redacted frame is used."""
     integration = service(request)
-    assistant = getattr(request.app.state, "assistant", None)
-    running = getattr(request.app.state, "prefetch_task", None)
-    if assistant is None or not hasattr(assistant, "prefetch") or (running is not None and not running.done()):
-        return Response(status_code=204)  # keep the pin that is already being encoded
+    state = request.app.state
+    assistant = getattr(state, "assistant", None)
+    if assistant is None or not hasattr(assistant, "prefetch"):
+        return Response(status_code=204)
+    running = getattr(state, "prefetch_task", None)
+    if running is not None and not running.done():
+        # A later pause while an earlier view is still being encoded (e.g. "Hey, ... what is in front of me?"):
+        # that early pin would be older than 3 s by the time the question arrives. Re-pin the newest view once
+        # the running encode finishes (Ollama encodes one image at a time), unless the question arrives first.
+        state.prefetch_again = (sid, token)
+        return Response(status_code=204)
     image = await integration.control("pin_current", sid, token)
     if image is not None:
-        task = asyncio.get_running_loop().create_task(assistant.prefetch(image))
-        request.app.state.prefetch_task = task
+        state.prefetch_again = None
+        task = asyncio.get_running_loop().create_task(_pre_encode(state, integration, assistant, image))
+        state.prefetch_task = task
         _WARMING.add(task); task.add_done_callback(_WARMING.discard)
     return Response(status_code=204)
+
+
+async def _pre_encode(state, integration, assistant, image):
+    """Encode the pinned view, then (once) the newest view if another pause was reported meanwhile.
+    The follow-up pin is refused once the question has reached the worker (``pin_current(follow_up=True)``),
+    so a question never waits behind the encoding of a frame it will not use."""
+    while image is not None:
+        await assistant.prefetch(image)
+        again, state.prefetch_again = getattr(state, "prefetch_again", None), None
+        if again is None:
+            return
+        try:
+            image = await integration.control("pin_current", *again, True)
+        except Exception:  # session ended/expired: nothing more to prepare
+            return
 
 
 @router.post('/{sid}/speech')
@@ -119,11 +149,21 @@ async def speech(request:Request,sid:str,body:SpeechRequest,token=Depends(author
     integration=service(request)
     # The worker only authorizes and looks up the stored/server text; Piper synthesis runs on its
     # own thread so camera frames (and warnings) are not paused while an answer is synthesized.
-    plan=await integration.control('speech_plan',sid,token,body.question_id,body.alert_id,body.phrase)
+    plan=await integration.control('speech_plan',sid,token,body.question_id,body.alert_id,body.phrase,body.voice)
     if plan['audio'] is None:
         from fastapi.concurrency import run_in_threadpool
+        from backend.integration import kokoro
         worker=integration.worker
-        plan['audio']=await run_in_threadpool(worker.synthesize_locked,plan['text'],plan['language'])
+        phrases=getattr(worker,'natural_phrases',None) if body.voice=='natural' and plan['cache'] else None
+        if phrases is not None and plan['language'] in kokoro.available():
+            # A warning or notice in the natural voice: cached, or already being made since the alert was created.
+            wav=await run_in_threadpool(phrases.wait,plan['text'],plan['language'],NATURAL_WAIT)
+            if wav is None:
+                raise HTTPException(503,'The natural voice is not ready for this phrase; the warning tone was played.')
+            plan['audio']=(wav,f"kokoro-{kokoro.VOICES[plan['language']][0]}")
+        else:
+            arguments=(plan['text'],plan['language']) if body.voice=='piper' else (plan['text'],plan['language'],body.voice)
+            plan['audio']=await run_in_threadpool(worker.synthesize_locked,*arguments)
     data,voice=await integration.control('speech_deliver',sid,token,plan)
     return Response(data,media_type='audio/wav',headers={'X-WOL-Speech-Voice':voice})
 
@@ -166,7 +206,7 @@ def warm_question_models(request, language=None):
 
 @router.get("/{sid}")
 async def status(request: Request, sid: str, token=Depends(authorized)):
-    from backend.integration.speech import available_voices
+    from backend.integration.speech import available_voices, natural_voices
     integration = service(request)
     row = await integration.control("authorize", sid, token)
     return {"id": sid, "expires_at": iso(row["expires_at"]), "last_sequence": row["last_sequence"],
@@ -174,7 +214,9 @@ async def status(request: Request, sid: str, token=Depends(authorized)):
             "ocr_enabled": integration.settings.ocr, "model_readiness": "unknown",
             "protocol": "1.0", "max_image_bytes": MAX_IMAGE_BYTES, "max_pixels": 20_000_000,
             "sampling_time_basis": "client_sample_receipt", "current_max_age_seconds": 3,
-            "speech_voices":available_voices()}
+            "speech_voices":available_voices(),
+            # The new natural voice by language (Kokoro: English, French); clients may choose it per language.
+            "speech_natural_voices":natural_voices()}
 
 
 @router.delete("/{sid}", status_code=204)
@@ -267,10 +309,15 @@ class ScopedProvider:
         # This session's last few stored turns (oldest first): lets "What colour is it?" or "And the
         # room number?" refer back. Context only; never used as evidence about the current view.
         self.history = []
+        self.session_language = None  # the language selected for the session (answer language fallback)
 
     async def spatial(self, target):
         """Spatial evidence of the current live view for a distance question (service.spatial)."""
         return await self.integration.control('spatial', self.sid, self.token, target)
+
+    async def mention(self, objects):
+        """Objects a path answer named: live obstacle tracking continues from them (service.mention)."""
+        return await self.integration.control('mention', self.sid, self.token, objects)
 
     def follow_up_event(self, question):
         """Event id of the sign the previous answer quoted, when this question continues it."""
@@ -334,6 +381,10 @@ class PhraseStream:
     sentence that would make the answer need the guard stops the stream (nothing more is spoken,
     and the final answer carries the guard's fixed replacement)."""
     BOUNDARY = re.compile(r'[.!?؟…]["»”)\]]?\s+|\n+')
+    # A full stop after these is not the end of a sentence ("Dr. Haddad", "Room No. 204", "M. Dupont", "e.g. a
+    # chair"): splitting there made the voice stop mid-sentence and restart (robotic segmentation).
+    ABBREVIATIONS = frozenset({'mr', 'mrs', 'ms', 'dr', 'st', 'no', 'nr', 'vs', 'etc', 'e.g', 'i.e', 'approx', 'ca', 'cf',
+                               'fig', 'ave', 'rd', 'jr', 'sr', 'prof', 'm', 'mm', 'mme', 'mlle', 'pr', 'av', 'bd', 'env'})
 
     def __init__(self, emit, unsafe, transform=None, accept=None):
         self.emit, self.unsafe, self.transform = emit, unsafe, transform or (lambda text: text)
@@ -345,10 +396,36 @@ class PhraseStream:
 
     async def feed(self, piece):
         self.buffer += piece
-        while not self.stopped and (match := self.BOUNDARY.search(self.buffer)):
-            sentence, self.buffer = self.buffer[:match.end()].strip(), self.buffer[match.end():]
+        while not self.stopped and (end := self.sentence_end(self.buffer)) is not None:
+            sentence, self.buffer = self.buffer[:end].strip(), self.buffer[end:]
             if sentence:
                 await self._release(sentence)
+
+    @classmethod
+    def sentence_end(cls, text):
+        """End of the first complete spoken sentence in ``text``, or None (wait for more text). Not a boundary:
+        a full stop after an abbreviation or a single capital initial, punctuation inside an open quotation (quoted
+        sign or OCR text such as "PUSH. PULL" stays whole), or a stop followed by a lowercase word. When the text
+        ends right after the punctuation, the next character is awaited (one token, ~20 ms)."""
+        for match in cls.BOUNDARY.finditer(text):
+            if match.group().startswith('\n'):
+                return match.end()
+            if match.end() >= len(text):
+                return None
+            stop = match.start()
+            if text[stop] == '.':
+                token = re.search(r'([\w.]+)$', text[:stop])
+                word = token.group(1) if token else ''
+                if word.lower() in cls.ABBREVIATIONS or (len(word) == 1 and word.isupper()):
+                    continue
+            head = text[:match.end()].rstrip()
+            if (head.count('“') + head.count('«') > head.count('”') + head.count('»')) or head.count('"') % 2:
+                continue
+            following = text[match.end()]
+            if following.isalpha() and following.islower():
+                continue
+            return match.end()
+        return None
 
     async def finish(self):
         rest, self.buffer = self.buffer.strip(), ""
@@ -393,13 +470,18 @@ class EvidenceVision:
 
     async def answer(self, image, question):
         from backend.integration.intent import guard, path_answer, question_intents
-        from backend.integration.language import requested_language
+        from backend.integration.language import DIRECTIVE, requested_language
         provenance = self.provider.provenance or {}
         live = provenance.get("live_objects") if provenance.get("source") == "live" else None
         forward = provenance.get("facing") == "forward"
         # The session language (Whisper's forced language) is authoritative, unless the person explicitly
         # asks for another language ("answer in English", "بالفرنسي"). Streamed sentences are tagged with it.
         language = requested_language(question) or self.provider.language
+        if language not in DIRECTIVE:
+            # Whisper reported a language WorldOutLoud does not answer in (or none): the selected session language
+            # applies, so the answer, the streamed sentences and the voice can never silently switch to English.
+            language = getattr(self.provider, "session_language", None) or "en"
+            language = language if language in DIRECTIVE else "en"
         self.provider.language = self.answer_language = language
         answer = await self._answer(image, question, provenance, live, forward, language)
         return await self._ensure_language(answer, question, language, provenance, live, forward)
@@ -466,6 +548,12 @@ class EvidenceVision:
             factual = path_answer(live, language, forward)
             if factual:
                 self.answer_source = "detector"
+                if forward and hasattr(self.provider, "mention"):
+                    from backend.integration.intent import reported_obstacles
+                    try:   # keep watching what was just named (no repeat; approach -> "getting closer")
+                        await self.provider.mention([(o['label'], o['box']) for o in reported_obstacles(live)[:2]])
+                    except Exception:   # busy/expired session: the answer itself is unaffected
+                        pass
                 return factual
         from backend.integration.intent import spoken_style
         # Picture-talk is removed always; "ahead"/"your left" only survive for a live, forward-facing camera.
@@ -509,8 +597,8 @@ class EvidenceVision:
         # "Ahead"/"your left" only for a live view from a camera the user declared forward-facing.
         forward = provenance.get("source") == "live" and provenance.get("facing") == "forward"
         guidance, max_tokens = instructions(question, provenance.get("live_objects"), forward, self.provider.language)
-        context += (" Faces in the image are deliberately covered by plain grey boxes for privacy; never try to"
-                    " identify anyone and do not mention the boxes unless asked. " + guidance)
+        context += (" Faces in the image are deliberately blurred for privacy; never try to"
+                    " identify anyone and do not mention the blurring unless asked. " + guidance)
         # Earlier turns in ANOTHER language are left out of the context: measured, three English turns made Qwen
         # answer an Arabic question in English (4/4 runs of two questions, data/audit/arabic-consistency-before.json).
         context += conversation_text(getattr(self.provider, "history", None), self.provider.language)
@@ -564,7 +652,7 @@ async def ask(request: Request, sid: str, audio: Annotated[UploadFile, File()],
               language_hint: Annotated[Literal['en','fr','ar'] | None, Form()] = None,
               frame_id: Annotated[int | None, Form(ge=1)] = None,
               stream: Annotated[bool, Form()] = False,
-              speech: Annotated[Literal['local', 'piper'], Form()] = 'local',
+              speech: Annotated[Literal['local', 'piper', 'natural'], Form()] = 'local',
               token=Depends(authorized)):
     integration = service(request)
     if integration.question_busy:
@@ -594,9 +682,10 @@ async def stream_question(request, integration, sid, audio, image, mode, frame_i
 
     Errors before the first phrase keep their normal HTTP status. With ``speech=piper`` (no local
     browser voice for the language) each phrase, or a non-streamed answer, carries its Piper WAV, so
-    French/Arabic playback needs no extra /speech request. The question keeps running (and keeps the
+    French/Arabic playback needs no extra /speech request; ``speech=natural`` does the same with the natural voice
+    (Kokoro English/French, Piper Arabic). The question keeps running (and keeps the
     one-question-at-a-time lock) until it really finishes, even if the client disconnects."""
-    from backend.integration.speech import available_voices
+    from backend.integration.speech import available_voices, natural_voices
     from fastapi.concurrency import run_in_threadpool
     queue, started = asyncio.Queue(), time.perf_counter()
     state = {"language": None, "released": ""}
@@ -626,10 +715,12 @@ async def stream_question(request, integration, sid, audio, image, mode, frame_i
         raise HTTPException(503, "The question failed. Check the backend logs.") from None
 
     async def audio_for(text, language):
-        if speech != "piper" or language not in available_voices():
+        # 'natural' for a language Kokoro does not speak (an answer in another language than expected) uses Piper.
+        if speech == "local" or language not in ({**available_voices(), **natural_voices()} if speech == "natural" else available_voices()):
             return None
         try:
-            data, _ = await run_in_threadpool(integration.worker.synthesize_locked, text, language)
+            arguments = (text, language) if speech == "piper" else (text, language, speech)
+            data, _ = await run_in_threadpool(integration.worker.synthesize_locked, *arguments)
             return base64.b64encode(data).decode()
         except Exception:  # the text is still delivered; the client shows it and may use /speech
             return None
@@ -682,6 +773,15 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
         # Face privacy: the VLM only ever sees redacted pixels (fails closed with 503).
         supplied = VisualFrame(await integration.control("protect_image", supplied.image), "image/jpeg")
     provider = ScopedProvider(integration, sid, token, mode, frame_id, supplied)
+    # The language selected for this session (Settings): the answer language when the client sends no hint and
+    # Whisper's automatic pick is unusable, and the prior that breaks ties in automatic mode.
+    try:
+        session_row = await integration.control("authorize", sid, token)
+        provider.session_language = session_row.get("language") if hasattr(session_row, "get") else None
+    except HTTPException:
+        raise
+    except Exception:  # a test double without sessions: no prior
+        provider.session_language = None
     try:
         # Follow-up context ("What colour is it?"). Context only; a busy worker just means none.
         provider.history = await integration.control("recent_turns", sid, token)
@@ -702,7 +802,16 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
         model_name=original.model_name
         last=None
         def transcribe(self,data):
-            self.last=original.transcribe(data,language=language_hint) if language_hint else original.transcribe(data)
+            if language_hint:
+                self.last=original.transcribe(data,language=language_hint)
+            else:
+                # Automatic mode: only a language WorldOutLoud answers in, the selected one as the prior (Lebanese
+                # "شو في قدامي؟" was detected as Latin and answered in English; docs/PERFORMANCE.md §11).
+                import inspect
+                if 'allowed' in inspect.signature(original.transcribe).parameters:
+                    self.last=original.transcribe(data,allowed=('en','fr','ar'),prior=provider.session_language)
+                else:  # a transcriber without automatic-language support (test doubles)
+                    self.last=original.transcribe(data)
             return self.last
     transcriber=RequestTranscriber()
     vision = EvidenceVision(get_assistant(request), provider)
@@ -739,6 +848,8 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
                 "frame_sequence": provenance.get("sequence"),
                 # True: the frame pinned when the user paused in the question (pre-encoded by Qwen).
                 "evidence_prepared": bool(provenance.get("prepared")),
+                # Why it was or was not: "used", "none" (no pause reported) or "expired (N s old)".
+                "evidence_pin": provenance.get("pin"),
                 "perception": provenance.get("perception"),
                 # Which exact frame was answered from: verify that preview and answer match.
                 "evidence_preview": evidence_thumbnail(supplied.image if supplied else provider.used_image)
@@ -752,6 +863,15 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
     # one) replaces Whisper's question language; a wrong-language VLM answer was rewritten or replaced.
     response['question_language']=result.get('language')
     if vision.answer_language:response['language']=vision.answer_language
+    if language_hint is None and response.get('language') in ('en','fr','ar'):
+        # Automatic mode: warnings and notices follow a question whose own words establish its language (Arabic
+        # script, or clear English/French function words) and that was answered in it; never noise or a guess.
+        from backend.integration.language import script_language, written_language
+        text=result.get('question') or ''
+        clear='ar' if script_language(text)=='ar' else written_language(text)
+        if clear==response['language']:
+            try:await service(request).control('set_spoken_language',sid,token,clear)
+            except Exception:pass   # warnings keep their previous language
     response['answer_language_correction']=vision.language_correction
     if vision.spatial:
         response['spatial_evidence']={k:vision.spatial.get(k) for k in ('status','forward','looming')}|{

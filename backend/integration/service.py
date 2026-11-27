@@ -92,6 +92,8 @@ from backend.integration.selection import CalibratedFrameSelector
 # or younger (capture time), whether or not visual memory selected it for storage.
 CURRENT_MAX_AGE = 3.0  # s; frames arrive every ~0.5 s, so an older "current" frame means a stalled stream
 FRAME_WAIT = 0.6   # s a frame may wait for a short worker operation before it is dropped
+CLOCK_SKEW_LIMIT = 600.0   # s; a phone/laptop clock difference up to this is measured on the first frame (clock_offset)
+FIRST_FRAME_AGE = 0.5      # s; age assumed for that first frame (one upload)
 SEVERE_BLUR_CONFIDENCE = 0.5   # detections kept from a frame below the absolute sharpness floor
 QUESTION_HOLD = 30.0   # s; a question's arrival time anchors frame freshness for at most this long
 # Visual memory: new scenes are stored as Mira selects them; an unchanged scene is
@@ -287,6 +289,7 @@ class SessionWorker:
         """Load the offline voice before the first warning (first synthesis measured 3-4 s)."""
         from backend.integration.awareness import NOTICES
         from backend.integration.speech import LocalSpeech, available_voices
+        self.warm_natural_voice(language)
         if language not in available_voices():
             return
         try:
@@ -298,7 +301,65 @@ class SessionWorker:
         except Exception as exc:  # warm-up only; real requests report their own errors
             logger.error("Speech warm-up failed: %s", type(exc).__name__)
 
+    def warm_natural_voice(self, language):
+        """Load the natural voice (Kokoro, ~200 MB RAM) in the background for English/French sessions (the first
+        answer in it took 6.1 s instead of ~1.6 s when the model loaded on the answer's path), then pre-generate
+        this language's warnings and notices once (disk cache; voice_cache.py)."""
+        from backend.integration import kokoro
+        phrases = self.natural_phrases
+        if language not in kokoro.available() or phrases is None:
+            return
+        import threading
+        from backend.integration.speech import LocalSpeech
+        if self.synthesizer is None:   # created here, once, so the warm-up thread and the worker share it
+            self.synthesizer = LocalSpeech()
+
+        def warm():
+            try:
+                if getattr(self.synthesizer, "kokoro", None) is None:
+                    self._synthesize("Ready.", language, "natural")
+                phrases.prefetch(language)
+            except Exception as exc:  # warm-up only
+                logger.error("Natural voice warm-up failed: %s", type(exc).__name__)
+        threading.Thread(target=warm, name="wol-natural-voice-warmup", daemon=True).start()
+
+    @property
+    def natural_phrases(self):
+        """Natural-voice warnings/notices (voice_cache.NaturalPhrases), or None without Kokoro. One per process."""
+        from backend.integration import kokoro
+        if not kokoro.available():
+            return None
+        cache = self.__dict__.get("_natural_phrases")
+        if cache is None:
+            from backend.integration.voice_cache import NaturalPhrases
+            voice = lambda language: (f"kokoro-{kokoro.VOICES[language][0]}-v1"
+                                      if language in kokoro.available() else None)
+            cache = self.__dict__["_natural_phrases"] = NaturalPhrases(
+                lambda text, language: self._synthesize(text, language, "natural"), voice, self.voice_idle)
+        return cache
+
+    def voice_idle(self):
+        """Background voice work may run: no question in progress and no answer spoken in the last 3 s."""
+        now = time.monotonic()
+        if now - self.__dict__.get("speech_activity", -1e9) < 3:
+            return False
+        asked = self.__dict__.get("asked", {})
+        return not any(0 <= self.clock() - at <= 20 for at in asked.values())
+
+    def spoken_language(self, sid, row):
+        """Language of automatic warnings and notices: the session language, or in automatic (several languages) mode
+        the language the user's last question clearly established (set_spoken_language). Background noise or an
+        uncertain transcription never changes it; a warning keeps the language it was created in."""
+        return self.__dict__.get("spoken_languages", {}).get(sid) or row["language"]
+
+    def set_spoken_language(self, sid, token, language):
+        self.authorize(sid, token)
+        if language in ("en", "fr", "ar"):
+            self.__dict__.setdefault("spoken_languages", {})[sid] = language
+        return language
+
     def set_language(self,sid,token,language):
+        self.__dict__.get("spoken_languages", {}).pop(sid, None)   # an explicit choice replaces the automatic one
         self.authorize(sid,token);self.warm_ocr(language);self.warm_speech(language);self.authorize(sid,token)
         self.db.connection.execute('UPDATE wol_sessions SET language=%s WHERE id=%s',(language,sid))
         self.release_unused_ocr()
@@ -311,8 +372,27 @@ class SessionWorker:
             raise HTTPException(401, "Session is unavailable or unauthorized.")
         return row
 
+    def clock_offset(self, sid, row, captured_at, now):
+        """Seconds to add to this session's phone timestamps to get laptop time; measured once, on the first frame.
+
+        Every frame must be at most 10 s old and 2 s in the future by the laptop's clock. A phone and a laptop whose
+        clocks disagree by more than that (this laptop's Windows clock was found never synchronised, 2026-11-26) had
+        EVERY frame rejected (422): the phone stopped its camera and showed no preview. A first frame outside that
+        window but within CLOCK_SKEW_LIMIT is taken as just captured; later frames are checked as before, so stale
+        or replayed frames are still refused."""
+        offsets = self.__dict__.setdefault("clock_offsets", {})
+        if sid not in offsets:
+            gap = now - captured_at
+            skewed = row["last_sequence"] < 0 and not -2 <= gap <= 10 and abs(gap) <= CLOCK_SKEW_LIMIT
+            offsets[sid] = gap - FIRST_FRAME_AGE if skewed else 0.0
+            if skewed:
+                logger.warning("Phone and laptop clocks differ by %.1f s; this session's frame times are corrected", gap)
+        return offsets[sid]
+
     def delete(self, sid):
         self.db.delete_session(sid)
+        self.__dict__.get("spoken_languages", {}).pop(sid, None)
+        self.__dict__.get("clock_offsets", {}).pop(sid, None)
         self.pipelines.pop(sid, None)
         self.__dict__.get("ocr_waiting", {}).pop(sid, None)
         self.latest.pop(sid, None)
@@ -334,6 +414,9 @@ class SessionWorker:
         'moving': bool}); None when the browser has no sensor or permission (decisions then use the image only)."""
         row = self.authorize(sid, token)
         now = self.clock()
+        phone_time = captured_at                       # echoed back: the phone compares it with its own clock
+        offset = self.clock_offset(sid, row, captured_at, now)
+        captured_at += offset                          # laptop time from here on (freshness, memory, answers)
         if sequence <= row["last_sequence"] or captured_at <= row["last_capture"]:
             raise HTTPException(409, "Sequence and sampling time must increase. Start a new session after capture resets.")
         if not now - 10 <= captured_at <= now + 2:
@@ -358,7 +441,8 @@ class SessionWorker:
         safe, safe_jpeg, privacy, poses = self.protect(sid, bgr, detections, faces, poses_found)
         lap("redact_encode")
         if safe is None:
-            return self.ingest_unprotected(sid, row, bgr, sequence, captured_at, now, facing, detections, privacy)
+            refused = self.ingest_unprotected(sid, row, bgr, sequence, captured_at, now, facing, detections, privacy)
+            return {**refused, "sampled_at": iso(phone_time)}
         # Memory path (docs/VISUAL_MEMORY.md "What is saved"): only Mira's selection runs here and
         # nothing is written to PostgreSQL now. A selected NEW scene becomes an in-memory candidate;
         # background OCR reads it and drain_ocr() saves it only if text was read, or as a periodic
@@ -404,7 +488,8 @@ class SessionWorker:
                                  "sampled_at": iso(captured_at), "frame_id": outcome.get("id"),
                                  "objects": live_objects, "facing": facing,
                                  "factor": view_factor(bgr.shape[1], bgr.shape[0])}
-        return {**outcome, "sequence": sequence, "sampled_at": iso(captured_at),
+        return {**outcome, "sequence": sequence, "sampled_at": iso(phone_time),
+                **({"clock_offset_s": round(offset, 1)} if offset else {}),
                 "received_at": iso(now), "acknowledgment": "processed",
                 "quality": quality, "current_ready": bool(quality and quality["usable"]),
                 "awareness": awareness, "privacy": privacy, "preview": preview, "timings_ms": timings,
@@ -650,7 +735,7 @@ class SessionWorker:
             device = device or {}
             plain_alerts, plain_state = tracker.plain_surface(
                 captured_at, surface, pitch=device.get("pitch"), moving=device.get("moving"),
-                forward=facing == "forward", language=row["language"])
+                forward=facing == "forward", language=self.spoken_language(sid, row))
             if plain_alerts and not result["alerts"]:
                 result["alerts"] = plain_alerts
                 result["stats"] = dict(tracker.stats)
@@ -689,7 +774,7 @@ class SessionWorker:
         # the detector already ran on it, and skipping it lost named warnings while walking (2026-11-23).
         if quality and not quality["usable"] and (issue == "dark" or detections is None and not isinstance(bgr, np.ndarray)):
             result = tracker.unusable(captured_at, issue, expansion=expansion, forward=forward,
-                                      language=row["language"])
+                                      language=self.spoken_language(sid, row))
             self._remember_alerts(sid, result, captured_at)
             return result, None
         degraded = issue if quality and not quality["usable"] else None
@@ -719,7 +804,7 @@ class SessionWorker:
         namer = (lambda: detector.surface_ahead(bgr, analysed())) if detector is not None else None
         floor_check = (lambda box: detector.floor_under(bgr, box, analysed())) if detector is not None else None
         result = tracker.update(detections, width, height, captured_at,
-                                language=row["language"], forward=forward, poses=poses, motion=motion,
+                                language=self.spoken_language(sid, row), forward=forward, poses=poses, motion=motion,
                                 namer=namer, floor_check=floor_check, expansion=expansion, degraded=degraded)
         result["detector_ms"] = detector_ms
         self._remember_alerts(sid, result, captured_at)
@@ -736,6 +821,16 @@ class SessionWorker:
                             "box": [round(v, 3) for v in box],
                             "obstacle_class": detection.label in LABELS})
         return result, objects
+
+    def mention(self, sid, token, objects):
+        """A path answer named these live objects [(label, normalized box)]: the obstacle tracker keeps watching them
+        as already told (no repeat; a measured approach is announced as "getting closer")."""
+        self.authorize(sid, token)
+        tracker = self.awareness.get(sid)
+        if tracker is not None:
+            for label, box in objects[:2]:
+                tracker.mention(label, box, self.clock())
+        return True
 
     def spatial(self, sid, token, target):
         """Spatial evidence for one explicit distance question about the CURRENT live view (spatial.py).
@@ -812,8 +907,12 @@ class SessionWorker:
     def _remember_alerts(self, sid, result, captured_at):
         """Server-owned alert texts the client may ask /speech to synthesize (by id only)."""
         recent = self.alerts.setdefault(sid, {})
+        phrases = self.natural_phrases if result["alerts"] else None
         for alert in result["alerts"]:
             recent[alert["id"]] = {"text": alert["text"], "language": alert["language"], "at": captured_at}
+            if phrases is not None:
+                # Start the natural voice now (enqueue only): ready by the time the client has played the tone.
+                phrases.request(alert["text"], alert["language"], urgent=True)
         for stale in sorted(recent)[:-16]:
             recent.pop(stale)  # bounded; ids only ever reference recent server text
 
@@ -1019,9 +1118,13 @@ class SessionWorker:
             # quality checks. Never an older or rejected frame, never a fabrication.
             item = self.current.get(sid)
             pinned = self.pinned.get(sid)
+            # Diagnostics: was a view pre-encoded at a pause, and was it still fresh enough to answer from?
+            pin = "none" if pinned is None else "used"
             if pinned is not None and reference - pinned["captured_at"] <= CURRENT_MAX_AGE:
                 # The frame from the moment the user paused in the question, already encoded by Qwen.
                 item = pinned
+            elif pinned is not None:
+                pin = f"expired ({reference - pinned['captured_at']:.1f} s old)"
             if item is None or reference - item["captured_at"] > CURRENT_MAX_AGE:
                 latest = self.latest.get(sid)
                 if latest and now - latest["received_epoch"] <= CURRENT_MAX_AGE and latest.get("issue"):
@@ -1035,7 +1138,7 @@ class SessionWorker:
                           "age_seconds": round(max(0.0, now - item["captured_at"]), 3), "perception": None,
                           # Same-frame live detections (may be wrong); None without a detector.
                           "live_objects": item.get("objects"), "facing": item.get("facing", "unknown"),
-                          "prepared": item is self.pinned.get(sid)}
+                          "prepared": item is self.pinned.get(sid), "pin": pin}
             if item["frame_id"] is not None:
                 rows = self.db.search(stream=sid, start=item["captured_at"], end=item["captured_at"], limit=5)
                 row = next((r for r in rows if r["id"] == item["frame_id"]), None)
@@ -1125,14 +1228,24 @@ class SessionWorker:
     def pinned(self, value):
         self.__dict__["_pinned"] = value
 
-    def pin_current(self, sid, token):
+    def pin_current(self, sid, token, follow_up=False):
         """The user paused inside a question: pin the newest checked live frame and return its (redacted)
-        bytes for pre-encoding, or None when there is no fresh frame. Memory only; cleared like `current`."""
+        bytes for pre-encoding, or None when there is no fresh frame. Memory only; cleared like `current`.
+
+        ``follow_up``: a re-pin after an earlier pause of the same question was encoded. Refused once that
+        question has reached the worker (it already chose its frame) or when the newest frame is the pin."""
         self.authorize(sid, token)
+        now = self.clock()
         item = self.current.get(sid)
-        if item is None or self.clock() - item["captured_at"] > CURRENT_MAX_AGE:
+        if item is None or now - item["captured_at"] > CURRENT_MAX_AGE:
             return None
+        pinned_at = self.__dict__.setdefault("pinned_at", {})
+        if follow_up:
+            asked = self.__dict__.get("asked", {}).get(sid)
+            if (asked is not None and asked >= pinned_at.get(sid, 0.0)) or item is self.pinned.get(sid):
+                return None
         self.pinned[sid] = item
+        pinned_at[sid] = now
         return item["image"]
 
     def save_question(self, sid, token, response, mode, frame_id):
@@ -1193,7 +1306,8 @@ class SessionWorker:
         if phrase is not None:
             from backend.integration.awareness import NOTICES
             if phrase not in NOTICES:raise HTTPException(422,'Unknown phrase.')
-            language=row_session['language'] if row_session['language'] in NOTICES[phrase] else 'en'
+            spoken=self.spoken_language(sid,row_session)
+            language=spoken if spoken in NOTICES[phrase] else 'en'
             key=(NOTICES[phrase][language],language)
             if key not in self.alert_audio:
                 self.alert_audio[key]=self.synthesizer.synthesize(*key)
@@ -1216,14 +1330,15 @@ class SessionWorker:
         self.authorize(sid,token)
         return audio,voice
 
-    def speech_plan(self, sid, token, question_id, alert_id=None, phrase=None):
+    def speech_plan(self, sid, token, question_id, alert_id=None, phrase=None, voice='piper'):
         """Worker part of /speech: authorize and resolve the text (never client text); cached audio if any."""
         row_session = self.authorize(sid, token)
         if phrase is not None:
             from backend.integration.awareness import NOTICES
             if phrase not in NOTICES:
                 raise HTTPException(422, 'Unknown phrase.')
-            language = row_session['language'] if row_session['language'] in NOTICES[phrase] else 'en'
+            spoken = self.spoken_language(sid, row_session)
+            language = spoken if spoken in NOTICES[phrase] else 'en'
             text, cache = NOTICES[phrase][language], True
         elif alert_id is not None:
             alert = self.alerts.get(sid, {}).get(alert_id)
@@ -1236,24 +1351,39 @@ class SessionWorker:
             if row is None:
                 raise HTTPException(404, 'Answer unavailable in this session.')
             text, language, cache = row['response']['answer'], row['response']['language'], False
-        cached = self.alert_audio.get((text, language)) if cache else None
-        return {"text": text, "language": language, "cache": cache, "audio": cached}
+        # Piper audio keeps its original cache key; the natural voice has its own (never mixed).
+        key = (text, language) if voice == 'piper' else (text, language, voice)
+        cached = self.alert_audio.get(key) if cache else None
+        return {"text": text, "language": language, "cache": cache, "audio": cached, "voice": voice, "key": key}
 
-    def synthesize_locked(self, text, language):
-        """Piper synthesis outside the worker thread (one synthesis at a time)."""
+    def synthesize_locked(self, text, language, engine='piper'):
+        """Offline synthesis for a request (answer, replay): marks voice activity (background work pauses)."""
+        self.__dict__["speech_activity"] = time.monotonic()
+        return self._synthesize(text, language, engine)
+
+    def _synthesize(self, text, language, engine='piper'):
+        """Offline synthesis outside the worker thread (one synthesis at a time; espeak-ng is process-global)."""
         import threading
         from backend.integration.speech import LocalSpeech
         lock = self.__dict__.setdefault("speech_lock", threading.Lock())
         with lock:
             if self.synthesizer is None:
                 self.synthesizer = LocalSpeech()
-            return self.synthesizer.synthesize(text, language)
+            if engine == 'piper':
+                return self.synthesizer.synthesize(text, language)
+            kokoro = self.synthesizer.kokoro_voice(language)
+            if kokoro is None:
+                return self.synthesizer.synthesize(text, language, engine)   # natural Arabic = Piper
+            phonemes = kokoro.phonemes(text, language)                       # espeak-ng: milliseconds, locked
+        # Neural inference (~0.3-1 s per sentence on the CPU) outside the lock: a Piper warning is never queued
+        # behind an answer sentence.
+        return kokoro.render(phonemes, language)
 
     def speech_deliver(self, sid, token, plan):
         """Recheck access after synthesis (expiry/revocation), cache server phrases, return audio."""
         self.authorize(sid, token)
         if plan["cache"]:
-            self.alert_audio[(plan["text"], plan["language"])] = plan["audio"]
+            self.alert_audio[plan.get("key") or (plan["text"], plan["language"])] = plan["audio"]
             while len(self.alert_audio) > 32:
                 self.alert_audio.pop(next(iter(self.alert_audio)))
         return plan["audio"]

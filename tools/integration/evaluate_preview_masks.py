@@ -27,6 +27,17 @@ VIDEO = ROOT / "data/audit/video/mask-audit.mjpeg"
 NEGATIVES = ROOT / "data/audit/negatives/images"
 MASK = 110
 CELL = 8  # browser samples are 160x90: one value per 8x8 block
+# Masks are a privacy blur since 2026-11-26 (solid grey only as a fallback): a block counts as masked when its fine
+# detail is gone. Same rule in the browser sampler (verify_local MASK_AUDIT): mean |4-neighbour Laplacian| of grey.
+SMOOTH = 1.5
+
+
+def smooth_blocks(image, cell=CELL):
+    """Boolean grid (one value per ``cell`` x ``cell`` block): almost no fine detail left (blurred or solid)."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    lap = np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=1))
+    h, w = gray.shape[0] // cell, gray.shape[1] // cell
+    return lap[:h * cell, :w * cell].reshape(h, cell, w, cell).mean(axis=(1, 3)) < SMOOTH
 
 
 def barcode(frame, index):
@@ -171,9 +182,9 @@ def score_mask(truth, item, index, masked, cell):
     """masked: boolean grid (cell px per value). Returns face rows and false-mask share."""
     original = truth.original(item, index)
     grid_h, grid_w = masked.shape
-    # Cells whose original pixels are already ~mask grey are ambiguous: excluded everywhere.
-    small = cv2.resize(original, (grid_w, grid_h), interpolation=cv2.INTER_AREA).astype(np.int16)
-    ambiguous = (np.abs(small - MASK) <= 6).all(axis=2)
+    # Cells that were already smooth in the original (sky, walls, smooth skin) cannot tell a mask apart: excluded
+    # everywhere, also from face coverage (a smooth cheek must not count as masked).
+    ambiguous = cv2.resize(smooth_blocks(original, CELL).astype(np.uint8), (grid_w, grid_h), interpolation=cv2.INTER_NEAREST) > 0
     allowed = np.zeros_like(masked)
     rows = []
     for face in truth.faces(item, index):
@@ -185,6 +196,8 @@ def score_mask(truth, item, index, masked, cell):
         allowed[ay1:ay2 + 1, ax1:ax2 + 1] = True
         fx1, fy1, fx2, fy2 = [int(np.clip(round(v / cell), 0, lim - 1)) for v, lim in ((x1, grid_w), (y1, grid_h), (x2, grid_w), (y2, grid_h))]
         region = masked[fy1:max(fy1 + 1, fy2), fx1:max(fx1 + 1, fx2)]
+        clear = ~ambiguous[fy1:max(fy1 + 1, fy2), fx1:max(fx1 + 1, fx2)]
+        region = region[clear] if clear.any() else region
         rows.append({"height": round(face["height"]), "pose": face["pose"], "occl": face["occl"],
                      "coverage": float(region.mean()) if region.size else 0.0})
     usable = ~ambiguous
@@ -248,13 +261,8 @@ def analyse_stored(truth, images):
         item = truth.item(index) if index is not None else None
         if item is None:
             unread += 1; continue
-        # Uniform mask grey (JPEG keeps it flat; textured natural greys are not counted).
-        def flat(picture):
-            gray = cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY).astype(np.float32)
-            mean = cv2.blur(gray, (7, 7))
-            return np.sqrt(np.maximum(cv2.blur(gray * gray, (7, 7)) - mean * mean, 0)) < 2.5
-        masked = (np.abs(image.astype(np.int16) - MASK) <= 14).all(axis=2) & flat(image)
-        grid = cv2.resize(masked.astype(np.uint8), (160, 90), interpolation=cv2.INTER_AREA) > 0
+        # Blurred or solid: fine detail gone (JPEG noise of a stored frame stays below the threshold).
+        grid = smooth_blocks(image, CELL)
         face_rows, share = score_mask(truth, item, index, grid, W / 160)
         rows += face_rows; shares.append(share); categories.append(item["category"])
     return {"stored_frames": len(images), "scored": len(shares), "barcode_unreadable": unread, **summarise(rows, shares, categories)}

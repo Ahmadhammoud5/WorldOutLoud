@@ -16,10 +16,14 @@ Two detectors are combined (measured choice, docs/PRIVACY.md):
   keypoints (nose, eyes, ears) for profiles, partly hidden and blurred faces,
   and is also used to verify that a detected "person" has a body structure.
 
-Masks are solid fills, not cosmetic blur. No recognition, identification or
-face embeddings: only box positions are computed and nothing about the face is
-stored. Fail closed: any detector error raises ``PrivacyError`` and the caller
-must not persist or expose that frame.
+Masks are an irreversible privacy blur (``blur_regions``), not a cosmetic filter:
+every masked box is replaced by a smooth upscale of at most BLUR_CELLS x
+BLUR_CELLS colour averages of itself, so no facial detail survives in the box
+(a face becomes ~4 averages across). A soft edge fades out only OUTSIDE the box.
+If blurring a region fails, that region is filled solid (MASK_COLOUR) instead.
+No recognition, identification or face embeddings: only box positions are
+computed and nothing about the face is stored. Fail closed: any detector error
+raises ``PrivacyError`` and the caller must not persist or expose that frame.
 
 A successful call does NOT guarantee that every face was found (tiny, heavily
 occluded or extreme faces can be missed); measured miss rates are documented.
@@ -45,8 +49,21 @@ POSE_CONFIDENCE = 0.2     # pose person boxes considered for head masking (priva
 KEYPOINT_CONFIDENCE = 0.3
 HEAD_SCALE = 2.4          # head box side relative to the spread of visible head keypoints
 SMALL_PERSON = 100        # px: below this height head keypoints are unreliable -> mask the head band
-MASK_COLOUR = (110, 110, 110)
+MASK_COLOUR = (110, 110, 110)   # safe fallback fill when a region cannot be blurred
+# Privacy blur (2026-11-26, replaces solid grey boxes; docs/PRIVACY.md §10). The box is reduced to at most
+# BLUR_CELLS colour averages across its longer side, then smoothly upscaled: a face (the inner ~2/3 of a YuNet box
+# after its 25% margins) keeps fewer than 3 averages across, and no deblurring can restore detail that is not in
+# the averages. Measured (tools/integration/evaluate_face_blur.py, 300 WIDER images, 4,398 masked regions): YuNet at
+# 0.3 still "found a face" inside 17.5% of regions with 6 cells, 13.1% with 5, 8.8% with 4 and 5.6% with 3 (a
+# skin-coloured blob, not identity); 4 keeps a natural look. BLUR_FEATHER: width of the fade outside the box.
+BLUR_CELLS = 4
+# 2026-11-27: 0.15 made each blur ~1.7x the area of the old grey square (a face mask spilled onto a fan beside it);
+# the box itself is always fully replaced, only the soft edge outside it is narrower now.
+BLUR_FEATHER = 0.05
 PERSON_HINT = 0.2         # a detector "person" at this confidence triggers the pose pass
+# A pose-model person with no detector person overlapping it is kept (head mask, face corroboration) only from this
+# confidence (docs/PRIVACY.md §12). None: every pose person >= POSE_CONFIDENCE, the previous behaviour.
+POSE_ALONE = 0.4
 # A "face" lying inside a confidently detected face-free object (a clock dial, a pizza, a sink) with no
 # person evidence around it is that object (docs/PRIVACY.md §9). Screens (tv, laptop, cell phone) can show
 # real faces and people sit or ride in furniture and vehicles, so those classes never veto a face.
@@ -57,7 +74,15 @@ OBJECT_VETO_CONTAINMENT = 0.7   # share of the face box inside the object box
 OBJECT_VETO_CLASSES = frozenset({
     'clock', 'pizza', 'donut', 'cake', 'bowl', 'cup', 'wine glass', 'bottle', 'vase', 'sports ball', 'frisbee',
     'oven', 'microwave', 'toaster', 'sink', 'toilet', 'refrigerator', 'stop sign', 'traffic light', 'parking meter',
-    'fire hydrant', 'orange', 'apple', 'banana', 'broccoli', 'carrot', 'sandwich', 'hot dog'})
+    'fire hydrant', 'orange', 'apple', 'banana', 'broccoli', 'carrot', 'sandwich', 'hot dog'}) | frozenset({
+    # Animals (2026-11-26 phone report: dog/cat faces and animal pictures were blurred). Same rule: only an
+    # uncorroborated face (no person box / head keypoints around it) inside the animal is that animal. Only animals a
+    # person does not ride or stand within: with horse/cow/elephant too, 2 real faces of 4,372 (riders) were lost.
+    'dog', 'cat', 'bird', 'teddy bear'})
+ANIMALS = frozenset({'dog', 'cat', 'bird', 'teddy bear'})
+# A weak (< FACE_STRONG), small YuNet "face" with no person evidence: masked only from this score. Below it, on object
+# photos, they were mostly round things, logos and drawings (docs/PRIVACY.md §11). 0.3 = previous behaviour.
+SMALL_WEAK_SCORE = 0.3
 
 
 class PrivacyError(RuntimeError):
@@ -152,7 +177,8 @@ def select_faces(found, poses, person_boxes, width, height, objects=()):
                         for points in heads)
         if not (in_person or near_head) and any(_contained(box, other) >= OBJECT_VETO_CONTAINMENT for other in veto_boxes):
             continue  # the "face" is part of a detected clock/pizza/sink... and no person is there
-        if score >= FACE_STRONG or box[3] - box[1] < FACE_SMALL or in_person or near_head:
+        small = box[3] - box[1] < FACE_SMALL and score >= SMALL_WEAK_SCORE
+        if score >= FACE_STRONG or small or in_person or near_head:
             # Strong, or small: small weak detections are mostly real faces in crowds without a
             # detectable body (masking them costs little area); large weak ones need a person.
             kept.append(box)
@@ -244,6 +270,12 @@ class FaceRedactor:
             if pose_ran and poses is None:
                 poses = self.poses(bgr)
             poses = [pose for pose in (poses or []) if pose.confidence >= POSE_CONFIDENCE]
+            if POSE_ALONE is not None:
+                # A pose "person" the obstacle detector does not see is human evidence only when the pose model is
+                # fairly sure (2026-11-27: fans, shaken or farther away, became low-confidence pose people).
+                seen = [box for box, confidence in person_boxes if confidence >= PERSON_HINT]
+                poses = [pose for pose in poses if pose.confidence >= POSE_ALONE
+                         or any(_overlap(pose.box, box) >= 0.5 for box in seen)]
             regions = [(*box, "face") for box in select_faces(found, poses, person_boxes, width, height, objects)]
             kept_boxes = {tuple(r[:4]) for r in regions}
             candidates, scores = [], {}
@@ -253,8 +285,17 @@ class FaceRedactor:
                 scores[tuple(box)] = score
             reasons = [face_reason(r[:4], scores.get(tuple(r[:4]))) for r in regions]
             if pose_ran:
+                animals = [] if OBJECT_VETO_CONFIDENCE is None else [
+                    b for b, label, confidence in objects if label in ANIMALS and confidence >= OBJECT_VETO_CONFIDENCE]
+                people = [b for b, confidence in person_boxes if confidence >= PERSON_HINT]
                 for pose in poses:
                     box = head_box(pose, width, height)
+                    if (box is not None and any(_contained(pose.box, a) >= OBJECT_VETO_CONTAINMENT for a in animals)
+                            and not any(_overlap(pose.box, p) >= 0.5 for p in people)):
+                        # The pose model's "person" lies on a detected animal and the detector sees no person
+                        # there: a dog's or cat's head, not a human face.
+                        candidates.append((box, "pose_head_on_animal", pose.confidence, False))
+                        continue
                     if box is not None and not plausible_head(pose):
                         candidates.append((box, "pose_head", pose.confidence, False))
                         continue  # keypoints on an object (socket, wheel): no head evidence
@@ -275,15 +316,57 @@ class FaceRedactor:
                     regions.append((*head_band(box, width, height), "small_person")); bands += 1
                     reasons.append((confidence, "small detector person: head band"))
             output = bgr.copy()
-            for x1, y1, x2, y2, _ in regions:
-                if x2 > x1 and y2 > y1:
-                    output[y1:y2, x1:x2] = MASK_COLOUR
+            blur_regions(output, [region[:4] for region in regions])
             return Redaction(output, regions, poses, sum(r[4] == "face" for r in regions), heads, bands,
                              (time.perf_counter() - started) * 1000, pose_ran, candidates, reasons)
         except PrivacyError:
             raise
         except Exception as exc:  # any model/runtime failure: fail closed, type only
             raise PrivacyError(type(exc).__name__) from None
+
+
+def blur_regions(image, boxes, cells=BLUR_CELLS, feather=BLUR_FEATHER):
+    """Irreversibly blur each pixel box (x1, y1, x2, y2) of ``image`` in place; returns the number blurred.
+
+    Inside a box only a smooth function of at most ``cells`` x ``cells`` area averages remains (taken from the
+    box and its fade band), so the original detail cannot be recovered. Outside the box the blur fades to the
+    original over ``feather`` x the box's longer side, so there is no hard rectangular edge, while the box itself
+    is always fully replaced. Boxes are processed in order on the already blurred image, so an overlapping smaller
+    box never re-exposes finer detail of a larger one. A box that cannot be blurred is filled with MASK_COLOUR."""
+    height, width = image.shape[:2]
+    blurred = 0
+    for box in boxes:
+        x1, y1, x2, y2 = (int(v) for v in box)
+        x1, y1, x2, y2 = max(0, x1), max(0, y1), min(width, x2), min(height, y2)
+        if x2 <= x1 or y2 <= y1:
+            continue
+        try:
+            side = max(x2 - x1, y2 - y1)
+            pad = max(2, int(round(side * feather)))
+            X1, Y1, X2, Y2 = max(0, x1 - pad), max(0, y1 - pad), min(width, x2 + pad), min(height, y2 + pad)
+            roi = image[Y1:Y2, X1:X2]
+            cell = side / cells
+            cw, ch = max(1, round((X2 - X1) / cell)), max(1, round((Y2 - Y1) / cell))
+            small = cv2.resize(roi, (cw, ch), interpolation=cv2.INTER_AREA)   # the only information kept
+            # Smooth at 8 px per cell, then one upscale: same look as a full-size Gaussian, at a tiny cost
+            # (a full-resolution Gaussian per region was measured at up to 6 s on crowd photos).
+            mid = cv2.resize(small, (cw * 8, ch * 8), interpolation=cv2.INTER_LINEAR)
+            mid = cv2.GaussianBlur(mid, (0, 0), 5.0, borderType=cv2.BORDER_REPLICATE)
+            smooth = cv2.resize(mid, (X2 - X1, Y2 - Y1), interpolation=cv2.INTER_LINEAR)
+            # Fade by distance OUTSIDE the box (0 inside): rounded corners, smoothstep from 1 to 0 over ``pad``.
+            xs = np.arange(X1, X2, dtype=np.float32)[None, :] + 0.5
+            ys = np.arange(Y1, Y2, dtype=np.float32)[:, None] + 0.5
+            dx = np.maximum(np.maximum(x1 - xs, xs - x2), 0)
+            dy = np.maximum(np.maximum(y1 - ys, ys - y2), 0)
+            t = np.clip(np.sqrt(dx * dx + dy * dy) / pad, 0, 1)
+            alpha = (1 - t * t * (3 - 2 * t))[..., None]
+            mixed = smooth.astype(np.float32) * alpha + roi.astype(np.float32) * (1 - alpha)
+            image[Y1:Y2, X1:X2] = np.clip(mixed + 0.5, 0, 255).astype(np.uint8)
+            image[y1:y2, x1:x2] = smooth[y1 - Y1:y2 - Y1, x1 - X1:x2 - X1]   # the box: no original pixel survives
+            blurred += 1
+        except Exception:   # safe fallback: never leave a region unprotected
+            image[y1:y2, x1:x2] = MASK_COLOUR
+    return blurred
 
 
 def _inside_points(box, pose):
