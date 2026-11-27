@@ -34,6 +34,10 @@ final class NativeLiveModel: ObservableObject {
     /// Phone-measured stages of the latest spoken reply (ms).
     struct VoiceTiming: Equatable { var endSilenceMs: Int; var requestMs: Int; var serverMs: Int?; var firstPhraseMs: Int?; var speechStartMs: Int?; var perceivedMs: Int? }
     private enum ServerSpeech { case phrase(String), alert(Int), question(Int), audio(Data) }
+    /// Answers in the laptop's natural voice: chosen in Settings and offered by the backend for this language.
+    private func laptopVoice(_ language: AnswerLanguage) -> Bool {
+        prefs.voiceIdentifier == LiveVoiceChoice.laptop && sessionStatus?.speech_natural_voices?[language.rawValue] != nil
+    }
     private struct Held { let alert: NativeAlert; let at: Date; let capturedAt: Date?; var toned = false }
 
     // MARK: Connection and consent
@@ -758,16 +762,21 @@ final class NativeLiveModel: ObservableObject {
         speech.stop();player.stop()
     }
     /// iOS voice when installed (AVSpeechSynthesizer); otherwise the computer's offline voice when provisioned.
-    private func speak(_ words: String, language: String?, server: ServerSpeech?, alert: Bool = false, done: @escaping @MainActor (SpeechOutcome) -> Void) {
+    private func speak(_ words: String, language: String?, server: ServerSpeech?, alert: Bool = false, answer: Bool = false,
+                       done: @escaping @MainActor (SpeechOutcome) -> Void) {
         let lang = AnswerLanguage.detected(language) ?? prefs.language.answerLanguage
-        if speech.hasVoice(lang) {
+        // The laptop's natural voice, when chosen, for everything the laptop can say: answers, obstacle warnings
+        // (already being made since the alert was created; the warning tone plays first) and server notices.
+        // Phone-only notices (no server text, e.g. connection lost) keep the iOS voice.
+        let natural = laptopVoice(lang) && server != nil
+        if speech.hasVoice(lang) && !natural {
             speech.rate = Float(prefs.speechRate);speech.voiceIdentifier = prefs.voiceIdentifier
             speech.say(words, language: lang, rateScale: alert ? 1.05 : 1) { result in
                 switch result { case .spoken: done(.spoken); case .interrupted: done(.interrupted); case .noVoice: done(.noVoice); case .busy, .failed: done(.failed) }
             }
             return
         }
-        guard let server, let api, let session, sessionStatus?.speech_voices?[lang.rawValue] != nil else { done(.noVoice);return }
+        guard let server, let api, let session, natural || sessionStatus?.speech_voices?[lang.rawValue] != nil else { done(.noVoice);return }
         preparingSpeech = true
         let epoch = playbackEpoch
         serverSpeechTask = Task { [weak self] in
@@ -775,13 +784,22 @@ final class NativeLiveModel: ObservableObject {
             let data: Data?
             switch server {
             case .audio(let wav): data = wav
-            case .phrase(let key): data = try? await api.serverSpeech(session: session, phrase: key)
-            case .alert(let id): data = try? await api.serverSpeech(session: session, alertID: id)
-            case .question(let id): data = try? await api.serverSpeech(session: session, questionID: id)
+            // Warnings and notices must not wait long: 6 s at most (the server normally has them ready).
+            case .phrase(let key): data = try? await api.serverSpeech(session: session, phrase: key, natural: natural, timeout: 6)
+            case .alert(let id): data = try? await api.serverSpeech(session: session, alertID: id, natural: natural, timeout: 6)
+            case .question(let id): data = try? await api.serverSpeech(session: session, questionID: id, natural: natural)
             }
             guard epoch == self.playbackEpoch, !Task.isCancelled else { return done(.interrupted) }
             self.preparingSpeech = false
-            guard let data else { return done(.failed) }
+            guard let data else {
+                // The laptop's natural voice was not available in time: Apple's own voice (Enhanced/Premium when
+                // installed), never silence for a warning.
+                if natural && self.speech.hasVoice(lang) {
+                    self.speech.say(words, language: lang, rateScale: alert ? 1.05 : 1) { result in done(result == .spoken ? .spoken : .failed) }
+                    return
+                }
+                return done(.failed)
+            }
             self.player.play(wav: data) { done($0 ? .spoken : .failed) }
         }
     }
@@ -791,7 +809,7 @@ final class NativeLiveModel: ObservableObject {
         guard !processing, let last = answer else { return }
         arbiter.cancel { $0.kind == .answer }
         arbiter.say(SpeechItem(kind: .answer, text: last.answer, play: whenAudioFree { [weak self] done in
-            self?.speak(last.answer, language: last.language, server: last.question_id.map { .question($0) }, done: done) ?? done(.skipped)
+            self?.speak(last.answer, language: last.language, server: last.question_id.map { .question($0) }, answer: true, done: done) ?? done(.skipped)
         }, group: "replay"))
     }
     func speak() { replay() }
@@ -944,7 +962,7 @@ final class NativeLiveModel: ObservableObject {
             case .pause:
                 // A pause inside the question: the server pins the newest view and pre-encodes it.
                 if let api, let session, now.timeIntervalSince(prefetchedAt) >= 1 { prefetchedAt = now;Task { try? await api.prefetch(session: session) } }
-            case .end: hearing = false;autoSubmit = true;utteranceEndedAt = now;voice.stop()
+            case .end: hearing = false;autoSubmit = true;utteranceEndedAt = now;voice.stop();submitWhenStopped()
             case .discard: hearing = false;message = text.shortSound;notice = text.shortSound;voice.cancel();releaseHeld(interrupted: false)
             case .recycle: voice.cancel()
             case .none: break
@@ -970,6 +988,18 @@ final class NativeLiveModel: ObservableObject {
             else { voice.cancel() }
         case .permissionNeeded: voice.refreshPermission()
         default: break
+        }
+    }
+    /// Sends the question as soon as the recorder has finished its file, instead of at the next 200 ms monitor tick
+    /// (on average 0.1 s sooner). The monitor's `.stopped` branch remains the fallback; `autoSubmit` sends only once.
+    private func submitWhenStopped() {
+        let g = micGeneration
+        Task { @MainActor [weak self] in
+            for _ in 0..<25 {
+                guard let self, g == self.micGeneration, self.autoSubmit else { return }
+                if self.voice.state == .stopped { self.autoSubmit = false;self.sendQuestion();return }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
         }
     }
     private func openMicrophone() {
@@ -1002,7 +1032,8 @@ final class NativeLiveModel: ObservableObject {
         let endedAt = utteranceEndedAt ?? Date();utteranceEndedAt = nil
         let mode = historicalFrame == nil ? "auto" : "historical", frameID = historicalFrame
         let hint = speechHint, expected = AnswerLanguage(rawValue: hint ?? prefs.language.rawValue) ?? .english
-        let speechMode = !speech.hasVoice(expected) && sessionStatus?.speech_voices?[expected.rawValue] != nil ? "piper" : "local"
+        let speechMode = laptopVoice(expected) ? "natural"
+            : !speech.hasVoice(expected) && sessionStatus?.speech_voices?[expected.rawValue] != nil ? "piper" : "local"
         question = Task {
             let requestStarted = Date()
             do {
@@ -1068,7 +1099,7 @@ final class NativeLiveModel: ObservableObject {
     private func sayAnswer(_ value: NativeAnswer, server: ServerSpeech?, group: Int, endedAt: Date) {
         arbiter.say(SpeechItem(kind: .answer, text: value.answer, play: whenAudioFree { [weak self] done in
             self?.markSpeechStart(endedAt: endedAt)
-            self?.speak(value.answer, language: value.language, server: server, done: done) ?? done(.skipped)
+            self?.speak(value.answer, language: value.language, server: server, answer: true, done: done) ?? done(.skipped)
         }, group: "answer-\(group)"))
     }
     private func phrase(_ phrase: NativePhrase, group: Int) {
@@ -1077,7 +1108,7 @@ final class NativeLiveModel: ObservableObject {
         let endedAt = utteranceEndedAt ?? Date()
         arbiter.say(SpeechItem(kind: .answer, text: phrase.text, play: whenAudioFree { [weak self] done in
             self?.markSpeechStart(endedAt: endedAt)
-            self?.speak(phrase.text, language: phrase.language, server: phrase.audio.map { .audio($0) }, done: done) ?? done(.skipped)
+            self?.speak(phrase.text, language: phrase.language, server: phrase.audio.map { .audio($0) }, answer: true, done: done) ?? done(.skipped)
         }, group: "answer-\(group)"))
     }
     private func markSpeechStart(endedAt: Date) {
@@ -1253,7 +1284,10 @@ struct NativeVoiceActivity {
             return elapsed >= options.idleRecycle ? .recycle : .none
         }
         utterance += interval
-        if level >= continueThreshold { voiced += interval;silence = 0 } else { silence += interval }
+        // Speech resumed: the next pause is reported again (web voiceActivity.ts). Measured 2026-11-26: with only the
+        // first pause reported, "Hey, … what is in front of me?" pinned a view that was > 3 s old by the time the
+        // question arrived, so Qwen encoded a new frame (+0.8-1.2 s) — docs/PERFORMANCE.md §10.
+        if level >= continueThreshold { voiced += interval;silence = 0;pauseSent = false } else { silence += interval }
         if silence >= options.endSilence || utterance >= options.maxUtterance {
             let enough = voiced >= options.minSpeech
             reset()

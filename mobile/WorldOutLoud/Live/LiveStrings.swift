@@ -150,7 +150,7 @@ struct LiveText: Sendable {
     var screenReaderToggle, screenReaderHint, theme, themeSystem, themeLight, themeDark: String
     var textSize, textStandard, textLarge, textXlarge, motion, motionHint, lowPower, lowPowerHint: String
     var cameraChoice, backCamera, frontCamera, showPreview, testSound, cameraLiveOnly, privacyText, stopDelete, notLive: String
-    var voiceChoice, voiceAutomatic, speechRate, languageSwitching, languageChanged, languageFailed, stoppedHidden: String
+    var voiceChoice, voiceAutomatic, voiceLaptop, voiceQualityHint, speechRate, languageSwitching, languageChanged, languageFailed, stoppedHidden: String
     var diagnostics, diagnosticsLiveOnly, developerTools, developerText: String
     var limitedReasons: [String: String]
 
@@ -224,7 +224,10 @@ struct LiveText: Sendable {
         testSound: "Test warning sound", cameraLiveOnly: "The warning-sound test is available while Live is on. A camera change applies at the next Start.",
         privacyText: "Camera images and spoken questions go only to the computer running WorldOutLoud, never to the internet. Faces are covered before any image is shown or kept. Saved views, text and answers are deleted when you press Stop Live, and after 15 minutes at most.",
         stopDelete: "Stop Live and delete this session", notLive: "No live session is running.",
-        voiceChoice: "Voice", voiceAutomatic: "Automatic for the answer language", speechRate: "Speaking rate",
+        voiceChoice: "Voice", voiceAutomatic: "Automatic for the answer language",
+        voiceLaptop: "Natural voice from the laptop (answers and warnings)",
+        voiceQualityHint: "Automatic uses the most natural voice installed for each language. For a more human voice, download a free Enhanced or Premium voice for English, French and Arabic: iPhone Settings › Accessibility › Spoken Content › Voices. It works offline.",
+        speechRate: "Speaking rate",
         languageSwitching: "Changing language…", languageChanged: "Language changed", languageFailed: "The language could not be changed, so I kept the previous one.",
         stoppedHidden: "Live stopped because the screen locked or you left the app. The session was deleted. Press Start Camera to continue.",
         diagnostics: "Diagnostics", diagnosticsLiveOnly: "Diagnostics appear while Live is on.",
@@ -302,7 +305,10 @@ struct LiveText: Sendable {
         testSound: "Tester le son d’alerte", cameraLiveOnly: "Le test du son d’alerte est disponible pendant le direct. Un changement de caméra s’applique au prochain démarrage.",
         privacyText: "Les images et les questions orales vont uniquement à l’ordinateur qui exécute WorldOutLoud, jamais sur Internet. Les visages sont masqués avant tout affichage ou conservation. Les vues, textes et réponses sont effacés quand vous appuyez sur Arrêter, et au plus tard après 15 minutes.",
         stopDelete: "Arrêter et supprimer cette session", notLive: "Aucune session en direct.",
-        voiceChoice: "Voix", voiceAutomatic: "Automatique selon la langue de la réponse", speechRate: "Débit de parole",
+        voiceChoice: "Voix", voiceAutomatic: "Automatique selon la langue de la réponse",
+        voiceLaptop: "Voix naturelle de l’ordinateur (réponses et alertes)",
+        voiceQualityHint: "Automatique utilise la voix la plus naturelle installée pour chaque langue. Pour une voix plus humaine, téléchargez une voix gratuite « Améliorée » ou « Premium » pour l’anglais, le français et l’arabe : Réglages › Accessibilité › Contenu énoncé › Voix. Elle fonctionne hors ligne.",
+        speechRate: "Débit de parole",
         languageSwitching: "Changement de langue…", languageChanged: "Langue modifiée", languageFailed: "La langue n’a pas pu être changée ; j’ai gardé la précédente.",
         stoppedHidden: "Le direct s’est arrêté parce que l’écran s’est verrouillé ou que vous avez quitté l’application. La session a été supprimée. Appuyez sur Démarrer la caméra pour continuer.",
         diagnostics: "Diagnostic", diagnosticsLiveOnly: "Le diagnostic apparaît pendant le direct.",
@@ -380,7 +386,10 @@ struct LiveText: Sendable {
         testSound: "تجربة صوت التنبيه", cameraLiveOnly: "تجربة صوت التنبيه متاحة أثناء التشغيل المباشر. يُطبَّق تغيير الكاميرا عند التشغيل التالي.",
         privacyText: "تذهب صور الكاميرا والأسئلة الصوتية إلى الحاسوب الذي يشغّل WorldOutLoud فقط، ولا تذهب إلى الإنترنت أبدًا. تُغطّى الوجوه قبل عرض أي صورة أو حفظها. تُحذف المشاهد والنصوص والإجابات عند الضغط على إيقاف، وبعد 15 دقيقة على الأكثر.",
         stopDelete: "أوقف واحذف هذه الجلسة", notLive: "لا توجد جلسة مباشرة.",
-        voiceChoice: "الصوت", voiceAutomatic: "تلقائي حسب لغة الإجابة", speechRate: "سرعة الكلام",
+        voiceChoice: "الصوت", voiceAutomatic: "تلقائي حسب لغة الإجابة",
+        voiceLaptop: "صوت طبيعي من الحاسوب (للإجابات والتنبيهات)",
+        voiceQualityHint: "يستخدم الوضع التلقائي أكثر صوت طبيعي مثبّت لكل لغة. لصوت أقرب إلى الإنسان، نزّل صوتًا مجانيًا «محسّنًا» أو «ممتازًا» للإنجليزية والفرنسية والعربية: الإعدادات › تسهيلات الاستخدام › المحتوى المنطوق › الأصوات. يعمل دون اتصال.",
+        speechRate: "سرعة الكلام",
         languageSwitching: "جارٍ تغيير اللغة…", languageChanged: "تغيّرت اللغة", languageFailed: "تعذّر تغيير اللغة، لذلك احتفظت باللغة السابقة.",
         stoppedHidden: "توقف التشغيل المباشر لأن الشاشة قُفلت أو غادرت التطبيق. حُذفت الجلسة. اضغط تشغيل الكاميرا للمتابعة.",
         diagnostics: "التشخيص", diagnosticsLiveOnly: "يظهر التشخيص أثناء التشغيل المباشر.",

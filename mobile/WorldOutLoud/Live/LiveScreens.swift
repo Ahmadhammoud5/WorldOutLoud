@@ -203,11 +203,15 @@ struct LiveSettingsView: View {
                         Spacer(minLength: 8)
                         Picker(t.voiceChoice, selection: live.binding(\.voiceIdentifier)) {
                             Text(t.voiceAutomatic).tag("")
-                            ForEach(AVSpeechSynthesisVoice.speechVoices().filter { ["en","fr","ar"].contains(String($0.language.prefix(2))) }, id: \.identifier) { voice in
-                                Text("\(voice.name) — \(voice.language)").tag(voice.identifier)
+                            Text(t.voiceLaptop).tag(LiveVoiceChoice.laptop)
+                            ForEach(AVSpeechSynthesisVoice.speechVoices()
+                                .filter { ["en","fr","ar"].contains(String($0.language.prefix(2))) && !$0.voiceTraits.contains(.isNoveltyVoice) }
+                                .sorted { ($0.language, -$0.quality.rawValue, $0.name) < ($1.language, -$1.quality.rawValue, $1.name) }, id: \.identifier) { voice in
+                                Text("\(voice.name) — \(voice.language) · \(AnswerSpeechService.qualityName(voice.quality))").tag(voice.identifier)
                             }
                         }.pickerStyle(.menu)
                     }
+                    hint(t.voiceQualityHint)
                     Text(t.speechRate)
                     Slider(value: live.binding(\.speechRate), in: 0.3...0.65).accessibilityLabel(t.speechRate)
                     hint(t.shortcuts)

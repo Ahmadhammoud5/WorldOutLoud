@@ -14,8 +14,18 @@ final class AudioSessionLease: @unchecked Sendable {
     static let shared = AudioSessionLease()
     private let lock = NSLock()
     private var owner: UUID?
-    func acquire(_ id: UUID) -> Bool { lock.withLock { if owner != nil { return false }; owner = id; return true } }
-    func release(_ id: UUID) { lock.withLock { if owner == id { owner = nil } } }
+    /// The owner is only keeping the session between two sentences: anyone may take it over at once.
+    private var yieldable = false
+    func acquire(_ id: UUID) -> Bool {
+        lock.withLock {
+            if owner != nil && !yieldable { return false }
+            owner = id; yieldable = false; return true
+        }
+    }
+    func release(_ id: UUID) { lock.withLock { if owner == id { owner = nil; yieldable = false } } }
+    /// Keep the session briefly after speaking (no teardown gap before the next sentence) without blocking others.
+    func linger(_ id: UUID) { lock.withLock { if owner == id { yieldable = true } } }
+    func owns(_ id: UUID) -> Bool { lock.withLock { owner == id } }
 }
 
 private enum VoiceTemporaryStorage {

@@ -446,9 +446,11 @@ private final class SpeechSpy: AnswerSpeechDriving {
     var callbacks: [@MainActor (SpeechEvent) -> Void] = []
     var failure: AnswerSpeechError?
     var active = false
+    /// Utterances replaced by a new speak() (the driver replaces its own utterance without releasing the session).
+    var replaced = 0
     func speak(_ text: String, language: AnswerLanguage, completion: @escaping @MainActor (SpeechEvent) -> Void) throws {
-        XCTAssertFalse(active, "Playback must be stopped before replay")
         if let failure { throw failure }
+        if active { replaced += 1 }
         texts.append(text); languages.append(language); callbacks.append(completion); active = true
     }
     func stop() { active = false }
@@ -511,6 +513,7 @@ final class AnswerSpeechTests: XCTestCase {
         service.speak("First", language: .french)
         service.speak("First", language: .french)
         XCTAssertEqual(driver.texts, ["First", "First"])
+        XCTAssertEqual(driver.replaced, 1)   // replaced in place: no session teardown between the two
         driver.callbacks[0](.finished)
         XCTAssertTrue(service.isSpeaking)
         driver.callbacks[1](.finished)
@@ -545,6 +548,39 @@ final class AnswerSpeechTests: XCTestCase {
         service = AnswerSpeechService(driver: driver)
         service.speak(" \n", language: .english)
         XCTAssertEqual(driver.texts.count, 0)
+    }
+    func testLingeringSpeechSessionYieldsAtOnceToTheMicrophoneOrATone() {
+        let lease = AudioSessionLease(), speech = UUID(), recorder = UUID()
+        XCTAssertTrue(lease.acquire(speech))
+        XCTAssertFalse(lease.acquire(recorder))           // while speaking: exclusive
+        lease.linger(speech)                              // between two sentences
+        XCTAssertTrue(lease.owns(speech))
+        XCTAssertTrue(lease.acquire(speech))              // the next sentence reuses the session...
+        lease.linger(speech)
+        XCTAssertTrue(lease.acquire(recorder))            // ...or the microphone takes it over immediately
+        XCTAssertFalse(lease.owns(speech))
+        XCTAssertFalse(lease.acquire(speech))
+        lease.release(speech)                             // a late release by the old owner changes nothing
+        XCTAssertTrue(lease.owns(recorder))
+        lease.release(recorder)
+    }
+    func testAutomaticVoiceIsTheMostNaturalInstalledOne() {
+        func rank(_ id: String, _ language: String, _ quality: Int, novelty: Bool = false, for target: AnswerLanguage = .english,
+                  regions: [String] = ["en-US"]) -> Int? {
+            AnswerSpeechService.rank(identifier: id, language: language, quality: quality, novelty: novelty, personal: false,
+                                     for: target, preferredRegions: regions)
+        }
+        let premium = rank("com.apple.voice.premium.en-US.Zoe", "en-US", 3)!
+        let enhanced = rank("com.apple.voice.enhanced.en-US.Evan", "en-US", 2)!
+        let compact = rank("com.apple.voice.compact.en-US.Samantha", "en-US", 1)!
+        XCTAssertGreaterThan(premium, enhanced); XCTAssertGreaterThan(enhanced, compact)
+        XCTAssertNil(rank("com.apple.eloquence.en-US.Eddy", "en-US", 1))            // formant voice: robotic
+        XCTAssertNil(rank("com.apple.speech.synthesis.voice.Zarvox", "en-US", 1, novelty: true))
+        XCTAssertNil(rank("com.apple.voice.compact.fr-FR.Thomas", "fr-FR", 1))      // wrong language
+        // Same quality: the user's own region first (an en-GB user hears a British voice).
+        XCTAssertGreaterThan(rank("gb", "en-GB", 2, regions: ["en-GB"])!, rank("us", "en-US", 2, regions: ["en-GB"])!)
+        XCTAssertNotNil(rank("com.apple.voice.compact.ar-001.Maged", "ar-001", 1, for: .arabic, regions: []))
+        XCTAssertGreaterThan(rank("ar", "ar-001", 2, for: .arabic, regions: [])!, rank("ar", "ar-001", 1, for: .arabic, regions: [])!)
     }
     func testAudioSessionLeaseExcludesSpeechAndRecordingOwners() {
         let lease = AudioSessionLease(), recorder = UUID(), speech = UUID()

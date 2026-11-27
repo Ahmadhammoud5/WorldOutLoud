@@ -152,6 +152,51 @@ final class LiveAudioAndPreviewTests: XCTestCase {
         let mosaic = SmoothPreviewRenderer.masks(faces: [face], server: [], serverAge: 2, mosaic: true, width: 100, height: 100)
         XCTAssertEqual(mosaic[0].rect.width, 40, accuracy: 0.01)
     }
+
+    // MARK: Privacy blur (backend privacy.blur_regions / web blurBox)
+    /// 200×120 RGBA bitmap filled by `pixel(x, y)` (rows bottom to top, as CGContext draws).
+    private func bitmap(_ pixel: (Int, Int) -> UInt8) -> CGContext {
+        let context = CGContext(data: nil, width: 200, height: 120, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        for y in 0..<120 { for x in 0..<200 {
+            let v = CGFloat(pixel(x, y)) / 255
+            context.setFillColor(CGColor(red: v, green: v, blue: 1 - v, alpha: 1)); context.fill(CGRect(x: x, y: y, width: 1, height: 1))
+        } }
+        return context
+    }
+    /// Red channel inside `rect` (bitmap coordinates), read back from the context's memory.
+    private func reds(_ context: CGContext, _ rect: CGRect) -> [Double] {
+        let image = context.makeImage()!
+        let data = CFDataGetBytePtr(image.dataProvider!.data)!
+        var values: [Double] = []
+        for y in Int(rect.minY)..<Int(rect.maxY) { for x in Int(rect.minX)..<Int(rect.maxX) {
+            let row = image.height - 1 - y   // memory rows run top to bottom
+            values.append(Double(data[row * image.bytesPerRow + x * 4]))
+        } }
+        return values
+    }
+    func testPrivacyBlurRemovesFaceDetailIrreversibly() {
+        let box = CGRect(x: 60, y: 30, width: 60, height: 60)
+        // A smooth background, with or without fine "face" detail (a checkerboard of ±60) inside the box.
+        let base: (Int, Int) -> Int = { x, y in 90 + x / 4 + y / 3 }
+        let plain = bitmap { x, y in UInt8(base(x, y)) }
+        let detailed = bitmap { x, y in UInt8(max(0, min(255, base(x, y) + (box.contains(CGPoint(x: x, y: y)) ? ((x + y) % 2 == 0 ? 60 : -60) : 0)))) }
+        XCTAssertEqual(SmoothPreviewRenderer.privacyBlur([box], in: plain), 1)
+        XCTAssertEqual(SmoothPreviewRenderer.privacyBlur([box], in: detailed), 1)
+        let a = reds(plain, box), b = reds(detailed, box)
+        // Only a few averages are kept: the fine detail leaves (almost) no trace, and neighbouring pixels are smooth.
+        XCTAssertLessThan(zip(a, b).map { abs($0 - $1) }.max()!, 12)
+        let steps = (1..<b.count).map { abs(b[$0] - b[$0 - 1]) }.filter { $0 < 100 }   // skip row wraps
+        XCTAssertLessThan(steps.reduce(0, +) / Double(steps.count), 3)
+    }
+    func testPrivacyBlurKeepsFarPixelsAndClipsBoxesAtTheEdge() {
+        let context = bitmap { x, y in UInt8((x * 7 + y * 13) % 256) }
+        let before = reds(context, CGRect(x: 0, y: 0, width: 20, height: 120))
+        XCTAssertEqual(SmoothPreviewRenderer.privacyBlur([CGRect(x: 150, y: 80, width: 80, height: 60)], in: context), 1)   // partly outside
+        XCTAssertEqual(reds(context, CGRect(x: 0, y: 0, width: 20, height: 120)), before)   // far away: untouched
+        let mask = SmoothPreviewRenderer.featherMask(region: CGRect(x: 0, y: 0, width: 40, height: 40), box: CGRect(x: 10, y: 10, width: 20, height: 20), pad: 5)!
+        XCTAssertEqual(mask.width, 40)
+    }
 }
 
 final class LiveMotionEstimateTests: XCTestCase {
@@ -284,6 +329,14 @@ actor LiveStubTransport: HTTPTransport {
         XCTAssertEqual(ack.quality?.issue, "motion_blur"); XCTAssertEqual(ack.privacy?.boxes?.first, [0.1, 0.1, 0.2, 0.2]); XCTAssertNil(ack.privacy?.candidates)
         XCTAssertEqual(ack.detail_wanted, true); XCTAssertEqual(ack.timings_ms?["total"], 80.5)
         XCTAssertNotNil(ack.sampled_at.flatMap(NativeAPI.date))
+    }
+    func testSessionStatusListsTheLaptopNaturalVoices() throws {
+        let json = #"{"expires_at":"2099-01-01T00:00:00Z","detector":"yolo26n","ocr_enabled":true,"model_readiness":"unknown","speech_voices":{"fr":"fr_FR-siwis-medium","ar":"ar_JO-kareem-medium"},"speech_natural_voices":{"en":"kokoro-af_heart","fr":"kokoro-ff_siwis"}}"#
+        let status = try JSONDecoder().decode(NativeSessionStatus.self, from: Data(json.utf8))
+        XCTAssertEqual(status.speech_natural_voices?["en"], "kokoro-af_heart")
+        XCTAssertEqual(status.speech_voices?["en"], nil)                     // Piper never had English
+        let older = try JSONDecoder().decode(NativeSessionStatus.self, from: Data(#"{"expires_at":"2099-01-01T00:00:00Z"}"#.utf8))
+        XCTAssertNil(older.speech_natural_voices)                             // older backend: the choice falls back to iOS voices
     }
     func testMemoryEventsFramesQuestionsAndLanguage() async throws {
         let frames = try JSONDecoder().decode([NativeStoredFrame].self, from: Data(#"[{"id":3,"sampled_at":"2026-11-26T10:00:00Z","width":960,"height":540,"detector":"yolo26n","ocr_text":"EXIT","objects":[{"label":"door","confidence":0.8,"x1":1,"y1":2,"x2":3,"y2":4}],"ocr_evidence":{"language":"en","text":"EXIT","lines":[{"coordinates":[[0,0],[1,0],[1,1],[0,1]]}],"coordinate_system":{}}}]"#.utf8))

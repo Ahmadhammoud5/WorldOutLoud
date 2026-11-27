@@ -290,13 +290,16 @@ struct NativeSessionStatus: Decodable, Sendable, Equatable {
     var language: String? = nil
     /// Offline (Piper) server voices by language; used only when no iOS voice is installed.
     var speech_voices: [String: String]? = nil
-    enum CodingKeys: String, CodingKey { case expires_at, detector, ocr_enabled, model_readiness, last_sequence, language, speech_voices }
+    /// The laptop's natural voice by language (Kokoro: English, French); used for answers when chosen in Settings.
+    var speech_natural_voices: [String: String]? = nil
+    enum CodingKeys: String, CodingKey { case expires_at, detector, ocr_enabled, model_readiness, last_sequence, language, speech_voices, speech_natural_voices }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         expires_at = try c.decode(String.self, forKey: .expires_at); detector = c.lenient(String.self, .detector) ?? "unknown"
         ocr_enabled = c.lenient(Bool.self, .ocr_enabled) ?? false; model_readiness = c.lenient(String.self, .model_readiness) ?? "unknown"
         last_sequence = c.lenient(UInt64.self, .last_sequence); language = c.lenient(String.self, .language)
         speech_voices = c.lenient([String: String].self, .speech_voices)
+        speech_natural_voices = c.lenient([String: String].self, .speech_natural_voices)
     }
 }
 
@@ -465,10 +468,11 @@ struct NativeAPI: Sendable {
 
     /// Streamed question (POST stream=true, NDJSON): each released sentence is handed to `onPhrase` as soon as it
     /// arrives, so speech can start before a long answer is complete. Errors carry the backend detail.
-    /// `speech` "piper" asks the server for offline WAV audio (only when no iOS voice exists for the language).
+    /// `speech` "piper" asks the server for offline WAV audio (only when no iOS voice exists for the language);
+    /// "natural" for the laptop's natural voice (chosen in Settings).
     func askStreaming(audio: Data, session: NativeSession, language: String?, mode: String, frameID: Int?, speech: String = "local",
                       onPhrase: @escaping @MainActor @Sendable (NativePhrase) -> Void) async throws -> (NativeAnswer, NativeStreamInfo?) {
-        guard !audio.isEmpty, audio.count <= AudioRecordingLimits.maxBytes, ["local", "piper"].contains(speech),
+        guard !audio.isEmpty, audio.count <= AudioRecordingLimits.maxBytes, ["local", "piper", "natural"].contains(speech),
               ["current","auto","historical"].contains(mode), mode != "historical" || frameID != nil else { throw NativeAPIError.invalidResponse }
         var fields = [("mode",mode),("stream","true"),("speech",speech)]
         if let language { fields.append(("language_hint",language)) }
@@ -544,14 +548,16 @@ struct NativeAPI: Sendable {
         return data
     }
     /// Server-made offline speech (Piper WAV) for a stored question, a recent alert or a fixed phrase.
-    func serverSpeech(session: NativeSession, questionID: Int? = nil, alertID: Int? = nil, phrase: String? = nil) async throws -> Data {
+    func serverSpeech(session: NativeSession, questionID: Int? = nil, alertID: Int? = nil, phrase: String? = nil,
+                      natural: Bool = false, timeout: Double = 120) async throws -> Data {
         var body: [String: Any] = [:]
         if let questionID { body["question_id"] = questionID }
         if let alertID { body["alert_id"] = alertID }
         if let phrase { body["phrase"] = phrase }
         guard body.count == 1 else { throw NativeAPIError.invalidResponse }
+        if natural { body["voice"] = "natural" }
         let data = try JSONSerialization.data(withJSONObject: body)
-        let (wav, response) = try await exchange(sessionRequest("speech", session: session, method: "POST", body: data, contentType: "application/json", timeout: 120))
+        let (wav, response) = try await exchange(sessionRequest("speech", session: session, method: "POST", body: data, contentType: "application/json", timeout: timeout))
         guard response.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("audio/wav") == true, !wav.isEmpty, wav.count <= 8 * 1024 * 1024 else { throw NativeAPIError.invalidResponse }
         return wav
     }

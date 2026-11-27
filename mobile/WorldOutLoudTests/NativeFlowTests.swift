@@ -281,6 +281,15 @@ final class NativeVoiceActivityTests: XCTestCase {
         XCTAssertEqual(run(&v,-10,0.8),[.start])
         XCTAssertEqual(run(&v,-50,1.0),[.pause,.end])                     // first pause lets the server pre-encode the view
     }
+    func testEveryPauseAfterRenewedSpeechIsReported() {
+        // "Hey, … what is in front of me?": the last pause (the real end) must reach the server too, so the view it
+        // pre-encodes is still fresh when the question arrives (web voiceActivity.ts re-arms the same way).
+        var v=NativeVoiceActivity();_=run(&v,-50,0.6)
+        XCTAssertEqual(run(&v,-10,0.6),[.start])
+        XCTAssertEqual(run(&v,-50,0.6),[.pause])                          // inner pause, utterance continues
+        XCTAssertEqual(run(&v,-10,0.8),[])
+        XCTAssertEqual(run(&v,-50,1.0),[.pause,.end])                     // re-armed: the final pause is reported
+    }
     func testShortSoundIsDiscarded() {
         var v=NativeVoiceActivity();_=run(&v,-50,0.6)
         XCTAssertEqual(run(&v,-10,0.2)+run(&v,-50,1.0),[.start,.discard])

@@ -11,10 +11,12 @@ import Vision
 ///   1. faces found in THIS frame by Apple Vision (on-device, part of iOS; no model is downloaded or added),
 ///   2. the server's latest full redaction regions (YuNet + pose heads; covers small, profile and partly hidden faces
 ///      Vision misses), widened according to their age,
-/// all as solid grey boxes. Fail closed: if Vision fails, or the server regions are missing, failed or older than
+/// all covered by the same irreversible privacy blur as stored images (`privacyBlur`: a box keeps at most `blurCells`
+/// colour averages across, smoothly enlarged, with a soft fade outside the box only; solid grey if it cannot be made;
+/// backend privacy.blur_regions, web blurBox). Fail closed: if Vision fails, or the server regions are missing, failed or older than
 /// `mosaicMaxAge`, nothing new is published and the caller falls back to the server-redacted preview. When the
 /// server regions are older than `maxServerAge` (camera moving faster than the server face check), the frame is shown
-/// as a coarse privacy mosaic with on-device face masks on top. This is a display aid only: stored, served and AI
+/// reduced to `mosaicBlocks` across and smoothly enlarged (a heavy whole-view blur) with on-device faces blurred on top. This is a display aid only: stored, served and AI
 /// images keep the server's redaction. Automatic face detection cannot guarantee every face is covered.
 final class SmoothPreviewRenderer: @unchecked Sendable {
     struct Stats: Equatable, Sendable {
@@ -29,7 +31,9 @@ final class SmoothPreviewRenderer: @unchecked Sendable {
     static let mosaicMaxAge: TimeInterval = 6
     static let mosaicBlocks: CGFloat = 16
     static let facePad: CGFloat = 0.35
-    static let maskColor = CGColor(red: 0x6e / 255, green: 0x6e / 255, blue: 0x6e / 255, alpha: 1)
+    static let maskColor = CGColor(red: 0x6e / 255, green: 0x6e / 255, blue: 0x6e / 255, alpha: 1)   // safe fallback only
+    static let blurCells: CGFloat = 4
+    static let blurFeather: CGFloat = 0.15
 
     private final class Buffer: @unchecked Sendable { let value: CVPixelBuffer; init(_ value: CVPixelBuffer) { self.value = value } }
     private let lock = NSLock()
@@ -128,15 +132,14 @@ final class SmoothPreviewRenderer: @unchecked Sendable {
         }
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         if mosaic, let tiny = Self.downsample(frame, blocks: Self.mosaicBlocks) {
-            bitmap.interpolationQuality = .none
+            bitmap.interpolationQuality = .high   // smooth enlargement: a heavy blur, same information as blocks
             bitmap.draw(tiny, in: bounds)
         } else if mosaic {
             bitmap.setFillColor(Self.maskColor); bitmap.fill(bounds)
         } else {
             bitmap.draw(frame, in: bounds)
         }
-        bitmap.setFillColor(Self.maskColor)
-        for mask in masks { bitmap.fill(mask.rect) }
+        Self.privacyBlur(masks.map(\.rect), in: bitmap)
         guard let output = bitmap.makeImage() else { stats.state = "draw failed"; deliver(nil, stats); return }
         let now = ProcessInfo.processInfo.systemUptime
         let (fps, mosaicCount): (Int, Int) = lock.withLock {
@@ -177,6 +180,69 @@ final class SmoothPreviewRenderer: @unchecked Sendable {
             result.append(Mask(rect: CGRect(x: x1 - w * grow, y: y - h * grow, width: w * (1 + 2 * grow), height: h * (1 + 2 * grow))))
         }
         return result
+    }
+    /// Irreversibly blurs each rect (bitmap coordinates, origin bottom-left) of `context` in place; returns how many
+    /// were blurred. Inside a box only a smooth enlargement of at most `blurCells` x `blurCells` colour averages remains
+    /// (no deblurring can restore detail that is not kept). A soft fade lies OUTSIDE the box only; the box itself is
+    /// redrawn opaque. A box that cannot be blurred is filled with `maskColor` (never left unprotected). Boxes that
+    /// overlap an already blurred box read the blurred pixels, so a smaller box never re-exposes finer detail.
+    @discardableResult
+    static func privacyBlur(_ rects: [CGRect], in context: CGContext) -> Int {
+        let bounds = CGRect(x: 0, y: 0, width: context.width, height: context.height)
+        var snapshot: CGImage?, done: [CGRect] = [], blurred = 0
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        for rect in rects {
+            let box = rect.integral.intersection(bounds)
+            guard !box.isNull, box.width >= 1, box.height >= 1 else { continue }
+            let side = max(box.width, box.height), pad = max(2, (side * blurFeather).rounded())
+            let region = box.insetBy(dx: -2 * pad, dy: -2 * pad).intersection(bounds)
+            if snapshot == nil || done.contains(where: { $0.intersects(region) }) { snapshot = context.makeImage() }
+            let cell = side / blurCells
+            let cw = max(1, Int((region.width / cell).rounded())), ch = max(1, Int((region.height / cell).rounded()))
+            // CGImage cropping uses a top-left origin; the bitmap context a bottom-left one.
+            guard let crop = snapshot?.cropping(to: CGRect(x: region.minX, y: bounds.height - region.maxY, width: region.width, height: region.height)),
+                  let small = CGContext(data: nil, width: cw, height: ch, bitsPerComponent: 8, bytesPerRow: 0, space: sRGB,
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                context.setFillColor(maskColor); context.fill(box); done.append(region); continue
+            }
+            small.interpolationQuality = .high
+            small.draw(crop, in: CGRect(x: 0, y: 0, width: cw, height: ch))   // the only information kept
+            guard let tiny = small.makeImage() else { context.setFillColor(maskColor); context.fill(box); done.append(region); continue }
+            context.saveGState()
+            context.interpolationQuality = .high
+            if let fade = featherMask(region: region, box: box, pad: pad) {
+                context.clip(to: region, mask: fade)
+                context.draw(tiny, in: region)
+            }
+            context.restoreGState()
+            context.saveGState()
+            context.interpolationQuality = .high
+            context.clip(to: box)
+            context.draw(tiny, in: region)   // the box itself: opaque blurred pixels only
+            context.restoreGState()
+            done.append(region); blurred += 1
+        }
+        return blurred
+    }
+    /// Grey alpha mask over `region` (rows top to bottom): 1 inside `box`, a smoothstep fade to 0 over 1.5 x `pad` outside.
+    static func featherMask(region: CGRect, box: CGRect, pad: CGFloat) -> CGImage? {
+        let w = max(1, Int(min(64, region.width).rounded(.up))), h = max(1, Int(min(64, region.height).rounded(.up)))
+        let px = region.width / CGFloat(w), py = region.height / CGFloat(h), reach = 1.5 * pad
+        var pixels = [UInt8](repeating: 0, count: w * h)
+        for row in 0..<h {
+            let y = region.maxY - (CGFloat(row) + 0.5) * py
+            let dy = max(box.minY - y, y - box.maxY, 0)
+            for column in 0..<w {
+                let x = region.minX + (CGFloat(column) + 0.5) * px
+                let dx = max(box.minX - x, x - box.maxX, 0)
+                let t = min(1, (dx * dx + dy * dy).squareRoot() / reach)
+                pixels[row * w + column] = UInt8(((1 - t * t * (3 - 2 * t)) * 255).rounded())
+            }
+        }
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider, decode: nil,
+                       shouldInterpolate: true, intent: .defaultIntent)
     }
     private static func downsample(_ image: CGImage, blocks: CGFloat) -> CGImage? {
         let block = max(8, min(CGFloat(image.width), CGFloat(image.height)) / blocks)
