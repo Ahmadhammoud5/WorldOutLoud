@@ -125,7 +125,7 @@ Remove the trusted certificate from the phone when the project is over
 | "This address is not enabled for phone access" | You opened a different address than the one printed (for example another adapter's IP). Use the printed address, or `-LanIp`. |
 | Camera or microphone refused | iPhone: Settings › Safari › Camera / Microphone › Ask or Allow. Android: lock icon in the address bar › Permissions. Then press Start Camera again. |
 | "Connection lost" while walking | Uploads retry every 2 s for about 20 s, and you hear "I've lost the connection to the laptop". After that Live stops honestly; press Start Camera when back in Wi-Fi range. |
-| No sound on iPhone | Ringer/silent switch, volume, and Bluetooth output. Sound must start from a tap, so press Start Camera yourself. |
+| No sound on iPhone | Changed 2026-11-27 (not yet heard on the iPhone): voice clips (Kokoro/Piper) play through the Web Audio context that the Start Camera and Test sound taps unlock, then the shared audio element (accepted only if it actually plays), then the phone's own voice in the same language. Diagnostics shows which one played ("Web Audio", "audio element" or "device voice (fallback)"). If Safari still blocks sound, Live shows "The browser blocked the voice" with a **Turn sound on** button. Otherwise check volume, Bluetooth output and the ringer switch. |
 
 ## Security model (unchanged parts in bold)
 

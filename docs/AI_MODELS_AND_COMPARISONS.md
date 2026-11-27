@@ -2,6 +2,10 @@
 
 Status: 2026-11-15, branch `integration/full-system`.
 
+> **Update 2026-11-27:** since this report, English and French answers and warnings use **Kokoro-82M** (the natural
+> voice), the masks are an irreversible **blur** instead of grey boxes, and the language choice is limited to en/fr/ar.
+> The complete, current reference is [WORLDOUTLOUD_TECHNICAL_REFERENCE.md](WORLDOUTLOUD_TECHNICAL_REFERENCE.md).
+
 This report summarizes the measurements already recorded in this repository. No
 model was re-run to write it. Every number names its source document.
 
@@ -317,8 +321,12 @@ video, `PRIVACY.md` §8):
 | Option | Status | Notes | Decision |
 | --- | --- | --- | --- |
 | Browser / OS local voices | In use | English local voices on Windows; French/Arabic were missing on the test laptop | Preferred when a matching local voice exists |
-| **Piper 1.8** (siwis, kareem) | B, in use | Real local synthesis; Arabic diacritizer improves the round-trip WER from 61.2% to 28.6% | **Selected French/Arabic fallback** |
-| Kokoro 82M | R | No Arabic in the official list; another Torch path | Rejected (language coverage) |
+| **Piper 1.8** (siwis, kareem) | B, in use | Real local synthesis; Arabic diacritizer improves the round-trip WER from 61.2% to 28.6%. 0.12–0.5 s per sentence. The only free offline Arabic voice that fits the laptop | **Kept: Arabic, and the "classic" choice**; fallback when a device has no voice |
+| **Apple on-device voices, Enhanced/Premium** (iPhone app, 2026-11-26) | In use | Apple's neural voices for en/fr/ar: free, offline once downloaded in iOS Settings, no account, nothing sent anywhere, zero laptop CPU/GPU, already behind `AVSpeechSynthesizer`. The app used to take the *first* installed voice (could be Compact, Novelty or Eloquence = robotic); it now ranks Premium > Enhanced > Compact, never picks Novelty/Eloquence/Personal Voice automatically, prefers the user's region, and keeps the audio session between streamed sentences. Not listened to on a device in this session. | **Selected for the iPhone**; Piper only when no iOS voice exists for the language |
+| **Kokoro-82M int8** (af_heart, ff_siwis; 2026-11-26) | B, in use | Apache-2.0 weights, kokoro-onnx int8 export (MIT), 88 MB + 27 MB voices; no new Python packages (Piper's espeak-ng + ONNX Runtime). Authors' grades: af_heart **A** (best English voice), ff_siwis **B-** (only French voice); **no Arabic**. Laptop CPU, 4 threads: 0.4 s (short) to 0.85 s per 3.5 s sentence (int8 was as fast as fp32 at a third of the size); +~200 MB RAM; 0 GPU. End to end its first sentence started at 1.44–1.63 s vs 1.56 s with the device voice (later sentences are made while the first plays). Whisper round trip: same word error as the old voices. `tools/integration/make_voice_samples.py`. | **Selected "natural voice" for English and French answers** (web default; iPhone option) |
+| Chatterbox Multilingual (Resemble, MIT), Voxtral TTS (Mistral), Magpie TTS 357M (NVIDIA) | R (not installed) | Cover Arabic, but are GPU-class models: next to Qwen (4.7 GB) and Whisper on the 6 GB card they would push Qwen to the CPU (§7: a split Qwen took 15 s per answer); Chatterbox also watermarks output | Rejected (hardware) |
+| XTTS-v2 / F5-TTS (neural, GPU) | R (not installed) | Same GPU problem; released weights are for non-commercial use | Rejected |
+| ElevenLabs free tier | R | 10,000 credits/month (roughly 10 minutes of speech), no commercial licence, attribution required; cloud: answer text (which can contain read signs) leaves the laptop; account and API key | Rejected (privacy, quota, cost); not implemented |
 | Remote/cloud voices | — | — | Excluded (privacy, offline requirement) |
 
 ### 3.5 OCR

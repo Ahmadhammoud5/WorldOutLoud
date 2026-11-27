@@ -455,3 +455,27 @@ from bright but low-texture close frames, a flat-view cue, a two-frame looming r
 of 3.0 s or less) and before/after results are in [IPHONE_TEST_IMPROVEMENTS.md](IPHONE_TEST_IMPROVEMENTS.md) §1.
 Every frame's acknowledgement now carries `awareness.hazard` (including `why_silent`). Not validated
 on a physical phone.
+
+## Update 2026-11-26: walking questions and what happens next
+
+**Why a chair ahead was not mentioned.** Proactive named warnings need a forward camera, the central corridor, a
+floor object and proximity (floor contact in the bottom 12%, or measured approach), so a chair a few metres ahead
+is watched silently by design. A question was the way to hear about it, but "Is there anything in front of me?",
+"what's directly ahead?", "quelque chose devant moi" and "في شي قدامي" were not recognised as path questions (they
+went to the VLM as general questions), and the question zone required the base in the lower half of the view.
+
+**Now.** `intent.PATH` recognises these (en/fr/ar, Lebanese ق heard as ك); a plain "what is in front of me?" stays a
+general question. A path answer comes from the same-frame detections (no VLM guess) with the base anywhere below 40%
+of the view in the central band: "There's a chair directly ahead of you. Be careful." (side objects: "There's a chair
+ahead, on your left. It may be in your way."), plus at most one other object ("There's also a table on your right.").
+The named objects are passed to the live tracker (`AwarenessTracker.mention`): the unchanged chair is not announced
+again, and growth over frames with the camera measured steady says "Careful, you're getting closer to the chair."
+(new wording in all three languages). A turn or pan never counts as approach. Urgent rules are unchanged: the 100
+hazard scenarios give the same warnings as before apart from that wording.
+
+Real backend, synthetic camera sequences of one real living-room photo (hold → question → zoom toward it → pan), not a
+physical walk: English and French (automatic language) and Lebanese Arabic (Arabic selected): the answer named the
+chair straight ahead and the table on the right; no repeat while holding still; "getting closer to the chair" once
+during the approach, spoken with Kokoro af_heart / ff_siwis and Piper Arabic; no approach claim during the pan
+(foreground chairs brought into the path by the turn were announced at their new position). In automatic mode Whisper
+Base misheard the synthetic Lebanese question in one of two runs; with Arabic selected (Whisper Small) it was correct.

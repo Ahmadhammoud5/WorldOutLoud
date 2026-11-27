@@ -442,3 +442,227 @@ Phone-emulation profiles of the web app's own work (main thread busy 52.6% → 3
 14.9%), the preview and camera rate caps, and the Low Power Mode setting are in
 [IPHONE_TEST_IMPROVEMENTS.md](IPHONE_TEST_IMPROVEMENTS.md) §5. Median server analysis per frame rose from
 103 to 115 ms with the whole-view expansion estimate (§1).
+
+## 10. Spoken questions from the native iPhone app: why some were slow, and what changed (2026-11-26)
+
+**Setup.** Same laptop, mains power, Ollama `qwen3-vl:4b-instruct`, Whisper on the GPU, full backend (YOLO26n,
+privacy, OCR, PostgreSQL). `tools/integration/benchmark_spoken_latency.py` replays the **native app's** timeline
+in real time with its real requests: frames every 0.4 s at 960 px (sensor noise and hand shake per frame, so no
+two uploads are identical — identical bytes let Ollama's image cache hide the encoding cost), `/prepare` at speech
+start, `/prefetch` at pauses, the 1.0 s end-of-speech silence, then the streamed `/assistant/ask` with
+`speech=local`. 11 questions in English, French and Arabic (spoken by Windows/Piper voices, with real pauses),
+each about a new COCO scene except one follow-up; 2–3 rounds. "First sentence" = end of the user's speech → the
+first answer sentence on the phone; iOS speech starts ~0.1–0.3 s later (not measurable here).
+
+**Root cause of the slow answers.** The answers fell into two groups (before, n = 22):
+
+| Pre-encoded view used | n | First sentence | Qwen prefill |
+| --- | --- | --- | --- |
+| yes | 15 | 1.6–2.2 s | 0.12–0.24 s |
+| no | 7 | 2.7–3.0 s | 1.0–1.15 s |
+
+Six of the seven misses were questions with a pause early on ("Hey, … can you tell me what is in front of me
+right now?", "Dis-moi, …", "لو سمحت، …", "Okay, so … is there a chair …"). The native voice detector reported only
+the **first** pause of an utterance (`NativeVoiceActivity` never re-armed it; the web detector does). The view it
+pinned was more than 3 s old when the question arrived, so it was not used and Qwen encoded a new frame (+0.8–1.2 s).
+The seventh was a single-phrase Arabic question; why its pin was not used was not recorded (the `evidence_pin`
+diagnostic was added afterwards).
+
+**Changes.**
+1. iOS: the pause event is re-armed when speech resumes (web parity), at most one `/prefetch` per second.
+2. Server: a `/prefetch` that arrives while an earlier view is still being encoded re-pins the newest view as soon
+   as that encode ends (Ollama encodes one image at a time). Never after the question has reached the worker, so a
+   question never waits behind an encode it will not use. New diagnostic `evidence_pin`.
+3. iOS: the question is sent as soon as the recorder has finished its file, not at the next 200 ms monitor tick.
+4. iOS speech (answers stream sentence by sentence): the audio session is no longer torn down and reconfigured
+   between sentences — it lingers 0.4 s for the next one and yields at once to the microphone or a warning tone.
+   The server's sentence splitter no longer cuts after "Dr.", "No.", "M.", "e.g.", initials or inside a quoted sign.
+
+Nothing was shortened: same prompt, model, image size, token limits, end-of-speech silence and freshness rule.
+
+**Before / after** (first sentence after end of speech; same harness, machine and questions):
+
+| Run | n | Median | p90 | Max | Pre-encoded view used |
+| --- | --- | --- | --- | --- | --- |
+| Before (committed code) | 22 | 1.97 s | 2.75 s | 3.02 s | 15/22 |
+| — questions with an early pause | 8 | 2.68 s | 2.84 s | 3.02 s | 2/8 |
+| After, all changes (incl. face blur) | 33 | **1.83 s** | **2.16 s** | **2.29 s** | **33/33** |
+| — questions with an early pause | 12 | **1.84 s** | 2.00 s | 2.16 s | 12/12 |
+
+Stages after (median / p90 / max): Whisper 0.26 / 0.36 / 0.58 s; Qwen prefill 0.19 / 0.23 / 0.25 s (before
+0.22 / 1.08 / 1.15); Qwen first token 0.28 / 0.51 / 0.66 s; Qwen total 0.50 / 0.81 / 0.98 s (before 0.63 / 1.52 /
+1.63); server total 0.81 / 1.13 / 1.26 s (before 0.93 / 1.72 / 1.91). Includes the 1.0 s end-of-speech wait and
+~0.02 s for the recorder to finish (before: ~0.1 s average for the monitor tick). Frame round trip 122 → 120 ms.
+
+**Other causes checked.**
+- *Language switch, question 0.5 s later* (`--switch-test 4`, en ↔ ar): Whisper Base ↔ Arabic Small is swapped
+  inside the switch request (2.3–4.5 s while the app says "Changing language…"); no question loaded a model
+  itself (Whisper 0.23–0.80 s, at most 0.44 s waiting for the warm-up). One earlier run had a 9.1 s Arabic
+  transcription followed by a 3.7 s prefill; it did not reproduce in 3 later runs (likely the Small model read
+  from disk under RAM pressure — free RAM was 2.6 GB). Watch Diagnostics → "Last spoken reply".
+- *First minute after Start Live:* one after-run had first-round answers of 2.3–3.7 s with the view pre-encoded
+  (slower generation while start-up warm-ups, OCR and the detector load the machine); the final run did not.
+- *Piper* is not on the iPhone path when an iOS voice exists. Measured here: 0.12–0.20 s per sentence warm,
+  2.3–3.1 s for the first sentence after a French ↔ Arabic change (one Piper voice is loaded at a time).
+- Not the cause in these runs: GPU split (Qwen 100% on the GPU for every question) or a CPU fallback of Whisper
+  (always on the GPU).
+
+**Remaining bottlenecks.** The 1.0 s end-of-speech silence (unchanged: shorter cuts people off), Whisper
+0.2–0.6 s, and Qwen generation for long descriptions. Not measured: Wi-Fi upload from a real iPhone, the iOS
+voice start time, a physical camera.
+
+**Run it:** start a backend with a throwaway key (`WOL_TEST_KEY`, port 8453, same environment as
+`start-worldoutloud.ps1`), then
+`python -m tools.integration.benchmark_spoken_latency --rounds 3 --pause-policy every --tick 0.02 --label after`
+(`--pause-policy first --tick 0.1` reproduces the old app). Results: ignored `data/audit/latency/`.
+
+## 11. Arabic questions answered in English, and the natural voice (2026-11-26, later)
+
+**Root cause (measured).** With *Detect my spoken language automatically* on (no `language_hint`), the answer
+language was Whisper's own pick among ~99 languages. `tools/integration/evaluate_language_id.py` (Whisper Base, 10
+short Lebanese questions spoken by Piper's Arabic voice, 24 FLEURS Arabic clips, 12 English/French questions):
+Whisper detected **3/10 Lebanese questions as Latin, Spanish or Portuguese** — "شو في قدامي؟" became Latin "She offered
+pedami." For such a language there was no Arabic directive, no per-sentence check and no correction (they exist only
+for en/fr/ar), so Qwen answered in English and the English sentences were spoken. With Arabic selected and automatic
+detection off, answers were already Arabic (80/80 earlier, `arabic-consistency-*`).
+
+**Fix.**
+1. Automatic mode (`backend/speech/transcriber.py` `choose_language`, opt-in via `allowed=`): only en/fr/ar; text in
+   Arabic letters means Arabic; otherwise Whisper's probabilities for the three, with the session's selected language
+   weighted 3x as a tie-breaker. When the choice differs from Whisper's, the audio is transcribed once more in it.
+   Measured: Lebanese 10/10 with Arabic selected (7/10 before), FLEURS 24/24, English 8/8, French 4/4 (unchanged).
+2. The answer language can no longer be anything but en/fr/ar (`EvidenceVision.answer`): otherwise the selected
+   session language applies, so the directive, the per-sentence check and the text-only rewrite always run.
+3. The Arabic directive asks for simple, natural spoken Arabic, Lebanese when the question is Lebanese.
+   Real Qwen, 40 answers (`evaluate_arabic_consistency --label dialect`): **40/40 Arabic throughout, 0 non-Arabic
+   sentences released to speech**, English bottle/door text quoted exactly; median 0.55 s (0.77 s before).
+
+**End to end** (`tools/integration/check_language_voice_e2e.py`, real backend and models; every returned WAV is
+transcribed back by Whisper): **11/11** — Lebanese questions in automatic mode, Arabic selected with a multi-sentence
+description, an Arabic question about an English bottle label, EN → AR → EN → AR switching and the remembered label
+after switching; text, streamed sentences and audio all in the expected language.
+
+**Natural voice latency** (same run; first sentence after the question reached the server): English with Kokoro
+1.44–1.63 s vs 1.56 s with the device voice. Before the background warm-up the first Kokoro answer of a session took
+6.1 s (model loading); it is now loaded when a session starts or switches to English/French (~200 MB RAM). Kokoro
+inference runs outside the speech lock, so Piper warnings never queue behind an answer sentence.
+
+**Not verified here:** real Lebanese speakers (the Arabic questions were spoken by Piper), audible playback on the
+phone, Apple's Arabic voice. Note: "شو مكتوب عالقنينة؟" (present tense) is routed to visual memory by the existing
+intent rules; when the label had not been read yet the (Arabic) answer was "I don't remember reading that" —
+memory routing was not changed in this task.
+
+## 12. French answered in English; the natural voice for warnings and notices (2026-11-26, later)
+
+**Root cause (French).** In automatic mode the §11 rule weighted the language selected in Settings 3x against
+Whisper's own probabilities. With English selected, a moderately confident French detection (e.g. fr 0.45, en
+0.25 → 0.75) lost to English, and Qwen answered in English. The flaw was the order of evidence, not French: what the
+person actually said could be outvoted by a setting.
+
+**Fix (all three languages, `choose_language`):** Arabic letters → Arabic; a transcript that reads clearly as
+French or English (`language.written_language`, the existing function-word check) → that language; a confident
+Whisper detection (≥ 0.5) → that language; only then the selected language breaks the tie. The existing directive,
+per-sentence check and text-only rewrite then work as before. Measured (`evaluate_language_id`, Whisper Base):
+French 14/14 and English 8/8 with English, French or Arabic selected; Lebanese Arabic 10/10 with Arabic selected and
+8/10 with English or French selected in automatic mode (Whisper hears those two short clips as Latin/Spanish:
+nothing in the audio decides; decoding in each language and comparing log-probabilities fixed only 1 of 2 and was
+not kept). End to end (`check_language_voice_e2e --french`, real backend; text, streamed sentences and the Kokoro
+audio transcribed back): **10/10** — the reported case (French question, English session, automatic), after
+English questions, French selected, a multi-sentence description, EN → FR → AR → FR.
+
+**Natural voice for every server-made phrase.** Before, only answers used Kokoro; obstacle warnings, limited-view
+and session notices and the sound test used the browser's voice (Windows SAPI for English) or Piper, and the iPhone
+used its own voice for them. Now, with *Natural voice* on (web) or the laptop voice chosen (iPhone), all of them use
+Kokoro (English, French); Arabic keeps the device voice or Piper. Warnings stay fast:
+
+* every fixed warning/notice text (110 per language: every object × position, "closer", near/surface warnings,
+  notices) is synthesized once and kept on disk (ignored `data/runtime/voice-cache`, 33 MB; no user data —
+  `tools/integration/prepare_natural_warnings.py`, or automatically in the background when a session starts);
+* a new phrase starts synthesizing the moment the alert is created (enqueued by the frame worker, urgent before any
+  background work; background work pauses while the user asks or listens);
+* the warning tone still plays at once; the words follow; there is no fallback to the old voice on the web (on the
+  iPhone, Apple's voice if the laptop phrase does not arrive within 6 s).
+
+| Alert received → natural audio ready (`check_warning_voice`) | Result |
+| --- | --- |
+| Cached phrase (every fixed warning after the first session) | **5–7 ms** (en, fr) |
+| Brand-new phrase, empty cache, background pre-generation running | 1.64 s (first one); following phrases 7 ms |
+| Old server voice (Piper, fr) for comparison | 5 ms cached, 135 ms new, 2.9 s first use |
+| Kokoro synthesis of one warning phrase | 0.78–0.83 s median (max 2.3 s); served from disk < 1 ms |
+| Frame round trip (approach scenario) | 135–137 ms vs 137 ms without speech; 152 ms only while the one-time pre-generation runs |
+| Spoken questions (2 rounds, Kokoro loaded) | first sentence 1.90 s median (1.83 s before), Whisper 0.25 s (0.26), prefill 0.185 s (0.185) |
+
+Not measured here: audible playback in Safari/iPhone, the iOS build.
+
+## 13. Phone camera, mixed languages, detection and distance (2026-11-26, phone test)
+
+**Lebanese answered in English with "understand several languages".** The phone sends no language hint; the session
+language (English) was the tie-breaker. Whisper Base heard "شو في قدامي؟" as Latin ("She offered pedami.":
+la 0.133, ar 0.131, fr 0.073, en 0.061) and the 3x tie-breaker made English (0.18) win. New step in `choose_language`,
+after the Arabic-letter and written-language checks: when Whisper names a language WorldOutLoud does not answer in
+and English and French are both below 0.2, the more likely of French and Arabic is chosen, never the session
+language. English is excluded because noisy English questions were never named another language; French is (it is
+often heard as Spanish/Italian). Measured on the same clips with Whisper Base (`evaluate_language_id` samples, each
+with English, French and Arabic as session language; noise added at 10 and 5 dB SNR):
+
+| Decisions correct | Before | After |
+| --- | --- | --- |
+| Lebanese questions, clean | 26/30 | **30/30** |
+| Lebanese, 10 dB / 5 dB noise | 18/30 / 12/30 | **25/30 / 21/30** |
+| French questions, clean / 10 dB / 5 dB | 30/30 / 26/30 / 25/30 | **30/30 / 30/30 / 30/30** |
+| English questions (clean + noise) | 106/108 | 107/108 |
+| FLEURS Arabic read speech | 72/72 | 72/72 |
+| **Total** | 315/360 | **345/360** |
+
+End to end on a real backend (`check_language_voice_e2e --mixed`: one English session, no hint, natural voice; text,
+streamed sentences and audio transcribed back): **14/14** — AR→EN→AR, FR→EN→AR, EN→FR→AR→FR, four Lebanese in a row;
+first sentence 1.47–1.92 s. Questions are synthetic voices (Piper Arabic/French, Windows English), not real people.
+
+**Black phone camera.** Backend measured healthy: the first redacted preview comes with the first or second frame
+of a new session (the first frame of a cold server may get "busy" 429, which the app drops), ~90 ms per frame. One
+real backend failure mode: a frame more than 2 s ahead / 10 s behind the laptop's clock was rejected (422) and the
+app stops the camera; this laptop's Windows clock was never synchronised (`w32tm`: Local CMOS Clock, 1.2 s off).
+Now the first frame of a session measures the difference (up to 600 s, `SessionWorker.clock_offset`); later frames
+are checked as before. Measured with ±45 s: 12/12 frames and previews (before: every frame 422). Phone-side causes the
+backend cannot fix are listed in the 2026-11-26 report (hidden 1-px video element, muted camera track).
+
+**Object detection.** No regression: detection, privacy and awareness code is unchanged since 684e6cb; the 100 hazard
+scenarios (`evaluate_hazards`) give exactly the warnings of 2026-11-22. Fast path (YOLO26n + YuNet + pose, 40
+COCO frames at 960 px): 61 ms median alone, 75 ms while Kokoro synthesizes (p90 85 → 90 ms), identical 159 boxes.
+Alert → natural audio 5–7 ms. RF-DETR Nano was already measured 2.5x slower with more false close-up people (§3.1 of
+AI_MODELS_AND_COMPARISONS.md); not re-added.
+
+**Distance.** Not announced in metres: no calibrated camera height/field of view or measured ground truth exists.
+Time to contact (view expansion) is the validated cue: 26 looming warnings in the scenarios measured 10% median
+error (max 22%) against the true time to contact, but on synthetic zoom sequences, and metres would also need the
+walking speed. Warnings keep relative wording ("very close", "close ahead", "getting closer").
+
+## 14. Stabilization after the iPhone test (2026-11-27)
+
+**Audio (web).** English/French were silent on the paired iPhone while Arabic worked: Arabic used Safari's own speech
+voice (no Kokoro Arabic), English/French used Kokoro WAV through an audio element. Clips now play through the Web Audio
+context the Start tap resumes (`audioOutput.playOnContext`), else the shared element (accepted only if its time
+advances), else the device voice in the same language (`withDeviceVoice`, only if no clip sound started). Not yet
+heard on an iPhone; the backend delivered valid WAV over the LAN pairing in all three languages.
+
+**Warnings while speaking (web).** Every named warning had priority 'high', so every warning counted as urgent: it cut
+into the question after 1 s, interrupted answers, and up to 3 held warnings were spoken in a row. Now
+(`services/warningPolicy.ts`): urgent = approach, looming or something filling the view; only approach/looming may cut
+into a question; no tone while the user speaks otherwise; after the question at most one warning from the last 4 s.
+
+**Repetition (backend, `awareness.py`).** Real backend, simulated phone streams of one room photo (30 s each): stationary
+chair 2 → 2 warning events, strong shake with dropouts 3 → 2, something close coming and going 4 → 3. The same named
+warning (object and direction) is not repeated within 20 s when its track is re-created; "something is very close"
+within 3 s of a named warning straight ahead is not said. Hazard scenarios: 97/100 identical; the 3 changes are a dog
+announced twice in a pan and two "very close" restatements; every looming "something is close ahead" (time to contact
+about 2 s) is kept.
+
+**Languages.** Mixed Lebanese questions ("شو في on my right?", "وين الـ door؟") are Arabic; in automatic mode warnings
+and notices follow the last question whose own words established its language. Real backend, synthetic speech (Piper
+Arabic/French, Windows English), one automatic session: 24/24 answers in the right language (text, streamed sentences,
+audio): the 5-question scenario, EN>AR>FR>EN, AR>EN>AR>FR, FR>AR>FR>EN, Lebanese x4, French x3; first sentence
+1.5–2.7 s. Whisper Base transcribes synthetic Lebanese loosely ("في كرسي قدامي" → "فيكرسي في دامي").
+
+**Face masks.** The original grey-square code (HEAD) masked more, not less, on the same frames (fans 17 vs 9 of 96,
+objects 28 vs 21 of 135). The blur's soft edge (15% of the box outside it) made each mask cover 1.39x the detected box;
+at 5% it is 1.11x (outside the boxes 0.46x → 0.16x, 60 WIDER photos). The boxes themselves are always fully blurred.

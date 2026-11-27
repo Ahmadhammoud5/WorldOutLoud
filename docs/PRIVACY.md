@@ -42,9 +42,11 @@ Not covered:
    no extra model is needed.
 3. **Small people.** For a person under 100 px tall without head keypoints, the
    top of the box (the head area) is masked.
-4. **Masking.** Solid grey (110,110,110) rectangles; no cosmetic blur. Only face
-   and head regions are masked, so nearby signs stay readable. A face next to a
-   door sign was verified end to end (§4).
+4. **Masking.** Since 2026-11-26 an irreversible privacy blur (§10): each face or
+   head region keeps at most 4 × 4 colour averages, smoothly enlarged, with a soft
+   fade outside the box only. Solid grey (110,110,110) is the fallback if a region
+   cannot be blurred. Only face and head regions are masked, so nearby signs stay
+   readable. A face next to a door sign was verified end to end (§4, with grey masks).
 5. **Fail closed.** Any detector or encoding error raises `PrivacyError`. That
    frame is then:
    - not stored and not sent to OCR;
@@ -397,3 +399,117 @@ known small-face limit (§3, §6), exposed by which frame was stored, not a chan
 **Limits.** Photos and synthetic video only; no physical room test with people and household
 objects in this session. Tiny faces in crowds remain the weakest case for stored images. The
 supervised check in `PRODUCT_ACCEPTANCE.md` still applies.
+
+## 10. Natural privacy blur instead of grey boxes (2026-11-26)
+
+**What changed.** The same regions as before (§2: YuNet faces, pose heads, small-person bands; nothing about
+*which* areas are masked changed) are now blurred instead of filled with grey, everywhere a mask was applied:
+
+| Place | Code |
+| --- | --- |
+| Stored, served, OCR, Qwen and server-preview images | `backend/integration/privacy.py` `blur_regions` |
+| iPhone smooth preview (Apple Vision faces + server regions) | `mobile/WorldOutLoud/Live/SmoothPreview.swift` `privacyBlur` |
+| Browser smooth preview (BlazeFace + server regions) | `web/dashboard/src/services/smoothPreview.ts` `blurBox` |
+
+**Why it is irreversible, not cosmetic.** Inside each box only a smooth enlargement of at most 4 × 4 area
+averages of that box remains (`BLUR_CELLS = 4` across its longer side). A face — the inner ~2/3 of a YuNet box
+after its 25% margins — keeps fewer than 3 averages across. Detail that is not in the averages cannot be
+restored by any deblurring. A soft fade (15% of the box) lies **outside** the box only; the box itself is always
+fully replaced. Boxes that overlap read the already blurred pixels, so a small box never re-exposes finer detail
+of a larger one. The fast-turn "mosaic" of the previews keeps the same 16 blocks, now smoothly enlarged.
+
+**Fail closed, unchanged.** A detector error still refuses the frame (§2.5). If blurring a region fails, that
+region gets the solid grey fill. The previews keep their rules (§7–8): a detector error shows the last protected
+frame or grey; stale server regions stop the preview. The Qwen prompt now says faces are "deliberately blurred".
+
+**Strength, measured** (`tools/integration/evaluate_face_blur.py`, real YuNet + pose, 300 WIDER validation
+images, 4,398 masked regions). A structural proxy — no face recognition is run, by design: does YuNet (threshold
+0.3) still find a "face" inside a blurred region?
+
+| Cells across a region | Regions where YuNet still finds a face | Fine detail left in faces ≥ 32 px (median / p95 of original) |
+| --- | --- | --- |
+| Solid grey (before) | 5 / 4,398 (0.1%) | — |
+| 6 | 768 (17.5%) | 4% / 9% |
+| 5 | 578 (13.1%) | 3% / 8% |
+| **4 (chosen)** | **388 (8.8%)** | **3% / 7%** |
+| 3 | 248 (5.6%) | 3% / 6% |
+
+What YuNet still finds is a skin-coloured oval with a darker top (hair): presence, not identity. 4 cells halves
+the 6-cell rate; 4-cell samples were checked by eye and look like a natural heavy blur (3 cells was measured but
+not inspected visually). `BLUR_CELLS` is one constant if the team prefers 3.
+
+**End to end** (`tools/integration/check_blur_e2e.py`: 40 WIDER photos uploaded through the real frame API and
+models; the preview copy the backend returned was compared with the original): **134/134** masked faces of 24 px
+or more had their fine detail removed (≤ 25% of the original's spread left, no correlation with it), including
+**21/21 at the frame edge** and every frame with several faces. Below 24 px (crowds with 500–1,200 regions in a
+480 px preview) the check cannot separate 4 averages from the face itself; those faces are not identifiable.
+Stored copies were not selected by memory in that run; they are the same redacted array (unit tests check them).
+
+**Cost.** Masking step on WIDER photos: blur 7 ms median, 50 ms p95, 140 ms worst (crowds with hundreds of
+regions), vs 0.4 ms for grey. A first version that blurred at full resolution took up to 6.2 s on crowds and was
+replaced by smoothing at 8 px per cell. Live frame round trip in the spoken-latency runs: 122 ms before, 120 ms
+with blur. iPhone preview cost was not measured (no device here): per box one 4 × 4 thumbnail and a ≤ 64 × 64
+fade mask; the whole-frame snapshot is retaken only when boxes overlap.
+
+**Audit tools updated.** `verify_local --privacy-audit` and `evaluate_preview_masks.py` counted *grey* pixels.
+They now count a region as masked when its fine detail is gone (blurred or grey). Thresholds were set
+conservatively: 93% of blurred faces count as protected and 1.4% of unblurred faces would, so the audit
+under-reports rather than over-reports protection. The full Chrome preview audit (§8) was **not** re-run.
+
+**Not verified here:** the iPhone build and preview (no Xcode on this Windows laptop), a physical camera, real
+people. The supervised check in `PRODUCT_ACCEPTANCE.md` still applies; expect blurred faces where it says grey.
+
+## 11. Animals and symbols were blurred (2026-11-26, phone test)
+
+**Where the false blurs come from.** The phone preview draws the server's regions plus its own on-device detector
+(web BlazeFace at ≥ 0.75; iOS Vision). After the §8 fix, the remaining false masks in the preview were the server's
+YuNet regions (§8 table), so the fix is on the server. Attribution on the object hard negatives (same model outputs):
+small weak YuNet detections that are always masked (27 regions: wheels, buttons, manholes, doorknobs), confident
+YuNet "faces" (12) and pose heads (9). On dog/cat photos the object check of §9 did not apply: animals were not in
+its class list, and the pose model's "person" on an animal produced a head mask.
+
+**Change (`privacy.py`).** Dog, cat, bird and teddy bear join `OBJECT_VETO_CLASSES` (same rule: only a face with no
+person box or head keypoints around it); a pose head whose pose box lies inside such an animal, with no detector person
+there, is not masked (`pose_head_on_animal` candidate). Horses, cows and elephants are left out: a rider's face lies
+inside them (2 real faces lost when they were included). `SMALL_WEAK_SCORE` stays 0.3: raising it to 0.4 removed 6 of
+28 object photos with a false mask but left 80 more small real faces (16-31 px) unprotected (86.2% → 84.1%).
+
+| Same raw outputs (YuNet ≥ 0.3, pose, YOLO26n) | Before | After |
+| --- | --- | --- |
+| WIDER real faces ≥ 32 px protected (1,200 images) | 4196/4372 (96.0%) | 4195/4372 (96.0%) |
+| Profile / heavily occluded ≥ 32 px | 274/310 / 479/561 | unchanged |
+| Faces 16–31 px | 3234/3750 (86.2%) | unchanged |
+| Animal, animal drawing, logo, emoji, round-sign photos without people (30): with a false blur | 4 (4.2% of area) | **2 (0.8%)** |
+| Object hard negatives (135) / face-like artworks (20) | 28 / 10 photos | unchanged |
+
+The lost real face: a face inside a detected dog's box with no person detected. Still false: confident YuNet "faces"
+on some round objects, cartoons and masks; removing them would expose real faces. The 30 photos are openly licensed
+Commons images (ignored `data/audit/face-negatives`, `fetch_commons_samples --set face-negatives`) plus existing
+animal photos. The on-device preview detectors were not re-measured on them.
+
+## 12. A fan was blurred (2026-11-27, phone test)
+
+**Which detector.** Still photos of fans are not the problem: on 4 electric and 12 ceiling fans the server masked one
+(a small weak YuNet "face") and the web preview's BlazeFace none at its 0.75 threshold (run in Chrome on the same
+photos at 960 px; also 2/80 round objects, 0/16 fans). Under phone conditions (camera shake 9-31 px, fan farther away)
+the server masked 17 of 96 fan frames, mostly through **YOLO26n-pose**: a low-confidence pose "person" (0.2-0.4) on
+the hub and blades with plausible head keypoints became a head mask, and also "corroborated" weak YuNet faces nearby.
+The obstacle detector saw no person in any of them. YuNet's own landmarks were tried as a filter and rejected: they are
+face-shaped on plates and fans too (32/33 non-human weak detections passed a geometric check).
+
+**Change.** `POSE_ALONE = 0.4`: a pose person that no detector person (≥ PERSON_HINT) overlaps counts as human
+evidence (head mask, face corroboration) only from confidence 0.4.
+
+| Same model outputs | Before (§11) | After |
+| --- | --- | --- |
+| Fan frames with a false mask (shaken / farther, 96) | 17 | **9** |
+| Object hard negatives with a false mask (135) | 28 | **21** |
+| WIDER faces ≥ 32 px protected | 4195/4372 | 4188/4372 (−7, 95.8%) |
+| Profile / heavy occlusion ≥ 32 px | 274/310 / 479/561 | 273/310 / 478/561 |
+| Faces 16–31 px | 3234/3750 | 3228/3750 |
+
+0.5 and 0.6 removed slightly more fan masks (9 and 7) but lost 11 faces ≥ 32 px. Still masked on fans: confident pose
+people (0.46-0.69), confident YuNet faces and small weak ones; removing them would expose real faces. The processed
+images were inspected (before/after sheets; real crowd, profile and occluded faces still blurred). A mask on a fan can
+also come from the preview carrying the previous checked frame's regions while the camera moves (§8); Diagnostics →
+"Show mask sources" names the source of every mask on screen.

@@ -11,6 +11,11 @@ single-image backend is preserved. An opt-in session API connects Mira's
 pipeline/PostgreSQL, Karim's OCR and real dashboard/iPhone transport adapters.
 This work awaits model/device acceptance; a physical end-to-end demo is unverified.
 
+**Presentation and teammates (2026-11-27, branch `feature/ios-privacy-voice-performance`):**
+[technical reference](docs/WORLDOUTLOUD_TECHNICAL_REFERENCE.md) (every technology, decision and measurement),
+[presentation defence guide](docs/PRESENTATION_DEFENSE_GUIDE.md) and the
+[iOS update guide for Karim](docs/IOS_UPDATE_GUIDE.md).
+
 Start with the [first-demo guide](docs/INTEGRATION_GUIDE.md), the
 [shared API contract](docs/ASSISTANT_API.md), and the
 [integration results and blockers](docs/INTEGRATION_REPORT.md).
@@ -63,7 +68,9 @@ The original PDF file is not checked into this repository.
 
 Optional bonuses include unsolicited warnings and preprocessing to improve
 blurry/dark images. Mira rejects blur and enhances darkness with CLAHE. Unsolicited
-warnings are not implemented; all answers must obey the evidence and safety limits.
+obstacle warnings are implemented in the integration backend (`backend/integration/awareness.py`,
+[OBSTACLE_AWARENESS.md](docs/OBSTACLE_AWARENESS.md)); all answers and warnings must obey the
+evidence and safety limits and never claim a path is safe.
 
 ## Architecture and data flow
 
@@ -111,7 +118,9 @@ establish current surroundings. See the shared API contract for exact limits.
 | Computer vision | OpenCV | Mira's selection/dedup/quality/CLAHE reused by ingestion |
 | Object detection | YOLO26n versus RF-DETR Nano | Both wrappers/evaluator implemented; streaming uses YOLO on CPU; local weights absent here |
 | Text recognition | PaddleOCR | Karim's extractor/evidence converter wired to storage; isolated-runtime adapter; Windows model acceptance pending |
-| Visual memory/retrieval | PostgreSQL 17 | Mira's structured object/text/time search reused within session scope; semantic search unimplemented |
+| Visual memory/retrieval | PostgreSQL 17 | Mira's structured object/text/time search reused within session scope; sign events with multilingual-E5 semantic ranking in `backend/integration/memory.py` (Mira's OpenCLIP search stays disabled) |
+| Face privacy | OpenCV YuNet + YOLO26n-pose, irreversible blur | Fail closed before storage/OCR/Qwen ([PRIVACY.md](docs/PRIVACY.md)) |
+| Answer voices | Kokoro-82M (en/fr), Piper (ar/fr), device voices | Laptop CPU; [PERFORMANCE.md](docs/PERFORMANCE.md) §11–14 |
 | Mobile UI | SwiftUI iPhone app and native device text-to-speech | Karim's camera/voice/TTS and local mock acceptance; new HTTPS adapter awaits Xcode/device testing |
 | Web UI | React + TypeScript + Vite dashboard | Preserved fixture views plus authorized real live/history/evidence/Q&A workspace; browser/device acceptance pending |
 
@@ -214,6 +223,16 @@ not need them. Check your installed resources before downloading anything.
   .\.venv\Scripts\hf.exe download Systran/faster-whisper-base model.bin config.json tokenizer.json vocabulary.txt --local-dir models/whisper-base
   ```
 
+- **Arabic speech (optional):** the same command with `Systran/faster-whisper-small`
+  and `--local-dir models/whisper-small`.
+- **Privacy, pose, door and memory models:** `.\.venv\Scripts\python.exe -m
+  tools.integration.provision_assistive_models` (YuNet, YOLO26n-pose, YOLOE, multilingual-E5,
+  browser BlazeFace; run `npm ci` in `web/dashboard` first). Face privacy is required by the
+  integration backend.
+- **Voices:** install the Piper runtime with `.\.venv\Scripts\python.exe -m pip install
+  --target data/runtime/tts --no-deps --only-binary=:all: piper-tts==1.8.0 pathvalidate==3.3.1`,
+  then `.\.venv\Scripts\python.exe -m tools.integration.provision_speech` (Piper fr/ar and
+  Kokoro en/fr; `--skip-kokoro` for Piper only). See [LOCAL_SPEECH.md](docs/LOCAL_SPEECH.md).
 - **Detection/OCR (local application only):** `.\.venv\Scripts\python.exe -m
   tools.integration.provision_models` fetches official `yolo26n.pt` and PP-OCRv5
   exports once, never overwriting existing files. Runtimes go in ignored

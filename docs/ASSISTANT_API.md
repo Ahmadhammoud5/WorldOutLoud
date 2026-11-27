@@ -76,7 +76,7 @@ unavailable after five seconds. No request audio is persisted. Responses use
 | --- | --- |
 | `image` | Actual JPEG bytes, MIME `image/jpeg`, <=10 MiB and <=20 MP; upright pixel orientation. EXIF is normalized before processing. |
 | `sequence` | Integer 0..9007199254740991, strictly increasing per session; gaps are allowed. |
-| `sampled_at` | Finite Unix seconds at client sampling receipt: the phone's `CameraFrame.receivedAt`, or desktop JPEG draw time, **not verified exposure time**. Strictly increasing, within 10 seconds past / 2 seconds future of server time. Synchronize clocks. |
+| `sampled_at` | Finite Unix seconds at client sampling receipt: the phone's `CameraFrame.receivedAt`, or desktop JPEG draw time, **not verified exposure time**. Strictly increasing, within 10 seconds past / 2 seconds future of server time. If the session's FIRST frame is outside that window but within 600 s (phone and laptop clocks disagree), the difference is measured once and later frames are converted and checked against the same window; the acknowledgment then carries `clock_offset_s` (seconds added) and still echoes the client's own `sampled_at`. Synchronize clocks anyway. |
 
 Whole multipart bodies, including chunked bodies, are bounded to 21 MiB. The
 receiver validates and offloads normalization, OpenCV, detection, OCR and SQL to
@@ -184,7 +184,18 @@ Success preserves all existing assistant fields and adds `evidence_mode`, nullab
 `frame_id` (null when a live frame was used but not kept in memory), nullable
 `sampled_at` (capture time), and additive provenance: `evidence_source`
 (`live`/`stored`/`snapshot`), `evidence_age_seconds` at retrieval, `frame_sequence`
-and `perception` (`objects`, `ocr_text`, `detector` of exactly that frame, or null). The response/question history retains the original
+and `perception` (`objects`, `ocr_text`, `detector` of exactly that frame, or null). Additive (2026-11-26):
+Speech (2026-11-26, additive): the streamed ask accepts `speech=natural` (the laptop's natural voice: Kokoro for
+English/French, Piper for any other language); session status adds `speech_natural_voices` (languages Kokoro speaks);
+`POST /sessions/{id}/speech` accepts `voice: "piper" | "natural"` (default `piper`, unchanged); with `natural`,
+alerts and fixed phrases come from a pre-generated cache (503 if not ready within 4 s: the client has played the
+warning tone) and phrases `connection_lost`/`connection_restored` exist so a client can keep them for offline use. Without
+`language_hint`, the spoken and answer language is chosen among en/fr/ar only, with the session language as the
+tie-breaker (`docs/PERFORMANCE.md` §11); the legacy `/transcribe` is unchanged.
+`evidence_pin` says whether the view pinned by `POST /sessions/{id}/prefetch` was answered from —
+`"used"`, `"none"` (no pause reported) or `"expired (N s old)"` (older than the 3 s limit); diagnostics only.
+`/prefetch` sent while an earlier pin is still being encoded now re-pins the newest view once that encode
+finishes (still one encode at a time; never after the question has arrived). The response/question history retains the original
 untranslated question. Trusted temporal context is added for VLM answering while
 the shared safety/language prompt remains unchanged. This is prompt context, not
 a guarantee of model compliance. Permission/expiry is checked again before saving
@@ -375,7 +386,9 @@ design and measurements are in `docs/OBSTACLE_AWARENESS.md`.
 `docs/PRIVACY.md`, `docs/OBSTACLE_AWARENESS.md` and `docs/VISUAL_MEMORY.md`.
 
 - **Face privacy (all session frames).** Every `POST /sessions/{id}/frames` image is
-  face-redacted (OpenCV YuNet + YOLO26n-pose head keypoints, solid grey masks) on the
+  face-redacted (OpenCV YuNet + YOLO26n-pose head keypoints; since 2026-11-26 an irreversible
+  privacy blur — each region keeps at most 4 × 4 colour averages, solid grey only as a fallback;
+  `docs/PRIVACY.md` §10) on the
   worker before it is stored, kept as the live/current frame, read by OCR, returned
   by `/frames/{fid}/image` or `/live`, or sent to Qwen. Snapshot questions
   (`/sessions/{id}/assistant/ask` with `image`) and, when integration is enabled,
