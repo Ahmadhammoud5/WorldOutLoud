@@ -677,3 +677,45 @@ job at a time, deferred while live work runs). The before/after measurements are
 - save step +6–10 ms;
 - 0 GPU memory;
 - the text encoder (+128 MB) is loaded only for appearance questions.
+
+## 16. Answer language follows each question (2026-11-28)
+
+**Reported.** In automatic mode the answer was sometimes in another language than the question, or stayed in the
+language of an earlier question.
+
+**Pipeline traced** (microphone → Whisper → `choose_language` → answer language → Qwen directive → per-sentence check →
+voice). Nothing carries a language from one question to the next: the web page and the iPhone app send no hint in
+automatic mode and never change the session language themselves; Whisper runs without previous-text conditioning;
+Qwen requests are stateless and the recent-turn context keeps only turns answered in the new language; streamed
+sentences and the voice are tagged with the chosen language, and the page and the app pick a voice by that tag. The
+two places where another language can win are both in `choose_language`, in automatic mode:
+
+1. **Bug (fixed):** the single-quote pattern meant for quoted sign text (`'EXIT'`) also matched French elisions, so
+   "Qu'est-ce que j'ai vu tout à l'heure ?" lost "est-ce que j'" and no longer read as French. Its words could then not
+   decide, and when Whisper was unsure the selected session language (×3 tie-break) did. The same pattern removed words
+   from English contractions in the per-sentence answer check. Quotes now count only outside words.
+2. **Whisper Base's own detection on short or accented speech.** Measured offline (Whisper Base, CPU; 428 clips: the
+   reported questions and variants in English, French and Lebanese Arabic with Windows, Kokoro and Piper voices, clean,
+   10 dB noise, ±12% speed and telephone band; earlier FLEURS/Lebanese/latency clips; each with en, fr and ar as the
+   session language): 1166/1284 decisions correct. With natural voices 1030/1044; the errors are almost all in
+   artificially accented clips (French spoken with an English voice and the reverse): 136/240. Only 7 of 428 clips
+   depended on the session language at all. Alternatives measured on the same clips and **not** adopted: picking English
+   in the "unsupported language" step (1157), a lower tie-break weight (×1–×2: 1161–1165), re-decoding in each
+   candidate language and keeping the most coherent or most probable transcript (1094–1167; the best gained one
+   decision but got 45 natural French decisions wrong: a looping Arabic decode scores a better log-probability than
+   the right French one, as found earlier).
+
+**Diagnostics.** Each automatic answer now reports Whisper's own detection, its en/fr/ar probabilities, the chosen
+language and whether the audio was decoded again (`speech_language_detection`, ASSISTANT_API.md).
+
+**End to end** (`check_language_voice_e2e --sequences`, real backend and models, one session per interface language,
+no reset or Settings change between questions, a door sign and a chair seen first; answer audio transcribed back by
+Whisper Small): EN→FR→AR→EN, AR→EN→FR→AR and FR→AR→EN→FR with current-view and memory questions, short and long:
+**48/48** (English session 24/24, French 12/12, Arabic 12/12): heard language, answer language, every streamed sentence
+and the voice audio all matched. First sentence 1.77 s median (max 2.34 s); no answer needed a language correction.
+Synthetic voices only, not real speakers; Whisper was ≥ 0.83 sure on every question except the short Lebanese
+"شو في قدامي؟" (heard as Hebrew, 0.29, corrected to Arabic by the existing re-decode).
+
+**Setting.** *Detect my spoken language automatically* is off by default (web and iPhone). Off, every question is
+transcribed in the selected language: a French question with English selected is heard and answered as English.
+Switching languages between questions needs it on.

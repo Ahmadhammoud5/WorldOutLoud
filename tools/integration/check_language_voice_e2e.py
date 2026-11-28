@@ -187,12 +187,87 @@ def mixed(args):
     print(json.dumps(summary, ensure_ascii=False, indent=1))
 
 
+SEQUENCES = {   # 2026-11-28 report: the language must follow each new question, whatever came before
+    'EN>FR>AR>EN': [('en', 'What is in front of me?'), ('fr', "Qu'est-ce que j'ai vu tout à l'heure ?"),
+                    ('ar', 'شو كان مكتوب عالباب؟'), ('en', 'What did I see earlier?')],
+    'AR>EN>FR>AR': [('ar', 'شو في قدامي؟'), ('en', 'What did I see earlier?'), ('fr', "Qu'est-ce qu'il y a devant moi ?"),
+                    ('ar', 'شو شفت من شوي؟')],
+    'FR>AR>EN>FR': [('fr', "Qu'est-ce qu'il y a devant moi ?"), ('ar', 'شو كان مكتوب عالباب؟'), ('en', 'What is in front of me?'),
+                    ('fr', "Qu'est-ce que j'ai vu tout à l'heure ?")],
+}
+LONG = {   # the same sequences with longer questions
+    'EN>FR>AR>EN long': [('en', 'Can you please describe everything that is in front of me right now?'),
+                         ('fr', "Est-ce que tu peux me dire ce que j'ai vu tout à l'heure en marchant ?"),
+                         ('ar', 'لو سمحت، شو كان مكتوب عالباب اللي مرقت حدو من شوي؟'),
+                         ('en', 'What did I see a little while ago when I was walking?')],
+    'AR>EN>FR>AR long': [('ar', 'لو سمحت، فيك تخبرني شو في قدامي هلق؟'), ('en', 'Can you tell me what I saw earlier?'),
+                         ('fr', "Est-ce que tu peux me décrire ce qu'il y a devant moi maintenant ?"),
+                         ('ar', 'خبرني شو شفت من شوي وأنا ماشي.')],
+    'FR>AR>EN>FR long': [('fr', "Dis-moi, qu'est-ce qu'il y a devant moi en ce moment ?"),
+                         ('ar', 'شو كانت الكتابة اللي عالباب اللي مرقت حدو؟'),
+                         ('en', 'Could you tell me what is in front of me at the moment?'),
+                         ('fr', "Qu'est-ce que j'ai vu tout à l'heure, juste avant ?")],
+}
+
+
+def sequences(args):
+    """The reported problem: consecutive questions in different languages in ONE automatic session (no hint, no Settings
+    change, no reset), current-view and memory questions. Per question: expected language, Whisper's own detection, the
+    transcription, the selected answer language, the answer text's language and the language of the returned voice
+    audio (transcribed back). Run with the session (interface) language English, French and Arabic in turn."""
+    from tools.integration.evaluate_arabic_ocr import render
+    from tools.integration.evaluate_memory import photo, with_sign
+    from tools.integration.check_visual_memory_e2e import load
+    e2e.LONG_SIDE = 960
+    sign = 'ROOM 204 COMPUTER LAB'
+    door, chair = e2e.fit(with_sign(photo('014'), render([sign])[0])), load('red_chair/6334752.jpg')
+    scenes = [e2e.fit(cv2.imread(str(ROOT / f'data/audit/coco/{n:012d}.jpg'))) for n in (139, 4495, 802, 632)]
+    sessions = [(ui, dict(SEQUENCES, **(LONG if ui == 'en' else {}))) for ui in args.ui]
+    clips = {}
+
+    def clip(language, text):
+        if (language, text) not in clips:
+            clips[language, text] = (question_audio('en', [text], [], 900 + len(clips))[0] if language == 'en'
+                                     else piper_question(text, language))
+        return clips[language, text]
+    checker, rows = Checker(), []
+    for ui, plan in sessions:
+        client = e2e.Client(args.origin, os.environ['WOL_TEST_KEY'], ui)
+        phone = Phone(client)
+        try:
+            for image, seconds in ((door, 8.0), (chair, 4.0), (scenes[0], 6.0)):   # something to remember first
+                phone.scene = image; time.sleep(seconds)
+            step = 0
+            for name, questions in plan.items():
+                for language, text in questions:
+                    phone.scene = scenes[step % len(scenes)]; time.sleep(2.5); step += 1
+                    result = ask(client, clip(language, text), None, 'natural')
+                    row = check(checker, f'ui={ui} {name}: {text}', result, language, quoted=(sign,))
+                    response = (result.get('final') or {}).get('response') or {}
+                    row.update(ui=ui, sequence=name, asked=text, detection=response.get('speech_language_detection'),
+                               evidence_mode=response.get('evidence_mode'), answer_source=response.get('answer_source'))
+                    rows.append(row)
+        finally:
+            phone.stop.set(); phone.thread.join(5)
+            client.http.delete('/local/session', headers=client.local)
+    summary = {'answers': len(rows), 'all_checks_ok': sum(r['ok'] for r in rows), 'failed': [r['scenario'] for r in rows if not r['ok']],
+               'by_session': {ui: f"{sum(r['ok'] for r in rows if r.get('ui') == ui)}/{sum(r.get('ui') == ui for r in rows)}" for ui, _ in sessions}}
+    out = ROOT / f'data/audit/language-sequences{args.label}.json'
+    out.write_text(json.dumps({'summary': summary, 'rows': rows}, ensure_ascii=False, indent=1), encoding='utf-8')
+    print(json.dumps(summary, ensure_ascii=False, indent=1))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sequences', action='store_true', help='EN/FR/AR sequences, current and memory questions, one session per --ui')
+    parser.add_argument('--ui', nargs='+', default=['en', 'fr', 'ar'], help='session (interface) languages for --sequences')
+    parser.add_argument('--label', default='', help='suffix of the --sequences result file')
     parser.add_argument('--origin', default='https://localhost:8453')
     parser.add_argument('--french', action='store_true', help='the French scenarios (2026-11-26 report) instead')
     parser.add_argument('--mixed', action='store_true', help='AR/EN/FR switching in one automatic session instead')
     args = parser.parse_args()
+    if args.sequences:
+        return sequences(args)
     if args.french:
         return french(args)
     if args.mixed:

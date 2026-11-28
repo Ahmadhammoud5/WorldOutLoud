@@ -468,6 +468,11 @@ design and measurements are in `docs/OBSTACLE_AWARENESS.md`.
   at most 20 s; urgent escalations still go through. Same route, same 204.
 - **Question timing.** The scoped ask response adds `speech_breakdown`:
   `{wait, decode, model, model_loaded_now, audio_seconds}`.
+- **Language detection (2026-11-28, additive).** Without `language_hint` the scoped ask response adds
+  `speech_language_detection`: `{whisper, whisper_probability, supported: {en, fr, ar}, prior, chosen, redecoded}`
+  (Whisper's own pick, its en/fr/ar probabilities, the session language used only to break ties, the chosen
+  language and whether the audio was decoded again in it); `null` with a hint. No audio or text. `/transcribe` is
+  unchanged.
 - **Whisper device.** `WOL_WHISPER_DEVICE=auto|cpu|cuda`, default `auto`. It
   uses the GPU when the CUDA 12 cuBLAS runtime is loadable, for example the copy
   installed with Ollama, and otherwise the same model on CPU.
