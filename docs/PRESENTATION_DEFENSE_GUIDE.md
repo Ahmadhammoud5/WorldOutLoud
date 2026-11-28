@@ -50,11 +50,20 @@ Phone camera + microphone → HTTPS on a private LAN → FastAPI backend on the 
 
 See `docs/figures/technology-comparisons/architecture.png`.
 
-## 5. Team responsibilities
+## 5. Team responsibilities (agreed split for ownership and the presentation)
 
-- **Ahmad:** AI assistant and integration. FastAPI, Whisper, Qwen, conversation loop, privacy, warnings, sign memory with E5, CLIP, voices, performance.
-- **Mira:** image processing and multimedia database. Frame selector (Laplacian, dHash, MAE, CLAHE), detector wrapper and YOLO26n vs RF-DETR, PostgreSQL schema, search by time, objects and text.
-- **Karim:** native iOS app, OCR and dashboard. SwiftUI capture, audio and pairing; PaddleOCR en/fr/ar and its evaluation; React dashboard.
+We used AI coding tools (Claude Code, Codex) during development. The split below is who understands and presents each area, not who wrote every line. Everyone worked on integration.
+
+- **Ahmad: AI assistant and performance.**
+  - Covers: Qwen3-VL and VLMs, Ollama, Faster-Whisper, Kokoro/Piper, language detection, multilingual answers, the conversation loop, evidence-based answers, CPU/GPU management, answer accuracy and speed.
+  - Explains how a spoken question becomes a spoken answer.
+- **Mira: image processing and multimedia database.**
+  - Covers: OpenCV, grayscale, Laplacian, brightness, CLAHE, dHash, Hamming, MAE, keyframes, resizing, YOLO26n vs RF-DETR, face blurring, obstacle awareness, optical flow and tracking, PostgreSQL, SQLite vs PostgreSQL, E5, CLIP, cosine similarity, CBIR, search quality.
+  - Explains how we process, store and retrieve multimedia.
+- **Karim: mobile, web, OCR and communication.**
+  - Covers: the SwiftUI app, camera and microphone, accessibility, the React/TypeScript web app and dashboard (preview, timeline, Q&A, memory and search screens), PaddleOCR (preprocessing, en/fr/ar, Arabic digits), streaming, FastAPI communication, HTTPS and pairing, physical iPhone tests, user feedback.
+  - Explains how the user and the phone use the system.
+- **All three:** objectives, architecture, workflow, privacy and safety, main results, limitations, Git, live demo.
 
 ## 6. Final stack and the main competitors
 
@@ -80,6 +89,10 @@ See `docs/figures/technology-comparisons/architecture.png`.
 - Stored frames per 10 min: **567 → 71–77**.
 - Sign memory 37/39 (tuned), **18/23 held out**; appearance top-1 en/fr **0.92**, ar **0.62**; image → image **0.70** vs 0.25.
 - Language: 315 → **345/360** decisions; **48/48** switching sequences (synthetic voices).
+- **Answer accuracy (30 spoken questions, full assistant):** **20/28 = 71.4%** fully correct, plus 1 partial and 2/2 appropriate uncertainty/safety answers.
+  - By type: current scene 10/10, objects 5/6, signs 4/6, historical memory 1/6.
+  - Main causes of failure: mishearing of synthetic French/Arabic, and memory routing.
+  - Median 4.0 s to the complete answer; scored by the AI assistant, so it needs team review (`docs/evaluation/ANSWER_ACCURACY_EVALUATION.md`).
 - GPU 5.0–5.4 of 6 GB; free RAM down to 0.34 GB; CPU ≈ 95%.
 
 ## 8. Image-processing algorithms (course)
@@ -151,18 +164,20 @@ See `docs/figures/technology-comparisons/architecture.png`.
 4. Qwen can hallucinate; prompts are not a verified safety filter.
 5. Transport is not one of the listed protocols.
 6. Native iPhone build of the latest branch and iPhone audio fixes not verified on a device.
-7. No user study, no formal feedback, no scored answer accuracy on real scenes.
+7. No user study and no formal feedback yet. Answer accuracy (71.4%) was measured only on public photos with synthetic voices; historical memory scored 1/6 in that test.
 8. The laptop is at its RAM and CPU limit.
 
 ## 13. Proposed presentation structure (about 12–15 minutes)
 
-1. Problem and safety rule (1 min).
-2. Requirements and how we meet them, including the declared transport deviation (2 min).
-3. Architecture diagram and the three paths (2 min).
-4. Research journey: the competitor tables for STT, detection, faces and image embeddings (3 min).
-5. Image processing and the multimedia database: the course chapter (3 min).
-6. Results and limitations (2 min).
-7. Live demo (3–4 min), then questions for each member.
+Balanced so that each member speaks for about the same time.
+
+1. **All:** problem, safety rule and requirements (1–2 min).
+2. **Karim:** how the user uses the system: the iOS app and web app, communication and pairing, the JPEG vs WebRTC deviation, OCR (3–4 min).
+3. **Mira:** image processing (Laplacian, CLAHE, dHash/Hamming/MAE, keyframes, face blur, motion) and the multimedia database (PostgreSQL, E5, CLIP, cosine, search results) (3–4 min).
+4. **Ahmad:** the assistant: Whisper, language detection, Qwen, speech output, GPU management, speed and the 30-question accuracy test (3–4 min).
+5. **All:** limitations, lessons learned (1 min), then the live demo (3–4 min) and questions for each member.
+
+Source for the slides: `docs/FINAL_PROJECT_REPORT.docx`.
 
 ## 14. Safe demonstration sequence
 

@@ -15,7 +15,9 @@
 
 | Read this | For |
 |---|---|
-| [docs/TECHNOLOGY_RESEARCH_AND_COMPARISONS.md](docs/TECHNOLOGY_RESEARCH_AND_COMPARISONS.md) ([Word version](docs/TECHNOLOGY_RESEARCH_AND_COMPARISONS.docx)) | **Main report:** requirements traceability, research journey, model comparisons, experiments, image processing, multimedia database, CBIR, team responsibilities, chronology, limitations |
+| [docs/FINAL_PROJECT_REPORT.docx](docs/FINAL_PROJECT_REPORT.docx) ([Markdown](docs/FINAL_PROJECT_REPORT.md)) | **The project report (start here):** objectives, architecture, technology comparisons, image processing, multimedia database, results (speed, search quality, answer accuracy, feedback), team responsibilities |
+| [docs/evaluation/ANSWER_ACCURACY_EVALUATION.md](docs/evaluation/ANSWER_ACCURACY_EVALUATION.md) | The 30-question answer-accuracy test: every question, expected and actual answer, scoring rules |
+| [docs/TECHNOLOGY_RESEARCH_AND_COMPARISONS.md](docs/TECHNOLOGY_RESEARCH_AND_COMPARISONS.md) ([Word version](docs/TECHNOLOGY_RESEARCH_AND_COMPARISONS.docx)) | Detailed technical reference: full research journey, every comparison and measurement, chronology, technology inventory |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the system is built and where each part lives in the code |
 | [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md) | Install, provision models, start the laptop backend |
 | [docs/PHONE_ACCESS.md](docs/PHONE_ACCESS.md) | Use a phone on the same Wi-Fi (certificate, pairing, troubleshooting) |
@@ -58,13 +60,15 @@ Detailed measurement records (methods and sample counts) are cited by the report
 
 ## Team
 
+Agreed split for technical ownership and presentation preparation. AI coding tools (Claude Code, Codex) were used during development; everyone worked on integration.
+
 | Member | Responsibility |
 |---|---|
-| Ahmad | AI assistant, backend and system integration (FastAPI, Whisper, Qwen, conversation, privacy, warnings, memory, embeddings, voices, performance) |
-| Mira | Image processing, multimedia database and retrieval (`backend/mira/`) |
-| Karim | Native iOS app, OCR and dashboard (`mobile/`, `ocr/`, `web/dashboard/` foundation) |
+| Ahmad | AI assistant and performance: Qwen3-VL, Ollama, Faster-Whisper, Kokoro/Piper, languages, conversation, answer accuracy, CPU/GPU management |
+| Mira | Image processing and multimedia database: OpenCV, frame selection, detection, face blurring, obstacle awareness, PostgreSQL, E5/CLIP retrieval, search quality |
+| Karim | Mobile, web, OCR and communication: iOS app, web app and dashboard, PaddleOCR, streaming, HTTPS and pairing, physical tests, user feedback |
 
-Details and evidence: report §18.
+Details: `docs/FINAL_PROJECT_REPORT.md` §10.
 
 ## Repository structure
 
