@@ -5,6 +5,8 @@ Status: 2026-11-15, branch `integration/full-system`.
 > **Update 2026-11-27:** since this report, English and French answers and warnings use **Kokoro-82M** (the natural
 > voice), the masks are an irreversible **blur** instead of grey boxes, and the language choice is limited to en/fr/ar.
 > The complete, current reference is [WORLDOUTLOUD_TECHNICAL_REFERENCE.md](WORLDOUTLOUD_TECHNICAL_REFERENCE.md).
+> **Update 2026-11-28:** CLIP ViT-B/32 int8 image embeddings (plus a multilingual CLIP text encoder) now index stored
+> keyframes for search by appearance; research, evaluation and measurements: [VISUAL_EMBEDDINGS.md](VISUAL_EMBEDDINGS.md).
 
 This report summarizes the measurements already recorded in this repository. No
 model was re-run to write it. Every number names its source document.

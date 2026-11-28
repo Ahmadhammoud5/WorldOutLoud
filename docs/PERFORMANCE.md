@@ -666,3 +666,14 @@ audio): the 5-question scenario, EN>AR>FR>EN, AR>EN>AR>FR, FR>AR>FR>EN, Lebanese
 **Face masks.** The original grey-square code (HEAD) masked more, not less, on the same frames (fans 17 vs 9 of 96,
 objects 28 vs 21 of 135). The blur's soft edge (15% of the box outside it) made each mask cover 1.39x the detected box;
 at 5% it is 1.11x (outside the boxes 0.46x → 0.16x, 60 WIDER photos). The boxes themselves are always fully blurred.
+
+## 15. Image embeddings for visual memory (2026-11-28)
+
+CLIP ViT-B/32 int8 image embeddings of stored keyframes run in the background on the CPU (lowest thread priority, one
+job at a time, deferred while live work runs). The before/after measurements are in
+[VISUAL_EMBEDDINGS.md](VISUAL_EMBEDDINGS.md) §7:
+- medians of first spoken sentence, frame time and Whisper/Qwen times equal or better in every clean pair;
+- tails inconsistent between pairs;
+- save step +6–10 ms;
+- 0 GPU memory;
+- the text encoder (+128 MB) is loaded only for appearance questions.

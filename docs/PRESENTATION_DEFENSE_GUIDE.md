@@ -51,6 +51,7 @@ each result.
 | Piper for Arabic | Kokoro has no Arabic; diacritizer round-trip WER 61.2% → 28.6% |
 | PaddleOCR | en/fr/ar recognizers; Arabic 29/30 words on synthetic signs (no other OCR benchmarked) |
 | Hybrid memory with E5 | 33/39 → 38/39 questions (synthetic 10-minute walk) |
+| CLIP ViT-B/32 int8 image embeddings + multilingual text (2026-11-28) | Search stored views by appearance: test top-1 en 0.92 / fr 0.92 / ar 0.62 vs 0.62 object search; image → image 0.70 vs 0.25; CPU background, no latency regression measured, RAM cost up to ~210 MB ([VISUAL_EMBEDDINGS.md](VISUAL_EMBEDDINGS.md)) |
 | PostgreSQL (after SQLite) | Transactions, cascading deletion, JSONB; BYTEA read 1.0 ms vs files 5.6 ms |
 | `gpu_budget.py` | A split Qwen took 15.3 s vs 1.07 s; now always 100% on the GPU |
 | `/prefetch` pre-encoding | Prefill 1.7–1.9 s → 0.19–0.41 s; first sentence 1.83 s median |
@@ -104,7 +105,10 @@ each result.
   10 min).
 - **Lifecycle:** `ON DELETE CASCADE`; ≤ 100 frames and ≤ 60 events per session; deleted at Stop, after 15 min
   and at server start.
-- **Not implemented:** a vector index (pgvector/ANN), full-text search indexes, image-level CLIP search.
+- **Content-based image retrieval (2026-11-28):** a 512-d CLIP vector per stored view; query by description
+  (en/fr/ar) and by example (image → image); hybrid with YOLO labels and time; Qwen verifies.
+- **Not implemented:** a vector index (pgvector/ANN; exact NumPy search over ≤ 100 views takes 0.03 ms), full-text
+  search indexes.
 
 ## 7. Architecture decisions in one breath
 

@@ -145,6 +145,10 @@ or FastAPI's validation `detail` list; no secret/provider exception text is retu
 | `GET /sessions/{id}/frames/{frame_id}/image` | Bounded JPEG fetch in SQL, scoped to the authorized stream. Unknown/cross-session IDs return 404. |
 | `GET /sessions/{id}/questions` | Latest 100: server receipt timestamp, question/answer response, evidence mode and nullable stored frame ID. |
 | `GET /sessions/{id}/events` | Remembered signs/text of this session only (automatic OCR memory), newest first, at most 100: `id`, nullable `frame_id`, `text`, `kind` (`room_sign`/`exit_sign`/`direction_sign`/`product_text`/`text`), `confidence`, `language`, `door` (`text_on_door`/`door_in_view`/`unknown`), `room_numbers`, nullable `carrier` (what the text was written on: `bottle`, `box`, `door`, `label`, `sign`… only when a detector found that object around the text), `facts` (`[{type: quantity|expiry|date, text}]`, quoted exactly as read), ISO `first_seen`/`last_seen`. Embedding vectors are never returned. Read by the web app's Memory screen only while it is open. |
+| `GET /sessions/{id}/memory/visual?q=&language=&limit=` | **Added 2026-11-28, optional.** Stored views of this session ranked by appearance (CLIP ViT-B/32 image embeddings; text encoded by the multilingual student, en/fr/ar). `q` 1..200 chars (question words are stripped), `language` `en`/`fr`/`ar` optional, `limit` 1..20. Returns `{query, encoder, accept, label_bonus, answered, coverage:{stored_views, embedded, waiting}, results:[{frame_id, similarity, sampled_at, objects, ocr_text}]}`. `answered` is false when the best score is below `accept` (show nothing). 503 when image embeddings are off or not provisioned. Never returns vectors or pixels. |
+| `GET /sessions/{id}/frames/{frame_id}/similar?limit=` | **Added 2026-11-28.** Image → image from that stored view's vector; same response shape (the view itself excluded). 409 if the view has no embedding yet, 404 for unknown/cross-session ids, 503 when off. |
+| `GET /sessions/{id}/memory/similar-to-current?limit=` | **Added 2026-11-28.** Image → image from the newest privacy-checked live view (embedded in memory outside the session worker, never stored). 404 without a fresh view. |
+| `GET /sessions/{id}/memory/visual/status` | **Added 2026-11-28.** `{enabled, available, model, revision, dimensions, coverage, indexer:{waiting, running, queued, embedded, failed, dropped_full, dropped_deleted, deferred:{reason: count}, last_wait_reason, job_ms_median, job_ms_max, model_loaded}, text_languages}`. Counts only. |
 | `DELETE /sessions/{id}` | 204 after owned evidence and credentials are removed. |
 
 The dashboard polls one live request at a time, one second after the previous
@@ -157,8 +161,20 @@ Fixtures remain available in a separate clearly labeled demo workspace, with no
 fallback from real requests. The receive-only viewer accesses no browser devices.
 The separate, explicitly consented **Live Desktop Testing Mode** uses the browser
 webcam/microphone with these same session APIs; see the launch guide below.
-The 100-row cap avoids pagination for this bounded demo; no unbounded history or
-semantic/natural-language search is claimed.
+The 100-row cap avoids pagination for this bounded demo; no unbounded history is claimed.
+
+**Image embeddings and spoken answers (2026-11-28, additive; `docs/VISUAL_EMBEDDINGS.md`).**
+- A past-tense appearance question in `mode=auto` ("Did I pass a red chair?", "Est-ce que j'ai vu…", "شفت…") is
+  answered from the stored view that best matches the description. Qwen examines that view.
+- The answer adds diagnostics `visual_evidence` (`query`, `similarity`, `rank`, `views_compared`, `encoder`,
+  `accept`, `coverage`, `query_ms`; never vectors) and `retrieval_method`.
+- No view at or above `accept` gives a spoken answer with `answer_source: "memory_no_matching_view"`: "I don't have
+  a saved view that clearly shows that…" in en/fr/ar.
+- Any answer about a saved view that claims absence ("you did not see…") is replaced by that same sentence.
+- Mira's `embeddings` table gains nullable `revision` and `normalization` columns and an index `(model, revision)`;
+  its original four-column insert is unchanged.
+- `WOL_IMAGE_EMBEDDINGS=0` disables the feature; every other route is unaffected.
+- No existing field, route or error format changed.
 
 ### Scoped voice answers and evidence selection
 

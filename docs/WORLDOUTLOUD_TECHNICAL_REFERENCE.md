@@ -169,6 +169,7 @@ flowchart LR
     end
     OCR["PaddleOCR PP-OCRv5<br/>(separate process, low priority)"]
     MEM["Event memory: E5 vectors,<br/>YOLOE door relation, hybrid ranking"]
+    CLIPI["Appearance index: CLIP ViT-B/32 int8<br/>(background, stored keyframes only)"]
     STT["faster-whisper Base / Small<br/>(GPU int8_float16 or CPU int8)"]
     LANG["Language choice (en/fr/ar)<br/>+ answer-language guard"]
     VLM["Ollama → Qwen3-VL 4B Q4_K_M (GPU)"]
@@ -187,6 +188,7 @@ flowchart LR
   FAST --> PRIV --> SEL --> PG
   FAST --> AWARE
   SEL -.background.-> OCR --> MEM --> PG
+  SEL -.background, idle only.-> CLIPI --> PG
   TLS --> STT --> LANG --> VLM
   PRIV -- "newest redacted frame (≤ 3 s)" --> VLM
   VLM -- "streamed sentences (NDJSON)" --> TTS
@@ -501,8 +503,8 @@ There are no third-party Swift packages (the `project.pbxproj` has none).
 | PostgreSQL 17 | Docker image `postgres:17` in `compose.yaml` for teammates; the laptop reuses an existing local PostgreSQL |
 | Driver | psycopg 3, row factory with dict rows, explicit transactions |
 | Schema | `frames`, `objects`, `embeddings` (Mira), `wol_sessions`, `wol_ocr`, `wol_questions`, `wol_events` (Section 10) |
-| Multimedia | JPEG bytes in `BYTEA`; detections in `objects`; OCR evidence in `JSONB`; E5 vectors as `BYTEA` float32 |
-| Vector search | **No pgvector.** Vectors are stored as bytes and compared in Python (NumPy dot product), within one session (≤ 60 events) |
+| Multimedia | JPEG bytes in `BYTEA`; detections in `objects`; OCR evidence in `JSONB`; E5 text vectors (384-d) in `wol_events`; CLIP image vectors (512-d) in `embeddings` (since 2026-11-28) |
+| Vector search | **No pgvector.** Vectors are stored as bytes and compared in Python (NumPy dot product), within one session (≤ 60 sign events, ≤ 100 stored views). Measured: ranking 226 image vectors takes 0.03 ms ([VISUAL_EMBEDDINGS.md](VISUAL_EMBEDDINGS.md)) |
 | Retention | `ON DELETE CASCADE`; rolling pruning to 100 frames; at most 60 events per session; everything deleted at Stop or expiry |
 
 ### 3.6 AI models: overview (details in Section 4)
@@ -525,7 +527,9 @@ There are no third-party Swift packages (the `project.pbxproj` has none).
 | YOLOE-26n-seg prompt-free | **Conditional**: door relation in memory; naming a looming surface; floor check |
 | RF-DETR Nano | **Tested and rejected** (still selectable in Mira's `Detector`, not used by the app) |
 | Qwen3-ASR 0.6B | **Tested and removed** |
-| OpenCLIP (semantic image search) | **Replaced/disabled**: an early SQLite experiment, never ported to PostgreSQL |
+| OpenCLIP ViT-B/32 LAION (Mira's semantic image search) | **Replaced**: an early SQLite experiment, disabled at the PostgreSQL migration (never ported or evaluated) |
+| **CLIP ViT-B/32 int8 image encoder + multilingual CLIP text student** | **Active (optional)**: search of stored keyframes by appearance and image → image, since 2026-11-28 ([VISUAL_EMBEDDINGS.md](VISUAL_EMBEDDINGS.md)) |
+| MobileCLIP-S0 | **Tested and rejected** (English-only text, research-only licence) |
 
 ### 3.7 AI inference frameworks and libraries
 
@@ -1011,8 +1015,9 @@ How the text is used:
 | Rolling-frame lookup (newest frames only) | Yes | 4/14 per language | Replaced |
 | Lexical event ranking (exact words, time, type) | Yes | 33/39; 13/14 en and fr | Kept as the first stages |
 | **Hybrid: lexical + E5 cosine** | **Yes** | **37/39 → 38/39**; 2026-11-22 walk en 14/14, fr 14/14, ar 13/14 | **Active** |
-| OpenCLIP image embeddings in SQLite | Early experiment by Mira | Never evaluated; disabled when moving to PostgreSQL | Replaced (`backend/mira/semantic.py`) |
-| pgvector / dedicated vector DB (FAISS, Milvus, Chroma) | Not tested ([Theory]) | — | Not needed: ≤ 60 events per session are ranked in NumPy in microseconds |
+| OpenCLIP image embeddings in SQLite | Early experiment by Mira | Never evaluated; disabled when moving to PostgreSQL | Replaced (`backend/mira/semantic.py` stays disabled) |
+| **CLIP ViT-B/32 int8 image embeddings + multilingual text (2026-11-28)** | **Yes** (226 redacted photos, 21 queries × 3 languages, tune/test split) | Appearance questions, test split: top-1 en 0.92 / fr 0.92 / ar 0.62 (hybrid); image → image top-1 0.70 vs 0.25 for shared YOLO labels | **Active** for questions about appearance ([VISUAL_EMBEDDINGS.md](VISUAL_EMBEDDINGS.md)) |
+| pgvector / dedicated vector DB (FAISS, Milvus, Chroma) | Not tested ([Theory]) | — | Not needed: ≤ 60 events and ≤ 100 views per session are ranked in NumPy in microseconds |
 
 **Cosine similarity** [Theory + Code]:
 - Formula: cos(q, p) = (q·p) / (‖q‖‖p‖).
@@ -1487,7 +1492,7 @@ only.
 |---|---|---|---|---|
 | `frames` | `id`, `stream` (= session id), `captured_at`, `source_offset`, `image BYTEA`, `width`, `height`, `blur_score`, `brightness`, `enhanced`, `detector`, `caption`, `ocr_text` | PK `id` (identity) | `frames_time(captured_at)`, `frames_stream_time(stream, captured_at)` | Redacted keyframes + image metadata |
 | `objects` | `id`, `frame_id`, `label`, `confidence`, `x1, y1, x2, y2` | PK `id`; FK `frame_id → frames ON DELETE CASCADE`; `CHECK confidence BETWEEN 0 AND 1` | `objects_label_frame(label, frame_id)` | Detections per frame (search by object) |
-| `embeddings` | `frame_id`, `model`, `vector BYTEA`, `dimensions` | PK/FK `frame_id → frames CASCADE` | — | Mira's frame-level vectors (semantic search disabled) |
+| `embeddings` | `frame_id`, `model`, `vector BYTEA`, `dimensions`, `revision`, `normalization` (last two added 2026-11-28) | PK/FK `frame_id → frames CASCADE` | `embeddings_model(model, revision)` | CLIP ViT-B/32 image vector (512 × float32, L2) of each stored keyframe; search compares only the running model + revision |
 | `wol_sessions` | `id`, `token_hash`, `expires_at`, `language`, `last_sequence`, `last_capture` | PK `id` | — | Consented session, hashed token, frame ordering |
 | `wol_ocr` | `frame_id`, `payload JSONB` | PK/FK `frame_id → frames CASCADE` | — | Full OCR evidence (polygons, confidences, models) |
 | `wol_questions` | `id`, `session_id`, `received_at`, `frame_id`, `evidence_mode`, `response JSONB` | FK `session_id → wol_sessions CASCADE`; FK `frame_id → frames CASCADE` | — | Bounded Q&A history with the cited frame |
@@ -1534,6 +1539,8 @@ erDiagram
     text model
     bytea vector
     int dimensions
+    text revision
+    text normalization
   }
   wol_sessions {
     text id PK
@@ -1600,13 +1607,13 @@ objects, OCR, events and questions.
    - by **detected objects** (`objects_label_frame`);
    - by **text** (OCR, exact match);
    - by **meaning** (vector similarity).
-3. **Feature vectors and similarity search:** the E5 vectors compared by cosine.
+3. **Feature vectors and similarity search:** E5 text vectors of signs, and (since 2026-11-28) CLIP image vectors of stored keyframes for content-based image retrieval: query by description in en/fr/ar and query by example (image → image), compared by cosine ([VISUAL_EMBEDDINGS.md](VISUAL_EMBEDDINGS.md)).
 4. **Hybrid ranking:** lexical + semantic + temporal.
 5. **Data reduction:** keyframe selection by sharpness and dHash dedup, so only informative frames are stored.
 6. **Retention and privacy policies** enforced in the schema with `ON DELETE CASCADE`.
 
-Not implemented: a vector index (no pgvector/ANN), full-text search indexes (`tsvector`), image-level CLIP
-search.
+Not implemented: a vector index (no pgvector/ANN; exact NumPy search over ≤ 100 views is 0.03 ms), full-text
+search indexes (`tsvector`).
 
 ---
 
@@ -2077,6 +2084,10 @@ Answers are short enough to say aloud and are tied to our implementation.
     - To match a question to a sign by meaning and across languages: "the computer lab" matches "ROOM 204
       COMPUTER LAB".
     - Lexical-only answered 33/39; hybrid with E5 answered 37–38/39.
+    - Image embeddings (CLIP ViT-B/32, since 2026-11-28) find stored views by **appearance**: "Did I pass a red
+      chair?", "une porte ouverte", "طفاية حريق". YOLO labels cannot express colours, states or objects outside
+      COCO. Test questions, hybrid top-1: en 0.92 / fr 0.92 / ar 0.62, vs 0.62 for object search.
+    - The image vector only proposes a view; Qwen examines it and must say when it does not show what was asked.
 
 50. **What is cosine similarity?**
     - The cosine of the angle between two vectors: (a·b) / (‖a‖‖b‖).
@@ -2090,8 +2101,8 @@ Answers are short enough to say aloud and are tied to our implementation.
 
 52. **What multimedia information is stored?**
     - Redacted JPEG keyframes with their time, size, sharpness, brightness and enhancement flag.
-    - Detected objects with boxes, OCR evidence JSON, sign events with 384-dimensional E5 vectors, and the
-      question-answer history.
+    - Detected objects with boxes, OCR evidence JSON, sign events with 384-dimensional E5 vectors, a
+      512-dimensional CLIP image vector per stored view, and the question-answer history.
     - No audio and no raw frames.
 
 53. **How do you search the database?**
@@ -2100,7 +2111,8 @@ Answers are short enough to say aloud and are tied to our implementation.
     - With several matches we list them and ask; with none we say "no recorded sign", never the current view.
 
 54. **Why no vector database or pgvector?**
-    - A session holds at most 60 sign events, so ranking them in NumPy takes microseconds.
+    - A session holds at most 60 sign events and 100 stored views, so ranking them in NumPy takes microseconds
+      (measured 0.03 ms for 226 image vectors).
     - A vector index pays off at thousands or millions of vectors. It would be future work for long-term memory.
 
 55. **How is data deleted?**
@@ -2212,6 +2224,34 @@ Answers are short enough to say aloud and are tied to our implementation.
     - On-device face redaction.
     - Real-user evaluation.
 
+### Image embeddings (added 2026-11-28)
+
+74. **Why add image embeddings when you already have YOLO labels and E5?**
+    - YOLO knows 80 classes and no colours or states; E5 only compares text.
+    - CLIP image vectors let the database find stored views by appearance ("a red chair", "an open door", "a fire
+      extinguisher") and by similarity to another image.
+    - Measured on 226 redacted photos, test questions: hybrid top-1 en 0.92, fr 0.92, ar 0.62, against 0.62 for
+      object search. Image → image top-1 0.70 vs 0.25 for shared YOLO labels.
+
+75. **Why CLIP ViT-B/32 int8 and not Mira's OpenCLIP, MobileCLIP or SigLIP?**
+    - A multilingual text encoder exists for exactly the B/32 space, so French and Arabic questions work.
+    - It runs on the CPU (89 MB int8, about 0.2 s per stored frame in the background) with no new package.
+    - Mira's OpenCLIP needed PyTorch in the backend and was English only.
+    - MobileCLIP-S0 was English only (Arabic top-1 0.23) and research-licensed.
+    - SigLIP 2 is multilingual but twice the size; it is the documented next candidate.
+
+76. **How do you avoid "it looks similar, so it was there"?**
+    - A threshold set on separate tuning queries (0.278); below it the assistant says it has no saved view that
+      clearly shows that, and that it may still have been there.
+    - Above it, Qwen examines the stored image and is told that similarity is not proof.
+
+77. **Does this slow down the live assistant?**
+    - Only stored keyframes are embedded, one at a time, on the lowest-priority thread, and never while the user
+      speaks, a question runs, an urgent warning was raised, the CPU or RAM is short, or frames are slow.
+    - In before/after runs, latency medians did not get worse. The cost is RAM (up to about 210 MB while the
+      models are loaded, released when idle or under memory pressure), and lower coverage when the user talks
+      continuously.
+
 ---
 
 ## 15. Final technology decision summary
@@ -2232,7 +2272,8 @@ Answers are short enough to say aloud and are tied to our implementation.
 | TTS en/fr | Kokoro-82M int8 | Chatterbox, XTTS, F5, ElevenLabs | Kokoro yes; others researched | Natural, CPU, offline | 0.4–0.85 s per sentence; 5–7 ms cached | No Arabic; iPhone playback unverified |
 | TTS ar | Piper ar_JO-kareem + device voice | — | Yes | Only free offline Arabic on CPU | Round-trip WER 28.6% | Less natural |
 | OCR | PaddleOCR PP-OCRv5 mobile | Tesseract, EasyOCR | Paddle only | en/fr/ar; CPU | ar 29/30 words; signs en/fr 6/6, ar 4/6 | Arabic digits; 1.5–3.7 s |
-| Embeddings | multilingual-E5-small int8 | CLIP (disabled), larger E5 | E5 yes | Multilingual, 4 ms | Memory 33/39 → 38/39 | Compressed cosine range |
+| Text embeddings | multilingual-E5-small int8 | larger E5 | E5 yes | Multilingual, 4 ms | Memory 33/39 → 38/39 | Compressed cosine range |
+| Image embeddings | CLIP ViT-B/32 int8 + multilingual CLIP text student | Mira's OpenCLIP LAION B/32, MobileCLIP-S0, SigLIP 2, CLIP B/16 | B/32 int8+fp32 and MobileCLIP-S0 yes; others researched | Multilingual text in the same space, CPU, +84/+128 MB | Test top-1 en 0.92 / fr 0.92 / ar 0.62; image→image 0.70 | Arabic dialect words; coverage limited to stored keyframes |
 | Database | PostgreSQL 17 (BYTEA, JSONB) | SQLite (used first), files | SQLite used; files benchmarked | Transactions, cascades | Read 1.0 ms; delete 6.5 ms | No vector index |
 | Backend | FastAPI + Uvicorn | Flask, Django | No | Async, validation, streaming | 489 tests | Single process |
 | Web | React 19 + TS + Vite | — | — | Runs on any phone | 136 tests | Safari audio rules |
@@ -2245,7 +2286,8 @@ Answers are short enough to say aloud and are tied to our implementation.
 
 Python 3.13 · FastAPI · Uvicorn · Pydantic · psycopg 3 · PostgreSQL 17 · Ollama · Qwen3-VL 4B · faster-whisper
 Base (CTranslate2) · YOLO26n · YOLO26n-pose · OpenCV (YuNet, CLAHE, optical flow, blur) · NumPy · PyAV · Pillow ·
-ONNX Runtime · Kokoro-82M · Piper · PaddleOCR (separate process) · multilingual-E5-small · React 19 · TypeScript ·
+ONNX Runtime · Kokoro-82M · Piper · PaddleOCR (separate process) · multilingual-E5-small · CLIP ViT-B/32 int8 +
+multilingual CLIP text encoder (optional appearance search) · React 19 · TypeScript ·
 Vite · MediaPipe BlazeFace · Web Audio · SwiftUI · AVFoundation · Vision · AVSpeechSynthesizer · mkcert TLS ·
 PowerShell launcher.
 
@@ -2259,6 +2301,7 @@ PowerShell launcher.
 - The audio element and `speechSynthesis` fallbacks.
 - CLAHE (dark frames only).
 - E5 (optional resource; lexical-only without it).
+- CLIP image embeddings (optional, `WOL_IMAGE_EMBEDDINGS`; background, deferred while live work runs).
 - OCR (optional resource).
 
 ### 15.4 Replaced technologies
@@ -2270,7 +2313,8 @@ PowerShell launcher.
 - Serial model execution → parallel fast path.
 - Whisper's unrestricted language pick → `choose_language`.
 - Media-element playback on Safari → Web Audio first.
-- Mira's OpenCLIP semantic search (SQLite) → disabled; E5 event search instead.
+- Mira's OpenCLIP semantic search (SQLite) → disabled at the PostgreSQL migration; replaced 2026-11-28 by CLIP
+  ViT-B/32 int8 image embeddings in the same `embeddings` table, with a multilingual text encoder.
 
 ### 15.5 Experimental technologies (tested, not in production)
 
@@ -2283,12 +2327,16 @@ PowerShell launcher.
 - YuNet-landmark fan filter.
 - `BLUR_CELLS` 3/5/6, `POSE_ALONE` 0.5/0.6, `SMALL_WEAK_SCORE` 0.4.
 - Language decoding by log-probability comparison (fixed 1 of 2 cases, not kept).
+- MobileCLIP-S0 (fp32 and int8), CLIP B/32 fp32 vision, CLIP's English text tower, centre-crop and squashed
+  preprocessing for image embeddings (all measured, not selected: VISUAL_EMBEDDINGS.md §5.3).
 
 ### 15.6 Research-only alternatives (never installed)
 
 - **Other VLMs:** larger or smaller Qwen3-VL sizes; cloud VLMs.
 - **Detection and depth:** YOLO-World; Depth Anything V2; iPhone LiDAR.
 - **Face detection:** SCRFD; RetinaFace-MobileNet; Ultra-Light-Fast.
+- **Image embeddings:** SigLIP / SigLIP 2, CLIP ViT-B/16, OpenCLIP xlm-roberta B/32, jina-clip-v2 (eliminated by
+  specification: VISUAL_EMBEDDINGS.md §3.2).
 - **TTS:** Chatterbox Multilingual; Voxtral TTS; Magpie TTS; XTTS-v2; F5-TTS; ElevenLabs.
 - **Never considered in our records:** Tesseract/EasyOCR (no comparison recorded); Flask/Django; React
   Native/Flutter; vector databases. They are only presentation-level comparisons here.

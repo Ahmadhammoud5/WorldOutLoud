@@ -118,7 +118,7 @@ establish current surroundings. See the shared API contract for exact limits.
 | Computer vision | OpenCV | Mira's selection/dedup/quality/CLAHE reused by ingestion |
 | Object detection | YOLO26n versus RF-DETR Nano | Both wrappers/evaluator implemented; streaming uses YOLO on CPU; local weights absent here |
 | Text recognition | PaddleOCR | Karim's extractor/evidence converter wired to storage; isolated-runtime adapter; Windows model acceptance pending |
-| Visual memory/retrieval | PostgreSQL 17 | Mira's structured object/text/time search reused within session scope; sign events with multilingual-E5 semantic ranking in `backend/integration/memory.py` (Mira's OpenCLIP search stays disabled) |
+| Visual memory/retrieval | PostgreSQL 17 | Mira's structured object/text/time search reused within session scope; sign events with multilingual-E5 semantic ranking; search by appearance with CLIP ViT-B/32 image embeddings of stored keyframes in Mira's `embeddings` table ([VISUAL_EMBEDDINGS.md](docs/VISUAL_EMBEDDINGS.md)) |
 | Face privacy | OpenCV YuNet + YOLO26n-pose, irreversible blur | Fail closed before storage/OCR/Qwen ([PRIVACY.md](docs/PRIVACY.md)) |
 | Answer voices | Kokoro-82M (en/fr), Piper (ar/fr), device voices | Laptop CPU; [PERFORMANCE.md](docs/PERFORMANCE.md) §11–14 |
 | Mobile UI | SwiftUI iPhone app and native device text-to-speech | Karim's camera/voice/TTS and local mock acceptance; new HTTPS adapter awaits Xcode/device testing |
@@ -227,8 +227,10 @@ not need them. Check your installed resources before downloading anything.
   and `--local-dir models/whisper-small`.
 - **Privacy, pose, door and memory models:** `.\.venv\Scripts\python.exe -m
   tools.integration.provision_assistive_models` (YuNet, YOLO26n-pose, YOLOE, multilingual-E5,
-  browser BlazeFace; run `npm ci` in `web/dashboard` first). Face privacy is required by the
-  integration backend.
+  CLIP ViT-B/32 int8 + its multilingual text encoder for search by appearance, browser BlazeFace;
+  run `npm ci` in `web/dashboard` first). Face privacy is required by the integration backend;
+  appearance search is optional ([VISUAL_EMBEDDINGS.md](docs/VISUAL_EMBEDDINGS.md);
+  `WOL_IMAGE_EMBEDDINGS=0` turns it off).
 - **Voices:** install the Piper runtime with `.\.venv\Scripts\python.exe -m pip install
   --target data/runtime/tts --no-deps --only-binary=:all: piper-tts==1.8.0 pathvalidate==3.3.1`,
   then `.\.venv\Scripts\python.exe -m tools.integration.provision_speech` (Piper fr/ar and
