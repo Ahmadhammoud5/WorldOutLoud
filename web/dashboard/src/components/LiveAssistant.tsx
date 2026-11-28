@@ -151,6 +151,15 @@ export function stopCue() {
   } catch { /* optional */ }
 }
 /** Spoken explanation of a failed question (the on-screen error text gives the details). */
+/** Automatic microphone restarts after a loss: delays of the 1st, 2nd and 3rd attempt within one minute. */
+export const MIC_RECOVERY_DELAYS_MS = [500, 2000, 5000];
+/** A half-duplex pause with nothing playing or pending is reopened after this long. */
+const PAUSED_RESUME_MS = 4000;
+const MIC_LOST: Record<UiLanguage, string> = {
+  en: 'The microphone keeps stopping and could not be restarted automatically. Press "Retry microphone".',
+  fr: 'Le micro s’arrête sans cesse et n’a pas pu être relancé automatiquement. Appuyez sur « Réessayer le micro ».',
+  ar: 'يتوقف الميكروفون باستمرار ولم يمكن إعادة تشغيله تلقائيًا. اضغط «أعد محاولة الميكروفون».',
+};
 function noticeFor(outcome: AskOutcome, error: string): NoticeKey | undefined {
   if (outcome === 'no-speech') return 'not_heard';
   if (outcome === 'busy') return 'busy';
@@ -234,6 +243,10 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
   const [notice, setNotice] = useState(''), [now, setNow] = useState(Date.now()), [startedAt, setStartedAt] = useState<number>();
   const handsFreeRef = useRef(true), speakRef = useRef(true), failures = useRef(0), busy = useRef(false), alive = useRef(true);
   const manualSend = useRef(false);
+  /** Automatic microphone recovery (bounded): times of recent restarts, and the pending restart. */
+  const recoveries = useRef<number[]>([]), recoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  /** Since when the half-duplex pause has lasted with nothing playing or pending (safety net for resuming). */
+  const pausedSince = useRef<number>(undefined);
   const [banner, setBanner] = useState<{ text: string; language: string; at: number }>();
   const [showCamera, setShowCamera] = useState(true), [turns, setTurns] = useState<Turn[]>([]);
   const [warningLog, setWarningLog] = useState<{ at: number; text: string; outcome: string }[]>([]);
@@ -373,12 +386,11 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
           speech.say({ kind: 'answer', group, text: final.answer, play: () => c.speak().then(() => 'spoken') });
       } else {
         if (outcome !== 'no-speech') failures.current++;
+        // Every failure is said, and listening ALWAYS continues afterwards. Hands-free used to switch itself off after
+        // three failed questions (a blurred view, a busy server or a network error each counted), which left the user
+        // with Record/Send only (2026-11-28 phone report). An unusable microphone is handled by recoverMic instead.
         const key = noticeFor(outcome, c.state.error);
-        if (key && failures.current < 3) sayNotice(key);
-      }
-      if (failures.current >= 3) {
-        setAutoPaused(true); setNotice('Hands-free listening paused after three failed questions. Check the message above, then turn listening back on.');
-        sayNotice('listening_paused'); failures.current = 0;
+        if (key) sayNotice(key);
       }
     } finally {
       if (controller.current === c) { busy.current = false; resumeListening(c); }
@@ -523,6 +535,28 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     setTurns(items => items.some(i => i.key === key) ? items : [...items, { key, answer: a }].slice(-6));
   }, [state.answer]);
 
+  /** The capture died while in use (track ended, audio stalled, muted by the system): restart it automatically, at most
+   *  MIC_RECOVERY_DELAYS_MS.length times per minute, never two streams at once. Beyond that the user is told (spoken
+   *  and on screen) and can press "Retry microphone"; Ask/manual recording stays available but is never forced. */
+  const recoverMic = useCallback((reason: string) => {
+    clearTimeout(recoverTimer.current);
+    if (listener.current) { listener.current.stop(); listener.current = undefined; }
+    setListen('off');
+    const c = controller.current;
+    if (!alive.current || !micOnRef.current || !c || c.state.camera !== 'running') return;
+    const now = Date.now();
+    recoveries.current = recoveries.current.filter(at => now - at < 60000);
+    if (recoveries.current.length >= MIC_RECOVERY_DELAYS_MS.length) {
+      log(`Microphone ${reason}`, 'not restarted: too many interruptions in one minute');
+      setMicError(MIC_LOST[languageRef.current]);
+      return;
+    }
+    const delay = MIC_RECOVERY_DELAYS_MS[recoveries.current.length];
+    recoveries.current.push(now);
+    log(`Microphone ${reason}`, `restarting automatically in ${delay} ms (attempt ${recoveries.current.length})`);
+    recoverTimer.current = setTimeout(() => { if (alive.current && micOnRef.current) setMicAttempt(n => n + 1); }, delay);
+  }, [log]);
+
   // Microphone starts only after the camera works (one permission at a time) and stops with it, or when switched off.
   useEffect(() => {
     if (state.camera === 'running') {
@@ -545,7 +579,14 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
           onPause: () => controller.current?.prefetchView(),
           onUtterance: audio => { void answer(() => controller.current!.submitAudio(audio)); },
           onDiscard: () => { if (alive.current) { setNotice('A very short sound was ignored. Ask a full question, or press Ask.'); releaseHeld(false); } },
-          onError: message => { if (alive.current) setMicError(message); },
+          onError: message => {
+            if (!alive.current) return;
+            // A restart that failed for a passing reason (device briefly busy) tries again within the same bound;
+            // a refused permission is never retried automatically.
+            if (recoveries.current.length && !/permission/i.test(message)) recoverMic('unavailable');
+            else setMicError(message);
+          },
+          onLost: reason => { if (alive.current) recoverMic(reason); },
         });
         listener.current = created; setMicError('');
         // Half-duplex also when switched on mid-answer: never open onto the app's own speech or a pending question.
@@ -557,7 +598,16 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
     } else if (state.camera === 'stopped' && listener.current) {
       listener.current.stop(); listener.current = undefined; setListen('off');
     }
-  }, [state.camera, supported, answer, micAttempt, releaseHeld, sayNotice, micOn, resumeListening]);
+  }, [state.camera, supported, answer, micAttempt, releaseHeld, sayNotice, micOn, resumeListening, recoverMic]);
+  // Safety net: the microphone never stays muted after the app has finished speaking (a resume that raced with a
+  // warning, a cancelled question...). Half-duplex is kept: only when nothing is playing, queued or being asked.
+  useEffect(() => {
+    const l = listener.current, c = controller.current;
+    if (!l || l.state !== 'paused' || !c || busy.current || arbiter.current?.busy || !handsFree || !micOn
+        || c.state.camera !== 'running' || switchingLanguage) { pausedSince.current = undefined; return; }
+    pausedSince.current ??= now;
+    if (now - pausedSince.current >= PAUSED_RESUME_MS) { pausedSince.current = undefined; resumeListening(c); }
+  }, [now, handsFree, micOn, switchingLanguage, resumeListening]);
   // A microphone problem is spoken once (it is otherwise only on screen).
   useEffect(() => {
     if (micError && said.current.mic !== micError) { said.current.mic = micError; sayNotice('mic_unavailable'); }
@@ -728,7 +778,7 @@ export function LiveAssistant({ client, onSessionUnavailable, refreshHistory, hi
   const testButton = <button className="wl-button" disabled={state.camera !== 'running'} onClick={testSound}><Icon name="speaker"/>{t.testSound}</button>;
   const recoveryControls = <>
     {state.camera === 'stopped' && <button className="wl-button" onClick={() => void controller.current?.start()}>{u.restartCamera}</button>}
-    {micError&&micOn&&state.camera==='running'&&<button className="wl-button" onClick={()=>{controller.current?.cancelQuestion();listener.current?.stop();listener.current=undefined;setMicError('');setMicAttempt(n=>n+1);}}>{u.retryMic}</button>}
+    {micError&&micOn&&state.camera==='running'&&<button className="wl-button" onClick={()=>{controller.current?.cancelQuestion();listener.current?.stop();listener.current=undefined;recoveries.current=[];setMicError('');setMicAttempt(n=>n+1);}}>{u.retryMic}</button>}
   </>;
   const srRegion = <p className="wl-visually-hidden" aria-live="polite">{srMessage}</p>;
   const conversationInner = (legacy: boolean) => <>

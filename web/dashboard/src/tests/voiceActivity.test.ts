@@ -120,3 +120,45 @@ it('reports one pause per silence inside a real question, re-armed when speech r
   // A click too short to be a question never reports a pause.
   expect(vad.process(join(tone(0.25), noise(1.2))).map(e => e.type)).toEqual(['start', 'discard']);
 });
+
+it('watchdog: resumes a suspended context, and reports a lost capture (ended, muted, stalled) instead of hanging', async () => {
+  vi.useFakeTimers();
+  try {
+    const track = { stop: vi.fn(), onended: null as (() => void) | null, onmute: null as (() => void) | null,
+                    onunmute: null as (() => void) | null, readyState: 'live' };
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn(async () => ({ getTracks: () => [track], getAudioTracks: () => [track] })) } });
+    vi.stubGlobal('AudioContext', FakeAudioContext);
+    const lost: string[] = [];
+    const make = () => new HandsFreeListener({ onState: () => {}, onUtterance: () => {}, onError: vi.fn(), onLost: reason => lost.push(reason) });
+    // Suspended (iOS interruption): resume is tried; if it stays suspended for 3 s the capture is reported lost.
+    let listener = make(); await listener.start();
+    let context = FakeAudioContext.instances.at(-1)! as unknown as FakeAudioContext & { state: string };
+    context.feed(noise(0.8));
+    const resume = vi.spyOn(context, 'resume');
+    context.state = 'suspended';
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(resume).toHaveBeenCalled();
+    expect(lost).toEqual([]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(lost).toEqual(['stalled']);
+    expect(listener.state).toBe('off');
+    expect(track.stop).toHaveBeenCalled();
+    // Muted by the system for more than 3 s while listening.
+    listener = make(); await listener.start(); context = FakeAudioContext.instances.at(-1)! as typeof context;
+    context.feed(noise(0.8));
+    track.onmute?.();
+    await vi.advanceTimersByTimeAsync(1000); context.feed(noise(0.5));
+    await vi.advanceTimersByTimeAsync(3100); context.feed(noise(0.1));
+    expect(lost).toEqual(['stalled', 'muted']);
+    // A muted track while paused (the app speaking, half-duplex) is not a loss.
+    listener = make(); await listener.start(); context = FakeAudioContext.instances.at(-1)! as typeof context;
+    context.feed(noise(0.8)); listener.pause(); track.onmute?.();
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(lost).toEqual(['stalled', 'muted']);
+    track.onunmute?.(); listener.resume(); context.feed(noise(0.2));
+    // Ended track.
+    track.onended?.();
+    expect(lost).toEqual(['stalled', 'muted', 'ended']);
+    listener.stop();
+  } finally { vi.useRealTimers(); }
+});

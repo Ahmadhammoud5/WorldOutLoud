@@ -12,11 +12,13 @@ describe('warnings while the user is speaking (2026-11-27 phone report)', () => 
   it('measured approach or looming toward contact still may', () => {
     expect([URGENT(closer), INTERRUPTS_QUESTION(closer), URGENT(looming), INTERRUPTS_QUESTION(looming)]).toEqual([true, true, true, true]);
   });
-  it('after the question: one recent warning, urgent first, never a backlog', () => {
+  it('after the question the answer comes first: only a recent URGENT held warning is still said, never a backlog', () => {
     const now = 100000;
     const items = [{ alert: named, at: now - 1000, id: 1 }, { alert: near, at: now - 2000, id: 2 }, { alert: named, at: now - 500, id: 3 }];
     expect(pickHeld(items, now)?.id).toBe(2);                // the urgent one
-    expect(pickHeld([items[0], items[2]], now)?.id).toBe(3); // else the newest
+    // Ordinary held warnings are dropped: the laptop holds them during the user's turn without consuming them and
+    // announces the obstacle again afterwards only if it is still in the way (2026-11-28).
+    expect(pickHeld([items[0], items[2]], now)).toBeUndefined();
     expect(pickHeld([{ alert: closer, at: now - HELD_MAX_AGE_MS - 1, id: 4 }], now)).toBeUndefined();   // too old: dropped
   });
 });

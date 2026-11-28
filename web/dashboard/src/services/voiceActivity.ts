@@ -163,7 +163,17 @@ export interface ListenerCallbacks {
   /** The user paused inside a question (probably its end): the server may prepare the current view. */
   onPause?(): void;
   onError(message: string): void;
+  /** The capture died while it was in use (track ended, audio stalled or stayed muted): the listener has stopped
+   *  itself and the owner may start a new one (bounded). Without this callback, onError is used. */
+  onLost?(reason: 'ended' | 'stalled' | 'muted'): void;
 }
+/** Watchdog (2026-11-28 phone report: "the microphone stops and I must record and send by hand"). A suspended or
+ *  interrupted AudioContext (iOS audio interruptions, backgrounding) or a muted/ended track left the listener in
+ *  "listening" while no audio arrived. */
+export const STALL_MS = 3000;
+/** No audio at all although the context reports "running" (a dead source): lost after this long. */
+export const NO_AUDIO_MS = 10000;
+const WATCH_MS = 1000;
 
 const TAP = `class WolTap extends AudioWorkletProcessor{process(inputs){const c=inputs[0]&&inputs[0][0];if(c&&c.length)this.port.postMessage(c.slice(0));return true;}}registerProcessor('wol-tap',WolTap);`;
 const TARGET_RATE = 16000;
@@ -177,6 +187,9 @@ export class HandsFreeListener {
   private manualFrames: Float32Array[] = [];
   private manualSamples=0;
   private generation = 0;
+  private lastChunkAt = 0;
+  private mutedSince?: number;
+  private watch?: ReturnType<typeof setInterval>;
 
   constructor(private callbacks: ListenerCallbacks, private options: VadOptions = defaultVad) {}
 
@@ -203,7 +216,11 @@ export class HandsFreeListener {
     }
     if (generation !== this.generation) { stream.getTracks().forEach(t => t.stop()); return; }
     this.stream = stream;
-    stream.getAudioTracks().forEach(track => { track.onended = () => { if (generation === this.generation) { this.stop(); this.callbacks.onError('Microphone disconnected.'); } }; });
+    stream.getAudioTracks().forEach(track => {
+      track.onended = () => { if (generation === this.generation) this.lost('ended'); };
+      track.onmute = () => { if (generation === this.generation) this.mutedSince ??= Date.now(); };
+      track.onunmute = () => { if (generation === this.generation) this.mutedSince = undefined; };
+    });
     try {
       let context: AudioContext, source: MediaStreamAudioSourceNode;
       let requested:AudioContext|undefined;
@@ -212,7 +229,7 @@ export class HandsFreeListener {
       this.context = context;
       await context.resume().catch(() => undefined);
       const silent = context.createGain(); silent.gain.value = 0; silent.connect(context.destination);
-      const receive = (chunk: Float32Array) => { if (generation === this.generation) this.receive(chunk); };
+      const receive = (chunk: Float32Array) => { if (generation === this.generation) { this.lastChunkAt = Date.now(); this.receive(chunk); } };
       let tap: AudioNode;
       if (context.audioWorklet) {
         const url = URL.createObjectURL(new Blob([TAP], { type: 'text/javascript' }));
@@ -229,10 +246,31 @@ export class HandsFreeListener {
       this.nodes = [source, tap, silent];
       if (generation !== this.generation) return;
       this.vad = new VoiceActivityDetector(context.sampleRate, this.options);
+      this.lastChunkAt = Date.now();
+      this.watch = setInterval(() => { if (generation === this.generation) this.check(); }, WATCH_MS);
       this.set('calibrating');
     } catch {
       if (generation === this.generation) { this.stop(); this.callbacks.onError('Automatic listening is unavailable in this browser. Use Tap to ask.'); }
     }
+  }
+
+  /** Keeps a capture that is in use alive: resumes a suspended context, detects stalled or muted audio. */
+  check(now = Date.now()) {
+    const inUse = this.state === 'calibrating' || this.state === 'listening' || this.state === 'hearing' || this.state === 'manual';
+    if (!inUse) { this.lastChunkAt = now; return; }   // paused (half-duplex while the app speaks): nothing to watch
+    const context = this.context;
+    const halted = !!context && context.state !== undefined && context.state !== 'running';   // suspended / interrupted (iOS)
+    if (halted) void context.resume().catch(() => undefined);
+    if (this.stream?.getAudioTracks().some(track => track.readyState === 'ended')) { this.lost('ended'); return; }
+    if (this.mutedSince !== undefined && now - this.mutedSince > STALL_MS) { this.lost('muted'); return; }
+    const silentFor = now - this.lastChunkAt;
+    if ((halted && silentFor > STALL_MS) || silentFor > NO_AUDIO_MS) this.lost('stalled');
+  }
+
+  private lost(reason: 'ended' | 'stalled' | 'muted') {
+    this.stop();
+    if (this.callbacks.onLost) this.callbacks.onLost(reason);
+    else this.callbacks.onError('Microphone disconnected.');
   }
 
   private receive(chunk: Float32Array) {
@@ -260,10 +298,10 @@ export class HandsFreeListener {
   }
 
   pause() { if (this.vad && this.state !== 'off') { this.stream?.getAudioTracks().forEach(track=>{track.enabled=false;});this.vad.reset(); this.manualFrames = [];this.manualSamples=0; this.set('paused'); } }
-  resume() { if (this.vad && (this.state === 'paused' || this.state === 'manual')) { this.stream?.getAudioTracks().forEach(track=>{track.enabled=true;});this.vad.reset(); this.manualFrames = [];this.manualSamples=0; this.set(this.vad.calibrated ? 'listening' : 'calibrating'); } }
+  resume() { if (this.vad && (this.state === 'paused' || this.state === 'manual')) { this.stream?.getAudioTracks().forEach(track=>{track.enabled=true;});this.vad.reset(); this.manualFrames = [];this.manualSamples=0; this.lastChunkAt = Date.now(); this.set(this.vad.calibrated ? 'listening' : 'calibrating'); } }
 
   /** Push-to-talk fallback through the same capture graph, regardless of detection. */
-  beginManual() { if (this.vad && this.state !== 'off' && this.state !== 'starting') { this.stream?.getAudioTracks().forEach(track=>{track.enabled=true;});this.vad.reset(); this.manualFrames = [];this.manualSamples=0; this.set('manual'); } }
+  beginManual() { if (this.vad && this.state !== 'off' && this.state !== 'starting') { this.stream?.getAudioTracks().forEach(track=>{track.enabled=true;});this.vad.reset(); this.manualFrames = [];this.manualSamples=0; this.lastChunkAt = Date.now(); this.set('manual'); } }
   endManual(): boolean {
     if (this.state !== 'manual' || !this.vad) return false;
     const frames = this.manualFrames; this.manualFrames = []; this.pause();
@@ -277,9 +315,10 @@ export class HandsFreeListener {
 
   stop() {
     this.generation++;
+    clearInterval(this.watch); this.watch = undefined; this.mutedSince = undefined;
     this.nodes.forEach(node => { try { node.disconnect(); } catch { /* already disconnected */ } });
     this.nodes = [];
-    this.stream?.getTracks().forEach(track => { track.onended = null; track.stop(); });
+    this.stream?.getTracks().forEach(track => { track.onended = null; track.onmute = null; track.onunmute = null; track.stop(); });
     this.stream = undefined;
     void this.context?.close().catch(() => undefined);
     this.context = undefined; this.vad = undefined; this.manualFrames = [];

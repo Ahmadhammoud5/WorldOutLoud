@@ -18,9 +18,10 @@ export const INTERRUPTS_QUESTION = (alert: WarningLike) => !!alert.closer || ale
 /** A warning held during the question is still said afterwards only if this recent. */
 export const HELD_MAX_AGE_MS = 4000;
 
-/** After the question: at most ONE held warning (urgent first, then the newest), and only a recent one. No backlog:
- *  the obstacle tracker keeps watching and warns again if the obstacle gets closer. */
+/** After the question the ANSWER comes first: at most ONE held warning is still said, and only an urgent and recent
+ *  one. Ordinary held warnings are dropped, never replayed as a backlog: the laptop holds ordinary warnings during the
+ *  user's turn without consuming them (awareness.user_turn), so an obstacle that is still in the way is announced again
+ *  afterwards, and one that is gone is never said (2026-11-28 phone report). */
 export function pickHeld<T extends { alert: WarningLike; at: number }>(items: T[], now: number): T | undefined {
-  const recent = items.filter(item => now - item.at <= HELD_MAX_AGE_MS);
-  return recent.filter(item => URGENT(item.alert)).pop() ?? recent.pop();
+  return items.filter(item => now - item.at <= HELD_MAX_AGE_MS && URGENT(item.alert)).pop();
 }

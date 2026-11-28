@@ -114,30 +114,88 @@ it('runs repeated hands-free questions: listen → think → speak → listen, w
   expect(FakeAudioContext.instances[0].closed).toBe(true);
 });
 
-it('recovers from unrecognized speech without retrying, and pauses after repeated failures', async () => {
+it('keeps listening after failed questions: every failure is said, hands-free never switches itself off', async () => {
+  // 2026-11-28 phone report: after three failed questions (busy server, blurred view, network) hands-free used to
+  // switch itself off and only Record/Send was left.
   const f = fixture();
   render(<LiveAssistant client={f.client}/>);
   await settle(); await settle();
   await feed(noise(0.8)); await listenReady();
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 4; attempt++) {
     await feed(join(tone(1), noise(1.3)));
     expect(f.asks()).toHaveLength(attempt);
     await act(async () => { f.pendingAnswers[attempt - 1].resolve(json({ detail: 'Processing is busy.' }, 429)); await vi.advanceTimersByTimeAsync(0); });
-    if (attempt === 1) expect(spoken().at(-1)).toBe("I'm still working on your last question.");
+    expect(spoken().at(-1)).toBe("I'm still working on your last question.");
     await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(1300); });
+    expect(phase()).toBe('Listening');
   }
-  expect(screen.getByText(/paused after three failed questions/)).toBeInTheDocument();
-  expect(spoken().at(-1)).toBe("I've stopped listening after several problems. Press Ask to try again.");
-  await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(600); });
-  expect((screen.getByLabelText('Hands-free listening') as HTMLInputElement).checked).toBe(false);
+  expect(screen.queryByText(/paused after three failed questions/)).toBeNull();
+  expect((screen.getByLabelText('Hands-free listening') as HTMLInputElement).checked).toBe(true);
+  // The next spoken question goes out by itself, and the manual fallback still exists.
   await feed(join(tone(1), noise(1.3)));
-  expect(f.asks()).toHaveLength(3);                 // no automatic retries or new questions
-  // Manual fallback still works through the same microphone.
-  fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
-  await feed(tone(1));
-  fireEvent.click(screen.getByRole('button', { name: 'Send question' }));
-  await settle();
-  expect(f.asks()).toHaveLength(4);
+  expect(f.asks()).toHaveLength(5);
+  expect(screen.getByRole('button', { name: 'Ask' })).toBeInTheDocument();
+});
+
+it('ten consecutive spoken questions in a row, with no manual microphone restart and no duplicates', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle();
+  await feed(noise(0.8)); await listenReady();
+  for (let turn = 1; turn <= 10; turn++) {
+    await feed(join(tone(1), noise(1.3)));
+    expect(f.asks()).toHaveLength(turn);
+    await act(async () => { f.pendingAnswers[turn - 1].resolve(reply(`Question ${turn}?`, `Answer ${turn}.`)); await vi.advanceTimersByTimeAsync(0); });
+    await feed(join(tone(1.5), noise(1.3)));      // its own answer leaking into the microphone: never a question
+    expect(f.asks()).toHaveLength(turn);
+    await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(700); });
+    expect(phase()).toBe('Listening');
+  }
+  expect(FakeAudioContext.instances.filter(c => !c.closed)).toHaveLength(1);
+  expect(f.media.mock.calls.filter(([c]) => c.audio)).toHaveLength(1);    // one microphone stream for the whole session
+});
+
+it('restarts the microphone by itself when it is lost, at most three times a minute, then says so', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle();
+  await feed(noise(0.8)); await listenReady();
+  const micRequests = () => f.media.mock.calls.filter(([c]) => c.audio).length;
+  for (let loss = 1; loss <= 3; loss++) {
+    await act(async () => { f.mic.onended?.(); await vi.advanceTimersByTimeAsync(5100); });   // track ended (iOS interruption)
+    await act(async () => { FakeAudioContext.instances.at(-1)!.feed(noise(0.8)); await vi.advanceTimersByTimeAsync(0); });
+    expect(micRequests()).toBe(1 + loss);
+    expect(FakeAudioContext.instances.filter(c => !c.closed)).toHaveLength(1);   // never two streams at once
+    expect(phase()).toBe('Listening');
+    expect(screen.queryByRole('button', { name: 'Retry microphone' })).toBeNull();
+    // and it still hears the next question
+    await act(async () => { FakeAudioContext.instances.at(-1)!.feed(join(tone(1), noise(1.3))); await vi.advanceTimersByTimeAsync(0); });
+    expect(f.asks()).toHaveLength(loss);
+    await act(async () => { f.pendingAnswers[loss - 1].resolve(reply('Q?', 'A.')); await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(700); });
+  }
+  // A fourth loss within the same minute: no endless reconnection; spoken and on screen, with a retry button.
+  await act(async () => { f.mic.onended?.(); await vi.advanceTimersByTimeAsync(6000); });
+  expect(micRequests()).toBe(4);
+  expect(screen.getByText(/could not be restarted automatically/)).toBeInTheDocument();
+  expect(spoken()).toContain(spoken().find(text => /microphone/i.test(text)));
+  fireEvent.click(screen.getByRole('button', { name: 'Retry microphone' }));
+  await settle(); await settle();
+  expect(micRequests()).toBe(5);
+});
+
+it('reopens a microphone left muted after speaking (safety net), keeping half-duplex while anything plays', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle();
+  await feed(noise(0.8)); await listenReady();
+  await feed(join(tone(1), noise(1.3)));
+  expect(phase()).toBe('Thinking…');
+  await act(async () => { f.pendingAnswers[0].resolve(reply('Q?', 'A long answer.')); await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+  expect(phase()).toBe('Speaking');                 // still speaking: the microphone stays closed
+  await act(async () => { utterances.at(-1)?.onend?.(); await vi.advanceTimersByTimeAsync(5000); });
+  expect(phase()).toBe('Listening');
 });
 
 it('pauses microphone input during explicit answer replay, then resumes listening',async()=>{
@@ -249,7 +307,7 @@ it('an urgent warning interrupts the answer at once, then the interrupted senten
   expect(phase()).toBe('Listening');
 });
 
-it('never talks over the user: a warning during their question is spoken right after it is sent', async () => {
+it('never talks over the user: an ordinary warning during the question is not replayed, the answer comes first', async () => {
   const f = fixture();
   render(<LiveAssistant client={f.client}/>);
   await settle(); await settle(); await feed(noise(0.8)); await listenReady();
@@ -261,13 +319,22 @@ it('never talks over the user: a warning during their question is spoken right a
   expect(spoken()).toEqual([]);                                          // not spoken into the recording
   await feed(noise(1.3));
   expect(f.asks()).toHaveLength(1);
-  expect(spoken()).toEqual(['Chair in the middle of the camera view.']);
-  // The answer waits for the warning to finish before it is spoken.
+  expect(spoken()).toEqual([]);                                          // no backlog replayed after the question
   await act(async () => { f.pendingAnswers[0].resolve(reply('Is my path clear?', 'There is a chair in the centre of the camera view. The path appears obstructed.')); await vi.advanceTimersByTimeAsync(0); });
-  expect(spoken()).toHaveLength(1);
-  act(() => { utterances.at(-1)?.onend?.(); });
-  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-  expect(spoken().at(-1)).toBe('There is a chair in the centre of the camera view. The path appears obstructed.');
+  expect(spoken()).toEqual(['There is a chair in the centre of the camera view. The path appears obstructed.']);
+});
+
+it('an urgent warning held during the question is still said once it has been sent', async () => {
+  const f = fixture();
+  render(<LiveAssistant client={f.client}/>);
+  await settle(); await settle(); await feed(noise(0.8)); await listenReady();
+  await feed(tone(0.6));
+  awarenessQueue.push(alertAck(4, "Careful, you're getting closer to the chair.", { closer: true }));
+  await next();
+  expect(spoken()).toEqual([]);
+  await feed(noise(1.3));
+  expect(f.asks()).toHaveLength(1);
+  expect(spoken()).toEqual(["Careful, you're getting closer to the chair."]);
 });
 
 it('queues warnings instead of dropping them, honours tone-only and alerts-off, and sends the declared camera facing', async () => {
