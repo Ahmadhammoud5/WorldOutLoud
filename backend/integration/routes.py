@@ -92,6 +92,8 @@ async def prepare(request:Request,sid:str,token=Depends(authorized)):
     0.31-0.36 s after 15 s idle vs 0.08 s, measured). Nothing is recorded or stored."""
     from fastapi.concurrency import run_in_threadpool
     import asyncio
+    from backend.integration import image_embeddings
+    image_embeddings.speech_started()   # background image embeddings wait while the user speaks
     transcriber = getattr(request.app.state, "transcriber", None)
     if transcriber is not None and hasattr(transcriber, "nudge"):
         task = asyncio.get_running_loop().create_task(run_in_threadpool(transcriber.nudge))
@@ -290,6 +292,54 @@ async def sign_events(request: Request, sid: str, token=Depends(authorized)):
     return [public_event(row) for row in rows]
 
 
+@router.get("/{sid}/memory/visual")
+async def visual_search(request: Request, sid: str, q: str = Query(..., min_length=1, max_length=200),
+                        language: Literal["en", "fr", "ar"] | None = None, limit: int = Query(5, ge=1, le=20),
+                        token=Depends(authorized)):
+    """Stored views of this session ranked by how well they match a description (CLIP text -> image).
+    The text is encoded outside the session worker, so the camera path never waits for it."""
+    from fastapi.concurrency import run_in_threadpool
+    from backend.integration import image_embeddings
+    from backend.integration.memory import visual_query
+    encoder = image_embeddings.text_encoder()
+    if encoder is None or not image_embeddings.text_available(language):
+        raise HTTPException(503, "Image search is not available (image embeddings are off or not provisioned).")
+    phrase = visual_query(q) or q
+    vector = await run_in_threadpool(encoder.encode, phrase, language)
+    return await service(request).control("visual_rank", sid, token, vector, limit, None, phrase,
+                                          image_embeddings.encoder_kind(language))
+
+
+@router.get("/{sid}/frames/{frame_id}/similar")
+async def similar_frames(request: Request, sid: str, frame_id: int, limit: int = Query(5, ge=1, le=20),
+                         token=Depends(authorized)):
+    """Stored views that look like this stored view (image -> image, cosine of stored vectors)."""
+    integration = service(request)
+    vector = await integration.control("visual_frame_vector", sid, token, frame_id)
+    return await integration.control("visual_rank", sid, token, vector, limit, frame_id)
+
+
+@router.get("/{sid}/memory/similar-to-current")
+async def similar_to_current(request: Request, sid: str, limit: int = Query(5, ge=1, le=20), token=Depends(authorized)):
+    """Stored views that look like the newest privacy-checked live view. The live view is embedded outside the
+    session worker and never stored."""
+    from fastapi.concurrency import run_in_threadpool
+    from backend.integration import image_embeddings
+    from backend.integration.service import decode_jpeg
+    integration = service(request)
+    jpeg = await integration.control("visual_current", sid, token)
+    if not image_embeddings.available():
+        raise HTTPException(503, "Image search is not available (image embeddings are off or not provisioned).")
+    vector = await run_in_threadpool(lambda: image_embeddings.shared_image_encoder().encode(image_embeddings.views(decode_jpeg(jpeg))))
+    return await integration.control("visual_rank", sid, token, vector, limit)
+
+
+@router.get("/{sid}/memory/visual/status")
+async def visual_status(request: Request, sid: str, token=Depends(authorized)):
+    """Image-embedding coverage of this session's stored views and the background indexer's state (counts only)."""
+    return await service(request).control("visual_status", sid, token)
+
+
 @router.get("/{sid}/questions")
 async def questions(request: Request, sid: str, token=Depends(authorized)):
     rows = await service(request).control("questions", sid, token)
@@ -306,6 +356,7 @@ class ScopedProvider:
         self.selection_error = None
         self.used_image = None  # the exact (redacted) bytes given to the VLM, for the answer's evidence thumbnail
         self.memory_miss = False  # a sign/door memory question with no recorded match
+        self.visual_miss = False  # an appearance memory question that no stored view clearly matches
         # This session's last few stored turns (oldest first): lets "What colour is it?" or "And the
         # room number?" refer back. Context only; never used as evidence about the current view.
         self.history = []
@@ -345,7 +396,8 @@ class ScopedProvider:
                 if event_id is not None:
                     result=await self.integration.control('recall_event',self.sid,self.token,event_id)
                 elif self.mode=='historical':
-                    result=await self.integration.control('recall',self.sid,self.token,request.question)
+                    await _load_appearance_search(request.question, request.language)
+                    result=await self.integration.control('recall',self.sid,self.token,request.question,None,request.language)
                 else:result=await self.integration.control('select',self.sid,self.token,'current',None,False,True)
             else:result=await self.integration.control('select',self.sid,self.token,self.mode,self.frame_id,False,True)
             frame,self.frame_id,self.sampled_at,self.provenance=result
@@ -354,10 +406,30 @@ class ScopedProvider:
                 from backend.integration.memory import text_question
                 self.selection_error=exc.detail
                 self.memory_miss = self.mode == 'historical' and text_question(request.question)
+                from backend.integration.memory import VISUAL_MISS
+                self.visual_miss = self.mode == 'historical' and str(exc.detail).startswith(VISUAL_MISS)
                 return None
             raise
         self.used_image = frame.image if frame is not None else None
         return frame
+
+
+async def _load_appearance_search(question, language):
+    """An appearance question ("Did I pass a red chair?") needs the multilingual CLIP text encoder. It is loaded here,
+    outside the session worker (about 1 s, once; released after 5 idle minutes), so frames and warnings never wait
+    for it and no RAM is spent on it until such a question is asked."""
+    from fastapi.concurrency import run_in_threadpool
+    from backend.integration import image_embeddings
+    from backend.integration.memory import text_question, visual_query
+    encoder = image_embeddings.text_encoder()
+    if (encoder is None or encoder.loaded(language) or text_question(question) or not visual_query(question)
+            or not image_embeddings.text_available(language)):
+        return
+    try:
+        await run_in_threadpool(encoder.encode, "warm", language)
+    except Exception as exc:   # appearance search is optional: the object/time rules answer instead
+        import logging
+        logging.getLogger(__name__).error("Appearance-search encoder failed to load: %s", type(exc).__name__)
 
 
 def evidence_thumbnail(data):
@@ -473,6 +545,7 @@ class EvidenceVision:
         from backend.integration.language import DIRECTIVE, requested_language
         provenance = self.provider.provenance or {}
         live = provenance.get("live_objects") if provenance.get("source") == "live" else None
+        stored = provenance.get("source") == "stored"   # one saved view: absence claims are not allowed (intent.guard)
         forward = provenance.get("facing") == "forward"
         # The session language (Whisper's forced language) is authoritative, unless the person explicitly
         # asks for another language ("answer in English", "بالفرنسي"). Streamed sentences are tagged with it.
@@ -488,6 +561,7 @@ class EvidenceVision:
 
     async def _ensure_language(self, answer, question, language, provenance, live, forward):
         """A whole answer in the wrong language is never returned (it would be read by the wrong voice)."""
+        stored = provenance.get("source") == "stored"   # one saved view (intent.guard)
         from backend.integration.intent import guard
         from backend.integration.language import FALLBACK, matches
         sources = self._sources(provenance)
@@ -501,13 +575,14 @@ class EvidenceVision:
                 rewritten = None
         if rewritten and matches(rewritten, language, sources):
             self.language_correction = "rewritten"
-            answer, guarded = guard(rewritten, question, language, live, forward)
+            answer, guarded = guard(rewritten, question, language, live, forward, stored)
             self.guarded = self.guarded or guarded
             return answer
         self.language_correction = "fallback"
         return FALLBACK[language]
 
     async def _answer(self, image, question, provenance, live, forward, language):
+        stored = provenance.get("source") == "stored"   # one saved view (intent.guard)
         from backend.integration.intent import guard, path_answer, question_intents
         intents = question_intents(question)
         memory = provenance.get("memory")
@@ -561,9 +636,9 @@ class EvidenceVision:
         answer = await self._vlm(image, question, provenance,
                                  stream=self.on_phrase is not None and "distance" not in intents
                                  and hasattr(self.vision, "answer_stream"),
-                                 unsafe=lambda text: guard(text, question, language, live, forward)[1],
+                                 unsafe=lambda text: guard(text, question, language, live, forward, stored)[1],
                                  transform=lambda text: spoken_style(text, language, egocentric_ok)[0])
-        answer, self.guarded = guard(answer, question, language, live, forward)
+        answer, self.guarded = guard(answer, question, language, live, forward, stored)
         if not self.guarded:  # the guard's fixed texts are already phrased for listening
             answer, self.restyled = spoken_style(answer, language, egocentric_ok)
         return answer
@@ -576,6 +651,19 @@ class EvidenceVision:
                        f"{provenance['age_seconds']:.1f} seconds before retrieval. Things may have changed since.")
         else:
             context = f"Evidence mode: {self.provider.mode}; stored frame captured at {self.provider.sampled_at}."
+            # One saved view never proves that something was absent (only some views are kept). 2026-11-28 end-to-end
+            # check: "Did I pass a fire extinguisher?" answered from an unrelated saved view became "No, you did not".
+            context += (" This is ONE saved view from earlier; it cannot show everything the user passed. If it does "
+                        "not show what the user asks about, say that this saved view does not show it and that you "
+                        "cannot tell whether it was there. Never say that something was not there or was not passed.")
+            visual = provenance.get("visual")
+            if visual:
+                # Retrieved by image-embedding similarity (service.recall): a candidate, not a confirmation.
+                context += (" This saved view was selected because it LOOKS similar to the user's description "
+                            f"({json.dumps(visual['query'], ensure_ascii=False)}); similarity is not proof. Examine the image: "
+                            "describe only what it actually shows. If it does not clearly show what the user asked about "
+                            "(for example a different colour or no such object), say that this saved view does not show it and "
+                            "that you cannot confirm it was seen; never claim it was seen without visible evidence.")
         perception = provenance.get("perception")
         if perception:
             # Same frame only. Detector/OCR output is supporting, possibly wrong data.
@@ -824,13 +912,14 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
     try:
         result = (await workflow.ask(audio_bytes, initial)).model_dump()
     except (AssistantError, WorkflowError, TranscriptionError) as exc:
-        if exc.status_code==404 and provider.memory_miss and transcriber.last is not None:
+        if exc.status_code==404 and (provider.memory_miss or provider.visual_miss) and transcriber.last is not None:
             # Grounded "not recorded" answer, spoken like any answer. The current view is never
             # used as a substitute for missing historical evidence.
-            from backend.integration.memory import not_recorded
+            from backend.integration.memory import not_recorded, not_seen
             heard = transcriber.last
+            said = not_seen if provider.visual_miss and not provider.memory_miss else not_recorded
             result = {"question": heard.text.strip(), "language": heard.language,
-                      "answer": not_recorded(heard.language or language_hint or 'en'),
+                      "answer": said(heard.language or language_hint or 'en'),
                       "speech_model": heard.model or transcriber.model_name, "vision_model": None,
                       "transcription_seconds": heard.transcription_seconds, "retrieval_seconds": None,
                       "answering_seconds": 0.0, "total_seconds": heard.transcription_seconds}
@@ -851,6 +940,9 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
                 # Why it was or was not: "used", "none" (no pause reported) or "expired (N s old)".
                 "evidence_pin": provenance.get("pin"),
                 "perception": provenance.get("perception"),
+                # Appearance retrieval (image embeddings): query, similarity, rank, coverage; never vectors or pixels.
+                "visual_evidence": provenance.get("visual"),
+                "retrieval_method": provenance.get("retrieval_method"),
                 # Which exact frame was answered from: verify that preview and answer match.
                 "evidence_preview": evidence_thumbnail(supplied.image if supplied else provider.used_image)
                 if (supplied or provider.used_image) else None}
@@ -888,6 +980,8 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
     response['speech_breakdown']=getattr(transcriber.last,'breakdown',None)
     if provider.memory_miss:
         response['answer_source']='memory_not_recorded'
+    elif provider.visual_miss:
+        response['answer_source']='memory_no_matching_view'
     memory=(provenance.get('memory') or {})
     # The cited sign event (if any): lets "the one before that" continue from this answer.
     response['memory']=None if not memory else {

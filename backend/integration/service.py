@@ -161,6 +161,7 @@ class IntegrationSettings:
 
 class SessionWorker:
     """All methods, including construction/close, run on the same worker thread."""
+    visual = None   # image_embeddings.Indexer when provisioned (class default: also safe for partially built workers)
     def __init__(self, settings, database_factory=SessionDatabase, detector_factory=None,
                  extractor_factory=None, clock=time.time, privacy_factory=None):
         self.settings, self.clock = settings, clock
@@ -189,6 +190,7 @@ class SessionWorker:
         self.synthesizer = None
         self.detector = None
         self.extractor_factory = extractor_factory
+        self.visual = None  # image_embeddings.Indexer (background image embeddings of stored keyframes) or None
         try:
             # Session credentials intentionally do not survive a server restart.
             # Remove only observations owned by recorded integration sessions.
@@ -210,6 +212,11 @@ class SessionWorker:
                 privacy_factory = FaceRedactor
             self.redactor = privacy_factory()
             self.warm_models()
+            # Image embeddings of stored keyframes (optional; WOL_IMAGE_EMBEDDINGS=0 disables). Nothing is loaded
+            # until the first stored frame; a missing model only means no appearance search.
+            from backend.integration import image_embeddings
+            if image_embeddings.available():
+                self.visual = image_embeddings.Indexer(self.visual_wait)
         except BaseException:
             self.db.close()
             raise
@@ -242,6 +249,7 @@ class SessionWorker:
             if now - item["captured_at"] > CURRENT_MAX_AGE:
                 del self.pinned[sid]
         self.release_unused_ocr()
+        self.pump_visual()
 
     def create(self, language):
         self.sweep()
@@ -408,6 +416,8 @@ class SessionWorker:
         self.memory_stats.pop(sid, None)
         self.alerts.pop(sid, None)
         self.ocr_pending = [item for item in getattr(self, "ocr_pending", []) if item[0] != sid]
+        if getattr(self, "visual", None) is not None:
+            self.visual.forget(sid)
 
     def ingest(self, sid, token, image, sequence, captured_at, facing="unknown", device=None):
         """``device``: optional phone motion-sensor readings for this sample ({'pitch': camera elevation in degrees,
@@ -481,6 +491,8 @@ class SessionWorker:
         preview = self.preview(safe)
         lap("preview")
         timings["total"] = round(sum(timings.values()), 1)
+        self.recent_frame_ms = (self.__dict__.get("recent_frame_ms", []) + [timings["total"]])[-5:]
+        self.pump_visual()
         if quality and quality["usable"]:
             # Real validated (redacted) pixels for current-view questions, even when memory
             # selection skipped them as a duplicate/interval sample.
@@ -642,6 +654,10 @@ class SessionWorker:
                 self.db.save_evidence(frame_id, evidence)
                 self.record_event(sid, frame_id, evidence, extras)
             deleted = self.db.prune_memory(sid, MEMORY_FRAMES)
+        if self.visual is not None:
+            self.visual.discard(deleted)
+            if frame_id not in deleted:
+                self.visual.enqueue(sid, frame_id, candidate["image"])
         stats["write_ms"] = (stats["write_ms"] + [round((time.perf_counter() - started) * 1000, 1)])[-200:]
         stats["bytes_written"] += getattr(self.db, "last_bytes", 0)
         if text:
@@ -910,6 +926,8 @@ class SessionWorker:
         phrases = self.natural_phrases if result["alerts"] else None
         for alert in result["alerts"]:
             recent[alert["id"]] = {"text": alert["text"], "language": alert["language"], "at": captured_at}
+            if alert.get("closer") or alert.get("kind") in ("near_field", "looming"):
+                self.urgent_alert_at = time.monotonic()   # background image embeddings wait (image_embeddings.URGENT_HOLD)
             if phrases is not None:
                 # Start the natural voice now (enqueue only): ready by the time the client has played the tone.
                 phrases.request(alert["text"], alert["language"], urgent=True)
@@ -1167,7 +1185,173 @@ class SessionWorker:
         if not rows:raise HTTPException(404,'No camera or visual memory evidence is available.')
         return self.select(sid,token,'historical',rows[0]['id'])
 
-    def recall(self,sid,token,question,anchor=None):
+    # --- Image embeddings (image_embeddings.py, docs/VISUAL_EMBEDDINGS.md) ---------------------------------------
+    def visual_wait(self):
+        """Why background image embeddings must wait now (None = may run): live work always comes first."""
+        from backend.integration import image_embeddings as ie
+        if ie.user_speaking():
+            return "user_speaking"
+        if not self.voice_idle():
+            return "conversation"
+        if time.monotonic() - self.__dict__.get("urgent_alert_at", -1e9) < ie.URGENT_HOLD:
+            return "urgent_warning"
+        recent = sorted(self.__dict__.get("recent_frame_ms", []))
+        if recent and recent[len(recent) // 2] > ie.FRAME_BEHIND_MS:
+            return "camera_behind"
+        return ie.system_pressure()
+
+    def pump_visual(self):
+        """Store finished image embeddings (worker thread: one DB connection) and start the next job when allowed.
+        A vector is written only while its frame still exists in its session, so a stopped session, an expired
+        one or a pruned frame never gets an embedding back."""
+        from backend.integration import image_embeddings as ie
+        if self.visual is None:
+            return
+        for sid, frame_id, vector, _ in self.visual.pump():
+            if sid not in self.pipelines:
+                self.visual.stats["dropped_deleted"] += 1
+                continue
+            try:
+                with self.db.connection.transaction():
+                    self.db.connection.execute(
+                        "INSERT INTO embeddings (frame_id,model,vector,dimensions,revision,normalization) "
+                        "SELECT %s,%s,%s,%s,%s,%s WHERE EXISTS (SELECT 1 FROM frames WHERE id=%s AND stream=%s) "
+                        "ON CONFLICT (frame_id) DO UPDATE SET model=EXCLUDED.model,vector=EXCLUDED.vector,"
+                        "dimensions=EXCLUDED.dimensions,revision=EXCLUDED.revision,normalization=EXCLUDED.normalization",
+                        (frame_id, ie.MODEL_ID, np.asarray(vector, np.float32).tobytes(), ie.DIMENSIONS, ie.REVISION,
+                         ie.NORMALIZATION, frame_id, sid))
+            except Exception as exc:   # type only; the frame simply stays without a vector (coverage shows it)
+                logger.error("Storing an image embedding failed: %s", type(exc).__name__)
+                continue
+        # The text encoder (+128 MB) is NOT pre-loaded (measured 2026-11-28: the laptop is RAM-bound); the route loads
+        # it outside the worker when an appearance question actually arrives (routes.ScopedProvider.retrieve).
+        self.visual_backfill()
+
+    def visual_backfill(self):
+        """At most every 5 s, when idle: queue one stored frame of a live session that has no current vector yet
+        (frames that waited while the queue was full, or stored while image embeddings were off)."""
+        from backend.integration import image_embeddings as ie
+        now = time.monotonic()
+        if not self.visual.idle() or now - self.__dict__.get("visual_backfill_at", -1e9) < 5 or not self.pipelines:
+            return
+        self.visual_backfill_at = now
+        if self.visual_wait() is not None:
+            return
+        skip = self.__dict__.setdefault("visual_skip", set())
+        row = self.db.connection.execute(
+            "SELECT f.id, f.stream FROM frames f JOIN wol_sessions s ON s.id=f.stream "
+            "LEFT JOIN embeddings e ON e.frame_id=f.id AND e.model=%s AND e.revision=%s "
+            "WHERE e.frame_id IS NULL AND NOT (f.id = ANY(%s)) ORDER BY f.captured_at DESC LIMIT 1",
+            (ie.MODEL_ID, ie.REVISION, list(skip))).fetchone()
+        if row is None or row["stream"] not in self.pipelines:
+            return
+        skip.add(row["id"])   # one attempt per frame: a frame that fails is not retried forever
+        encoded = self.db.encoded(row["stream"], row["id"])
+        image = None if encoded is None else decode_jpeg(encoded)
+        if image is not None:
+            self.visual.enqueue(row["stream"], row["id"], image)
+
+    def visual_coverage(self, sid):
+        from backend.integration import image_embeddings as ie
+        row = self.db.connection.execute(
+            "SELECT count(*) AS stored, count(e.frame_id) AS embedded FROM frames f LEFT JOIN embeddings e "
+            "ON e.frame_id=f.id AND e.model=%s AND e.revision=%s WHERE f.stream=%s", (ie.MODEL_ID, ie.REVISION, sid)).fetchone()
+        waiting = sum(1 for item in self.visual.queue if item[0] == sid) if self.visual is not None else 0
+        return {"stored_views": row["stored"], "embedded": row["embedded"], "waiting": waiting}
+
+    def visual_vectors(self, sid):
+        """(frame ids, n x 512 matrix) of this session's embedded views (current model only)."""
+        from backend.integration import image_embeddings as ie
+        rows = self.db.connection.execute(
+            "SELECT e.frame_id, e.vector FROM embeddings e JOIN frames f ON f.id=e.frame_id "
+            "WHERE f.stream=%s AND e.model=%s AND e.revision=%s", (sid, ie.MODEL_ID, ie.REVISION)).fetchall()
+        if not rows:
+            return [], None
+        return [r["frame_id"] for r in rows], np.stack([np.frombuffer(bytes(r["vector"]), np.float32) for r in rows])
+
+    def visual_similarities(self, sid, question, language=None):
+        """Appearance similarity of the question to every embedded stored view, or None when this question is not
+        a visual description, image embeddings are off/unprovisioned, or the query encoder is still loading (then
+        the existing time/object lookup answers and the encoder loads in the background)."""
+        from backend.integration import image_embeddings as ie
+        from backend.integration.memory import VISUAL_ACCEPT, visual_query
+        if self.visual is None:
+            return None
+        phrase = visual_query(question)
+        language = language if language in ("en", "fr", "ar") else None
+        encoder = ie.text_encoder()
+        if not phrase or encoder is None or not ie.text_available(language):
+            return None
+        if not encoder.loaded(language):
+            ie.warm_text(language)
+            return None
+        ids, matrix = self.visual_vectors(sid)
+        if matrix is None:
+            return None
+        started = time.perf_counter()
+        scores = matrix @ encoder.encode(phrase, language)
+        kind = ie.encoder_kind(language)
+        return {"query": phrase, "scores": dict(zip(ids, (float(s) for s in scores))), "encoder": kind,
+                "accept": VISUAL_ACCEPT[kind], "coverage": self.visual_coverage(sid),
+                "ms": round((time.perf_counter() - started) * 1000, 1)}
+
+    def visual_rank(self, sid, token, vector, limit=5, exclude=None, query=None, encoder=None):
+        """Stored views of this session ranked by cosine similarity to ``vector`` (a CLIP text or image vector).
+        Returns frame metadata and scores only (no pixels, no vectors)."""
+        from backend.integration.memory import LABEL_BONUS, VISUAL_ACCEPT, query_labels, visual_scores
+        self.authorize(sid, token)
+        if self.visual is None:
+            raise HTTPException(503, "Image search is not available (image embeddings are off or not provisioned).")
+        ids, matrix = self.visual_vectors(sid)
+        coverage = self.visual_coverage(sid)
+        if matrix is None:
+            return {"query": query, "results": [], "coverage": coverage, "answered": False}
+        rows = {r["id"]: r for r in self.db.search(stream=sid, limit=100)}
+        scores = matrix @ np.asarray(vector, np.float32)
+        labels = query_labels(query) if query else []
+        if labels:
+            scores = visual_scores(scores, [[o["label"] for o in rows.get(i, {}).get("objects", [])] for i in ids], labels)
+        order = [i for i in np.argsort(-scores) if ids[i] != exclude and ids[i] in rows][:limit]
+        accept = VISUAL_ACCEPT.get(encoder) if encoder else None
+        results = [{"frame_id": ids[i], "similarity": round(float(scores[i]), 3), "sampled_at": iso(rows[ids[i]]["captured_at"]),
+                    "objects": sorted({o["label"] for o in rows[ids[i]].get("objects", [])}),
+                    "ocr_text": rows[ids[i]].get("ocr_text", "")} for i in order]
+        return {"query": query, "encoder": encoder, "accept": accept, "label_bonus": LABEL_BONUS if labels else 0.0,
+                "results": results, "coverage": coverage,
+                "answered": bool(results) and (accept is None or results[0]["similarity"] >= accept)}
+
+    def visual_frame_vector(self, sid, token, frame_id):
+        """The stored vector of one of this session's frames (for "similar views"), or 404/409."""
+        from backend.integration import image_embeddings as ie
+        self.authorize(sid, token)
+        if self.visual is None:
+            raise HTTPException(503, "Image search is not available (image embeddings are off or not provisioned).")
+        row = self.db.connection.execute(
+            "SELECT e.vector FROM embeddings e JOIN frames f ON f.id=e.frame_id WHERE f.stream=%s AND f.id=%s "
+            "AND e.model=%s AND e.revision=%s", (sid, frame_id, ie.MODEL_ID, ie.REVISION)).fetchone()
+        if row is None:
+            exists = self.db.connection.execute("SELECT 1 FROM frames WHERE stream=%s AND id=%s", (sid, frame_id)).fetchone()
+            raise HTTPException(409 if exists else 404, "This view has no image embedding yet." if exists else
+                                "Frame is unavailable in this session.")
+        return np.frombuffer(bytes(row["vector"]), np.float32)
+
+    def visual_current(self, sid, token):
+        """The newest privacy-checked live view (redacted JPEG) for "find views like what I see now"."""
+        self.authorize(sid, token)
+        item = self.current.get(sid)
+        if item is None or self.clock() - item["captured_at"] > CURRENT_MAX_AGE:
+            raise HTTPException(404, "No fresh camera view. Start the camera first.")
+        return item["image"]
+
+    def visual_status(self, sid, token):
+        self.authorize(sid, token)
+        from backend.integration import image_embeddings as ie
+        return {"enabled": ie.enabled(), "available": self.visual is not None, "model": ie.MODEL_ID, "revision": ie.REVISION,
+                "dimensions": ie.DIMENSIONS, "coverage": self.visual_coverage(sid) if self.visual is not None else None,
+                "indexer": self.visual.report() if self.visual is not None else None,
+                "text_languages": [l for l in ("en", "fr", "ar") if ie.text_available(l)]}
+
+    def recall(self,sid,token,question,anchor=None,language=None):
         """Historical evidence: sign events first (hybrid ranking), else Mira's frame lookup."""
         from backend.integration.memory import choose, rank_events, specific_terms, text_question, _folded_question
         now=self.clock()
@@ -1213,10 +1397,24 @@ class SessionWorker:
             result[3]['retrieval_method']='event memory: time/exact text/type/semantic/sequence'
             return result
         rows=self.frames(sid,token,start=self.clock()-900,end=self.clock()+2,limit=100)
-        row=choose(rows,question,self.clock())
-        if row is None:raise HTTPException(404,'No matching historical evidence in this session. Browse visual memory or ask about a specific saved frame.')
+        visual=self.visual_similarities(sid,question,language)
+        row=choose(rows,question,self.clock(),visual=visual)
+        if row is None:
+            if visual is not None:
+                from backend.integration.memory import VISUAL_MISS
+                raise HTTPException(404,VISUAL_MISS+' Views are saved only now and then, so it may still have been there.')
+            raise HTTPException(404,'No matching historical evidence in this session. Browse visual memory or ask about a specific saved frame.')
+        via_visual=bool(row.pop('_via_visual',False))
         result=self.select(sid,token,'historical',row['id'])
-        result[3]['retrieval_method']='scoped time/text/object lookup'
+        if via_visual:
+            ranked=sorted(visual['scores'].values(),reverse=True)
+            result[3]['visual']={'query':visual['query'],'similarity':round(visual['scores'][row['id']],3),
+                                 'rank':ranked.index(visual['scores'][row['id']])+1,'views_compared':len(ranked),
+                                 'encoder':visual['encoder'],'accept':visual['accept'],'coverage':visual['coverage'],
+                                 'query_ms':visual['ms']}
+            result[3]['retrieval_method']='visual memory: image embeddings + objects + time'
+        else:
+            result[3]['retrieval_method']='scoped time/text/object lookup'
         return result
 
     @property
@@ -1415,6 +1613,8 @@ class SessionWorker:
             self.ocr_pending = []
             self.ocr_waiting.clear()
             self.ocr_executor.shutdown(wait=False, cancel_futures=True)
+            if getattr(self, "visual", None) is not None:
+                self.visual.close()
             if getattr(self, "fast_pool", None):
                 self.fast_pool.shutdown(wait=False, cancel_futures=True)
             self.pipelines.clear()

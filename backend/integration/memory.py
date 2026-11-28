@@ -56,10 +56,11 @@ def normalized(text):
     return arabic_numbers_to_digits(text) if any('؀'<=c<='ۿ' for c in text) else text
 
 
-PAST=(r'\b(earlier|previous|previously|passed|remember|ago|was|were|did .{0,60}(say|see|read)|did\b.{0,40}\bsigns?|before (now|this|that|i|we))\b',
+PAST=(r'\b(earlier|previous|previously|passed|remember|ago|was|were|did .{0,60}(say|see|read|pass|notice)|(have|had) (i|we) (seen|passed|noticed)|did\b.{0,40}\bsigns?|before (now|this|that|i|we))\b',
       r'\b(avant|precedent|precedente|souviens|je suis passe|je viens de passer|auparavant|tout a l.heure|etait|avais|avait|disait|indiquait|affichait|montrait|ai vu|as vu|avons vu|avez vu)\b',
       # MSA plus Levantine past forms ("كان مكتوب", "مرقنا" = we passed, "شفنا" = we saw).
-      r'(قريت|قرات|قبل قليل|قبل شوي|من قبل|سابق|مررت|مررنا|مرقنا|مرقت|مرينا|رايت|شفنا|تتذكر|مكتوبا|منذ|(?<![ء-ي])[وف]?كان(?:ت|وا)?(?![ء-ي]))')   # كان as a word: never inside المكان (the place)
+      # 2026-11-28: "شفت" (did you/I see) and "مريت" (I passed) for appearance questions ("شفت سيارة بيضاء؟").
+      r'(قريت|قرات|قبل قليل|قبل شوي|من قبل|سابق|مررت|مررنا|مرقنا|مرقت|مرينا|مريت|رايت|شفنا|(?<![ء-ي])شفت(?![ء-ي])|تتذكر|مكتوبا|منذ|(?<![ء-ي])[وف]?كان(?:ت|وا)?(?![ء-ي]))')   # كان as a word: never inside المكان (the place)
 TEXT=('sign','label','written','read','text','say','ecrit','panneau','lire','texte','inscrit','لافت','مكتوب','نص','اقرا','كتب')
 OBJECTS={
     'chair':('chair','chaise','كرسي'), 'couch':('sofa','couch','canape','اريكة'),
@@ -99,8 +100,12 @@ def follow_up_intent(question):
     return bool(FOLLOW_UP.search(text)) and not NOW_WORDS.search(text)
 
 
-def choose(rows,question,now):
-    """Choose one scoped DB row, or None when a concrete requested term is absent."""
+def choose(rows,question,now,visual=None):
+    """Choose one scoped DB row, or None when a concrete requested term is absent.
+
+    ``visual`` (service.visual_similarities): appearance similarity of the question's description to the embedded
+    stored views. Then the best-matching view (plus the YOLO-label bonus) is chosen, or None when none reaches the
+    acceptance score, never simply the newest view; views not embedded yet fall back to the object/time rules."""
     text=normalized(question)
     recent=any(word in text for word in ('just','tout a l','viens','قبل قليل','للتو'))
     window=120 if recent else 900
@@ -124,6 +129,23 @@ def choose(rows,question,now):
     if needs_text:
         candidates=[row for row in candidates if row.get('ocr_text','').strip()]
     if not candidates:return None
+    if visual is not None and not needs_text and not numbers and not quoted:
+        scores=visual['scores']
+        embedded=[row for row in candidates if row['id'] in scores]
+        if embedded:
+            ranked=visual_scores([scores[row['id']] for row in embedded],
+                                 [[item['label'] for item in row.get('objects',[])] for row in embedded],
+                                 query_labels(visual['query']))
+            best=max(range(len(embedded)),key=lambda i:(float(ranked[i]),embedded[i]['captured_at']))
+            if float(ranked[best])>=visual['accept']:
+                return {**embedded[best],'_via_visual':True}
+        # No embedded view looks like the description. Views still waiting for their embedding count only when their
+        # stored YOLO labels name the asked object; never the newest view by default (end-to-end check 2026-11-28:
+        # an unrelated newest view led to "No, you did not see a horse").
+        wanted=query_labels(visual['query'])
+        pending=[row for row in candidates if row['id'] not in scores and wanted
+                 and set(wanted)<={item['label'] for item in row.get('objects',[])}]
+        return max(pending,key=lambda row:row['captured_at']) if pending else None
     def score(row):
         actual={item['label'] for item in row.get('objects',[])}
         return (sum(label in actual for label in labels),-abs(row['captured_at']-target) if target is not None else row['captured_at'],row['id'])
@@ -718,3 +740,99 @@ def not_recorded(language):
             'fr': "Je ne me souviens pas d'avoir lu quelque chose comme ça. Je ne l'ai peut-être pas vu nettement.",
             'ar': 'لا أتذكر أنني قرأت شيئًا كهذا. ربما لم أره بوضوح.'}.get(language, None) or \
         "I don't remember reading anything like that. I may not have seen it clearly."
+
+
+VISUAL_MISS = 'No saved view clearly matches that description.'
+
+
+def not_seen(language):
+    """No stored view looks like the description: said, never guessed, and never "it was not there" (views are
+    stored only now and then, so absence from memory is not absence from the world)."""
+    return {'en': "I don't have a saved view that clearly shows that. I only keep some views, so it may still have been there.",
+            'fr': "Je n'ai pas de vue enregistrée qui montre clairement cela. Je ne garde que certaines vues : c'était peut-être quand même là.",
+            'ar': 'ليس لدي مشهد محفوظ يُظهر ذلك بوضوح. أحتفظ ببعض المشاهد فقط، فربما كان موجودًا مع ذلك.'}.get(language) or         "I don't have a saved view that clearly shows that. I only keep some views, so it may still have been there."
+
+
+# ---------------------------------------------------------------------------
+# Visual memory by appearance (CLIP image embeddings of stored keyframes; image_embeddings.py,
+# docs/VISUAL_EMBEDDINGS.md). Embedding similarity only proposes candidates: the chosen stored view is
+# then examined by Qwen with the question, and a score below VISUAL_ACCEPT gives no answer at all.
+# ---------------------------------------------------------------------------
+# COCO labels that a visual question may name (en / fr / ar after normalized()). YOLO stores these with
+# every keyframe; colours, states and non-COCO things ("open", "red", "fire extinguisher") need the image.
+COCO_WORDS = {
+    'chair': ('chair', 'chairs', 'armchair', 'chaise', 'chaises', 'fauteuil', 'كرسي', 'كراسي'),
+    'couch': ('sofa', 'couch', 'canape', 'كنبة', 'اريكة'),
+    'dining table': ('table', 'tables', 'desk', 'bureau', 'طاولة', 'طاوله', 'مكتب'),
+    'bottle': ('bottle', 'bouteille', 'زجاجة', 'قنينة', 'قنينه'),
+    'cup': ('cup', 'mug', 'tasse', 'كوب', 'فنجان'),
+    'laptop': ('laptop', 'ordinateur portable', 'لابتوب', 'حاسوب محمول'),
+    'car': ('car', 'cars', 'voiture', 'voitures', 'سيارة', 'سياره', 'سيارات'),
+    'bicycle': ('bicycle', 'bike', 'velo', 'دراجة', 'دراجه', 'بسكليت'),
+    'potted plant': ('plant', 'houseplant', 'plante', 'نبتة', 'نبته', 'زرعة'),
+    'clock': ('clock', 'horloge', 'pendule', 'ساعة حائط', 'ساعة'),
+    'pizza': ('pizza', 'بيتزا'),
+    'bench': ('bench', 'banc', 'مقعد'),
+    'bus': ('bus', 'autobus', 'باص', 'حافلة'),
+    'truck': ('truck', 'camion', 'شاحنة'),
+    'dog': ('dog', 'chien', 'كلب'), 'cat': ('cat', 'chat', 'قطة', 'بسة'),
+    'tv': ('tv', 'television', 'تلفزيون', 'تلفاز'),
+    'book': ('book', 'livre', 'كتاب'),
+    'person': ('person', 'personne', 'شخص'),
+}
+# Question scaffolding removed before the text is embedded: CLIP compares DESCRIPTIONS with images, and
+# "Did I pass ... earlier?" only adds noise (measured, docs/VISUAL_EMBEDDINGS.md).
+_VISUAL_SCAFFOLD = re.compile(
+    r"\b(what|which|where|did|have|had|was|were|is|are|there|any|i|we|you|me|pass(ed)?|see|seen|saw|notice[d]?|earlier|before|"
+    r"previously|ago|just|remember|do|does|anywhere|somewhere|show|find|images?|photos?|pictures?|views?|of|similar|to|"
+    r"est|ce|que|qu|il|y|avait|a|t|j|ai|as|avons|vu|vue|je|suis|passe|passee|passé|passée|devant|tout|l|heure|avant|deja|déjà|quoi|"
+    r"montre|moi|trouve|images?|photos?|vues?)\b|"
+    r"(?<![ء-ي])(هل|شفت|شفنا|رايت|رأيت|مررت|مررنا|مرقنا|مرقت|مرينا|كان|كانت|في|فيه|من قبل|قبل|شوي|قليل|جنب|بجانب|عند)(?![ء-ي])|[?؟!.,،'’-]")
+
+
+def visual_query(question, language=None):
+    """The description to embed: the question without its question words ("Did I pass a red chair?" -> "a red
+    chair"; "هل مررت بكرسي أحمر؟" -> "كرسي أحمر")."""
+    text = _VISUAL_SCAFFOLD.sub(' ', question.casefold())
+    text = re.sub(r'(?<![ء-ي])[ب](?=كرسي|سيارة|باب|نبتة|طاولة|دراجة|طفاية|سلة|حصان|مسبح|بيانو)', '', text)
+    text = re.sub(r'\s+', ' ', text).strip()
+    # Nothing descriptive left ("What did I see 2 minutes ago?", "Was there anything?"): not an appearance query.
+    content = [w for w in re.findall(r'\w+', normalized(text)) if not w.isdigit() and w not in GENERIC and w not in _NOT_VISUAL]
+    return text if content else ''
+
+
+_NOT_VISUAL = set('''a an the some any thing things something anything everything else here around left right next near
+minutes minute seconds second ago min mins un une des le la les de du d chose quelque rien ici gauche droite
+شي شيء اشي حاجة هون هنا يمين يسار دقايق دقائق دقيقة ثواني'''.split())
+
+
+def query_labels(text):
+    """COCO labels named by a visual query (en/fr/ar)."""
+    folded = normalized(text)
+
+    def found(word):
+        word = normalized(word)
+        # Arabic attaches "and", "with", "the" to the noun ("وكوب", "بالسيارة"): allow those proclitics.
+        prefix = r'(?:و|ف|ب|ل|ال|وال|بال|فال|لل)?' if re.match(r'[ء-ي]', word) else ''
+        return re.search(r'(?<!\w)' + prefix + re.escape(word) + r'(?!\w)', folded) is not None
+    return [label for label, words in COCO_WORDS.items() if any(found(word) for word in words)]
+
+
+# A stored view whose YOLO labels include every COCO object the question names gets this much on top of its
+# CLIP cosine (cosines of matching vs non-matching views typically differ by 0.02-0.06). Tuned on the 'tune'
+# queries only (tools/integration/evaluate_visual_retrieval.py).
+LABEL_BONUS = 0.03
+# Minimum (hybrid) similarity of the best view before anything is answered, by query encoder. Set on the 'tune'
+# queries only (2026-11-28): absent scenes scored at most 0.274, correct matches at least 0.283.
+VISUAL_ACCEPT = {'multilingual': 0.278, 'clip_en': 0.26, 'mobileclip_text': 0.26}
+
+
+def visual_scores(similarities, frame_labels, labels):
+    """Hybrid score per stored view: CLIP similarity + LABEL_BONUS when its stored YOLO labels include every
+    COCO object the query names (a missed detection never removes a view: the image alone may still match)."""
+    import numpy as np
+    scores = np.asarray(similarities, np.float32).copy()
+    if labels:
+        wanted = set(labels)
+        scores += LABEL_BONUS * np.array([wanted <= set(found) for found in frame_labels], np.float32)
+    return scores

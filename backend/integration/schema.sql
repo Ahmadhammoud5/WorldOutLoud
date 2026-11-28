@@ -36,3 +36,10 @@ CREATE TABLE IF NOT EXISTS wol_events (
     vector_model TEXT
 );
 CREATE INDEX IF NOT EXISTS wol_events_session_time ON wol_events(session_id, last_seen);
+-- Image embeddings of stored, face-redacted keyframes (2026-11-28, image_embeddings.py). Mira's reserved
+-- embeddings table is reused and only EXTENDED (no column or row is dropped): one vector per frame, deleted with
+-- its frame (ON DELETE CASCADE) and therefore with its session. Search compares only vectors whose model and
+-- revision match the running encoder, so vectors of different models are never mixed.
+ALTER TABLE embeddings ADD COLUMN IF NOT EXISTS revision TEXT;
+ALTER TABLE embeddings ADD COLUMN IF NOT EXISTS normalization TEXT;
+CREATE INDEX IF NOT EXISTS embeddings_model ON embeddings(model, revision);

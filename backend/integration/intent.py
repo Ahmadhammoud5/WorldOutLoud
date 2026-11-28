@@ -154,9 +154,25 @@ def path_answer(live_objects, language, forward=False):
     return text
 
 
-def guard(answer, question, language, live_objects=None, forward=False):
-    """Enforce the non-negotiable rules on any VLM answer. Returns (answer, changed)."""
+# A saved view never proves that something was NOT there (only some views are kept). End-to-end check 2026-11-28:
+# "Did I see a horse?" answered from one unrelated saved view was "No, you did not see a horse." despite the prompt.
+ABSENCE = re.compile(
+    r"\b(you|i|we)\s+(did not|didn't|didnt|have not|haven't|never)\s+(see|seen|pass|passed|walk|notice|come across)|"
+    r"\bno,?\s+(you|i|we)\s+(did not|didn't|have not|haven't)|\bthere\s+(was|were)\s+(no|not any)\b|"
+    r"\b(vous n'avez|tu n'as|je n'ai|nous n'avons|on n'a)\s+(pas|jamais)\s+(vu|pass|croisé|aperçu)|"
+    r"\bil n'y avait (pas|aucun|aucune|rien)|"
+    r"لم\s*(أر|ار|ترَ|تر|ترى|نر|يكن هناك|تمر|أمر|نمر|تشاهد|أشاهد)|ما\s+(شفت|شفنا|شافت|مريت|مرقنا|مرقت|كان في)", re.IGNORECASE)
+
+
+def guard(answer, question, language, live_objects=None, forward=False, stored=False):
+    """Enforce the non-negotiable rules on any VLM answer. Returns (answer, changed).
+
+    ``stored``: the answer is about ONE saved view from earlier; then claiming that something was not there is
+    replaced by the honest "no saved view clearly shows that" (memory.not_seen)."""
     language = language if language in NO_SAFETY else 'en'
+    if stored and ABSENCE.search(answer):
+        from backend.integration.memory import not_seen
+        return not_seen(language), True
     intents = question_intents(question)
     unsafe = (SAFETY_WORDS.search(answer) and not REFUSAL.search(answer)) or MOVEMENT.search(answer)
     if unsafe:
