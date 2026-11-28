@@ -365,6 +365,10 @@ class AwarenessTracker:
         self.mentioned = []   # (label, normalized box, time) named in a spoken path answer, not yet matched to a track
         # (label, direction) -> time a named warning was said; kept across stream resets (it is what the user heard).
         self.named_said = {}
+        # The user's turn (speaking, or a question being answered; set per frame by the service): ordinary warnings are
+        # held at the source, NOT marked announced, so a still-relevant obstacle is said afterwards and a gone one is
+        # never said (2026-11-28: "Careful..." while asking). Measured approach and looming are never held.
+        self.user_turn = False
         self.ahead_named_at: float | None = None   # last named warning straight ahead
 
     def mention(self, label, box, at):
@@ -676,6 +680,9 @@ class AwarenessTracker:
             if alerts:
                 entry['decision'] = 'queued_next_frame'
                 continue
+            if self.user_turn and not closer:
+                entry['decision'] = 'held_user_turn'
+                continue
             if not closer and track.label != 'near' and self.last_named is not None                     and captured_at - self.last_named < WARNING_GAP:
                 entry['decision'] = 'queued_after_recent_warning'
                 continue
@@ -690,7 +697,9 @@ class AwarenessTracker:
                 continue
             texts.add(text)
             track.approach_announced |= closer
-            track.announced_area = area(track.box)
+            # The size it is announced at: the largest of its last three boxes, so a momentarily small detection (e.g.
+            # at the end of the user's turn, 2026-11-28) never turns ordinary box jitter into "getting closer".
+            track.announced_area = max([area(track.box)] + [item[0] for item in list(track.history)[-3:]])
             entry['decision'] = 'alert_closer' if closer else 'alert'
             if track.label == 'near':
                 self.near_announced = captured_at

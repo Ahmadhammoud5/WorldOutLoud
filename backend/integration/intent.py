@@ -24,10 +24,15 @@ DISTANCE = re.compile(r"\b(how far|distance|how close|meters?|metres?|feet|steps
                       r"near me|close to me|nearby|getting closer|coming closer|approaching|se rapproche\w*|pres de moi)\b|"
                       r"كم يبعد|كم تبعد|مسافة|بعيد|قريب|متر|يقترب|تقترب|قديش بعيد")
 
+# Written text (2026-11-28: "it announces every sign"): read only what is asked; a useful sign is named briefly.
+TEXT_POLICY = ("Read written text aloud only when the question asks about text, a sign or a label. Otherwise do not read "
+               "posters, screens, packaging or background text; at most name a room number, exit or direction sign in a "
+               "few words when it helps the person find their way.")
 BRIEF = ("Answer the exact question first in one short sentence (under 15 words). "
-         "Mention only what the question asks about.")
+         "Mention only what the question asks about. " + TEXT_POLICY)
 DESCRIBE_TEXT = ("The user explicitly asked for a description: up to three short sentences, "
-                 "most useful first (things in the way, people, doors, signs), no decor or colours unless asked. "
+                 "most useful first (things in the way, people, doors, useful signs), no decor or colours unless asked. "
+                 + TEXT_POLICY + " "
                  "Give positions as allowed above, never nearness or distance to the user.")
 DISTANCE_TEXT = ("Distance question: no calibrated depth sensor is available. Your answer MUST begin with the sentence "
                  "\"I can't tell how far away it is.\" in the answer language, spoken as I (never \"you can't tell\"). "

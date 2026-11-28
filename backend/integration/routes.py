@@ -94,6 +94,17 @@ async def prepare(request:Request,sid:str,token=Depends(authorized)):
     import asyncio
     from backend.integration import image_embeddings
     image_embeddings.speech_started()   # background image embeddings wait while the user speaks
+    # The user's turn: ordinary obstacle warnings are held at the source until the question is answered (urgent
+    # approach/looming still go out). Fire and forget: speech start must not wait for a frame on the worker.
+    integration = service(request)
+
+    async def mark_turn():
+        try:
+            await integration.control("user_speaking", sid, token)
+        except Exception:   # session ended meanwhile: nothing to hold
+            pass
+    turn = asyncio.get_running_loop().create_task(mark_turn())
+    _WARMING.add(turn); turn.add_done_callback(_WARMING.discard)
     transcriber = getattr(request.app.state, "transcriber", None)
     if transcriber is not None and hasattr(transcriber, "nudge"):
         task = asyncio.get_running_loop().create_task(run_in_threadpool(transcriber.nudge))

@@ -90,6 +90,10 @@ from backend.integration.selection import CalibratedFrameSelector
 
 # Current-view questions use the newest quality-checked live camera frame this old
 # or younger (capture time), whether or not visual memory selected it for storage.
+# The user's turn (speaking / question in progress) holds ordinary obstacle warnings: from speech start at most
+# this long without a question (a discarded short sound), and a question at most QUESTION_TURN_MAX.
+USER_TURN_HOLD = 10.0
+QUESTION_TURN_MAX = 20.0
 CURRENT_MAX_AGE = 3.0  # s; frames arrive every ~0.5 s, so an older "current" frame means a stalled stream
 FRAME_WAIT = 0.6   # s a frame may wait for a short worker operation before it is dropped
 CLOCK_SKEW_LIMIT = 600.0   # s; a phone/laptop clock difference up to this is measured on the first frame (clock_offset)
@@ -407,6 +411,7 @@ class SessionWorker:
         self.current.pop(sid, None)
         self.pinned.pop(sid, None)
         self.__dict__.get("asked", {}).pop(sid, None)
+        self.__dict__.get("speaking_at", {}).pop(sid, None)
         self.awareness.pop(sid, None)
         self.motion.pop(sid, None)
         self.__dict__.get("expansion", {}).pop(sid, None)
@@ -819,6 +824,7 @@ class SessionWorker:
             return cache["result"]
         namer = (lambda: detector.surface_ahead(bgr, analysed())) if detector is not None else None
         floor_check = (lambda box: detector.floor_under(bgr, box, analysed())) if detector is not None else None
+        tracker.user_turn = self.user_turn(sid)
         result = tracker.update(detections, width, height, captured_at,
                                 language=self.spoken_language(sid, row), forward=forward, poses=poses, motion=motion,
                                 namer=namer, floor_check=floor_check, expansion=expansion, degraded=degraded)
@@ -1115,6 +1121,20 @@ class SessionWorker:
         """Detector/OCR output recorded for exactly this stored frame."""
         return {"objects": [{"label": o["label"], "confidence": o["confidence"]} for o in row.get("objects", [])],
                 "ocr_text": row.get("ocr_text", ""), "detector": row.get("detector")}
+
+    def user_speaking(self, sid, token):
+        """The phone reported that the user started speaking (POST /prepare): their turn begins."""
+        self.authorize(sid, token)
+        self.__dict__.setdefault("speaking_at", {})[sid] = self.clock()
+
+    def user_turn(self, sid):
+        """The user is speaking (speech started within USER_TURN_HOLD s) or their question is being answered (until
+        save_question). Ordinary obstacle warnings wait meanwhile (awareness.AwarenessTracker.user_turn)."""
+        now = self.clock()
+        spoke = self.__dict__.get("speaking_at", {}).get(sid)
+        asked = self.__dict__.get("asked", {}).get(sid)
+        return ((spoke is not None and 0 <= now - spoke <= USER_TURN_HOLD)
+                or (asked is not None and 0 <= now - asked <= QUESTION_TURN_MAX))
 
     def question_arrived(self, sid):
         """Remember when a question reached the worker (memory only, cleared when it is saved)."""
@@ -1450,6 +1470,7 @@ class SessionWorker:
         self.authorize(sid, token)  # Recheck expiry/revocation after model await.
         self.pinned.pop(sid, None)  # the next question pins its own view
         self.__dict__.get("asked", {}).pop(sid, None)
+        self.__dict__.get("speaking_at", {}).pop(sid, None)   # the user's turn is over: warnings may be said again
         with self.db.connection.transaction():
             question_id = self.db.connection.execute(
                 "INSERT INTO wol_questions (session_id,received_at,frame_id,evidence_mode,response) "
