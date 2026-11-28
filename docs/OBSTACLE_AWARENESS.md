@@ -313,10 +313,13 @@ time, most important first:
 - **Why answers go before ordinary warnings (measured):** in a 10-minute session on a video
   with many people, when warnings went first the first answer sound came a median 0.9 s (max
   4.5 s) after the answer was ready. Urgent warnings still go first.
-- **While the user is speaking:** ordinary warnings wait until the question has
-  been sent, then play while the answer is prepared (the speaker is free then).
-  An urgent warning waits at most 1 s, then interrupts the question ("A warning
-  interrupted your question. Please ask again.").
+- **While the user is speaking (changed 2026-11-28):** the laptop holds ordinary
+  warnings at the source during the user's turn (see "Update 2026-11-28" below);
+  the page also no longer replays a held ordinary warning after the question, so
+  the answer comes first and no backlog follows it. An urgent warning (measured
+  approach, something very close) waits at most 1 s, then interrupts the question
+  ("A warning interrupted your question. Please ask again."); an urgent warning
+  that arrived during the question is said right after it was sent.
 - **Half-duplex:** the microphone is closed whenever anything is playing and
   reopens 0.5 s after the last sound, with a soft "ready" tick. The assistant can
   therefore never transcribe itself. Speaking over the assistant is not heard
@@ -479,3 +482,39 @@ chair straight ahead and the table on the right; no repeat while holding still; 
 during the approach, spoken with Kokoro af_heart / ff_siwis and Piper Arabic; no approach claim during the pan
 (foreground chairs brought into the path by the turn were announced at their new position). In automatic mode Whisper
 Base misheard the synthetic Lebanese question in one of two runs; with Arabic selected (Whisper Small) it was correct.
+
+## Update 2026-11-28: quiet while the user speaks, fewer repeats
+
+**Reported.** Warnings and other announcements interrupted the user while they asked a question, and after the
+question a held warning was spoken before the answer.
+
+**Cause (code).** The laptop kept generating and *consuming* ordinary warnings during the user's speech: the
+page held them, then replayed one after the question. A chair announced during the question was therefore spoken
+late and in front of the answer, and it could not be announced again later because the tracker had marked it as
+said.
+
+**Now.**
+- `POST /sessions/{id}/prepare` (sent by the web page and the native app when speech starts) marks the user's
+  turn. While it lasts (10 s after speech start, or until the question is saved, at most 20 s),
+  `AwarenessTracker` keeps evaluating every frame but holds ordinary warnings with the decision `held_user_turn`
+  and does not mark them announced. Only an escalation (measured approach with a steady camera) and the urgent
+  rules still go through.
+- After the turn, a held obstacle is announced once **only if it is still in the way**; an obstacle that left the
+  view during the turn is never mentioned.
+- The page keeps only a recent urgent warning held during the question (`warningPolicy.pickHeld`); ordinary
+  ones are dropped.
+- The size recorded when an obstacle is announced is the largest of its last few observations. Without this,
+  detection jitter after the hold produced a false "getting closer" for a stationary chair (seen in the real check
+  below).
+- Signs are never announced on their own (no automatic sign narration exists in the backend, web or native app);
+  they are stored silently for memory questions. Answers read written text only when the question asks about text,
+  a sign or a label (`intent.TEXT_POLICY`).
+
+**Checks.**
+- Unit: `tests/test_live_turn_and_recall.py`, `web/dashboard/src/tests/liveAssistant.test.tsx`, `warningPolicy.test.ts`.
+- Real backend, synthetic camera (one living-room photo with a chair, small shake, 16 s, `/prepare` at the
+  start): 0 warnings during the turn and "chair ahead" once after it (the earlier code announced and consumed the
+  warning during the turn; that was found by reading the code, not measured on the real backend). A stationary
+  chair held 30 s (hand shake, and walking-like shake with dropouts) gives one chair and one table warning, no
+  repeat and no "getting closer".
+- Not a physical walk. Not verified on an iPhone.

@@ -379,3 +379,52 @@ unknown) and printed quantities and dates exactly as read. Questions such as "wh
 bottle?", "what was its capacity?" and "شو كان مكتوب عالقنينة؟" use them. A view arriving while OCR is
 busy waits for the next slot instead of being skipped. See
 [IPHONE_TEST_IMPROVEMENTS.md](IPHONE_TEST_IMPROVEMENTS.md) §3 and §6.
+
+## Update 2026-11-28: spoken historical questions (time, routing, honest misses)
+
+**Reported.** Historical questions ("Did I pass a chair five minutes ago?", "شو كان رقم الغرفة اللي مرقت حدها؟")
+often answered from the current view, from the newest stored view, or said nothing matching was recorded.
+
+**Causes (code, then confirmed end to end).**
+- The stored-view chooser (`memory.choose`) only understood digits: "five minutes ago", "il y a deux minutes" and
+  "قبل خمس دقايق" set no time filter, so the newest view was chosen. Time words also leaked into the image-search
+  description ("chair five minutes").
+- Missing past forms: "have you seen", "avez-vous vu", "as-tu vu"; a misheard verb with a clear relative time
+  ("…كرسي قبل دقيقة") was treated as a current question.
+- Object questions with a door or "where" ("Where did I see the bottle?") were routed to sign memory and, with no
+  text read on the bottle, ended in "I don't remember reading anything like that", without trying the stored views.
+- A number question whose room word was misheard ("رقم العرفة") listed the three newest texts instead of the one with
+  a number.
+
+**Now.**
+- One time parser for signs and stored views (spoken numbers in English, French and Lebanese Arabic, "دقيقتين",
+  "قبل دقيقة"), tolerance max(60 s, 30%). Any parsed relative time makes the question historical.
+- Sign memory (OCR + E5) is used only for questions about written text (`explicit_text`: sign/written/read/label,
+  a room number, an exit, a printed fact). Object, appearance and "where" questions use the stored views: YOLO labels,
+  CLIP similarity and the time window; Qwen then examines the chosen view.
+- With a time given and nothing scoring above the CLIP acceptance threshold, the best view of that moment is still
+  examined (`visual_evidence.weak_match_in_time_window: true`). The prompt says similarity is not proof, and an
+  absence claim is replaced by the honest reply.
+- A number question prefers sightings with digits, when any exist; otherwise nothing changes.
+- Misses are honest and specific: `memory_no_matching_view` ("I don't have a saved view that clearly shows that…")
+  when the stored-view search missed, "no matching sign" only when the sign search missed. Nothing is ever chosen from
+  the current view for a history question.
+
+**Real backend check** (`tools/integration/check_memory_recall_e2e.py`, synthetic voices, public photos and a rendered
+sign, two minutes of neutral view before the questions; not a real walk):
+
+| Run | Result | Notes |
+| --- | --- | --- |
+| First run (earlier code) | 5/10 | All Lebanese questions and the French extinguisher failed. Two of the misses were the check itself: it did not stream the camera while asking, so the current-view questions had no fresh frame (fixed in the check). |
+| After the time/routing fixes | 6/10 | Lebanese room number listed three unrelated texts; Lebanese chair answered from the current view. |
+| After | **7/10** | English 4/4 (chair, room 204, bottle on the table, honest "no saved view" for a horse), French room number, Lebanese room number, current view. |
+
+The three remaining failures were all honest (nothing invented):
+- **French extinguisher:** CLIP ranked the chair view above the extinguisher photo for "un extincteur", and Qwen
+  replied "no saved view clearly shows that".
+- **Lebanese chair:** Whisper heard "دقيقتين" (two minutes) as "قبل دقيقة" (a minute ago); the chair was outside
+  that window.
+- **Lebanese "what was written on the sign":** Whisper misheard "اللافتة" (the sign), and the answer quoted another
+  real reading (the extinguisher label).
+
+Whisper Base and Small mishear synthetic Lebanese speech; real voices are not measured here. Not verified on an iPhone.

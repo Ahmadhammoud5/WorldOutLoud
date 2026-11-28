@@ -169,7 +169,9 @@ The 100-row cap avoids pagination for this bounded demo; no unbounded history is
 - The answer adds diagnostics `visual_evidence` (`query`, `similarity`, `rank`, `views_compared`, `encoder`,
   `accept`, `coverage`, `query_ms`; never vectors) and `retrieval_method`.
 - No view at or above `accept` gives a spoken answer with `answer_source: "memory_no_matching_view"`: "I don't have
-  a saved view that clearly shows that…" in en/fr/ar.
+  a saved view that clearly shows that…" in en/fr/ar. Exception (2026-11-28): when the question gives a time
+  ("two minutes ago") and views exist then, Qwen examines the best one of that moment and `visual_evidence` adds
+  `weak_match_in_time_window: true`. The "no matching sign" reply is now given only when the sign search missed.
 - Any answer about a saved view that claims absence ("you did not see…") is replaced by that same sentence.
 - Mira's `embeddings` table gains nullable `revision` and `normalization` columns and an index `(model, revision)`;
   its original four-column insert is unchanged.
@@ -461,6 +463,9 @@ design and measurements are in `docs/OBSTACLE_AWARENESS.md`.
 - **Prepare.** `POST /sessions/{id}/prepare` (bearer, no body, returns 204) is
   sent by the dashboard when speech starts. It wakes the resident Whisper model
   and GPU on silence. No audio is sent, and it never loads or swaps a model.
+  Since 2026-11-28 it also marks the user's speaking turn: ordinary obstacle
+  warnings are held (not consumed) until the question is saved or 10 s pass,
+  at most 20 s; urgent escalations still go through. Same route, same 204.
 - **Question timing.** The scoped ask response adds `speech_breakdown`:
   `{wait, decode, model, model_loaded_now, audio_seconds}`.
 - **Whisper device.** `WOL_WHISPER_DEVICE=auto|cpu|cuda`, default `auto`. It
