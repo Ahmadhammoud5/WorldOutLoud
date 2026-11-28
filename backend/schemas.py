@@ -22,6 +22,9 @@ class TranscriptionResponse(BaseModel):
     model_note: str | None = Field(default=None, exclude=True)
     device: str | None = Field(default=None, exclude=True)  # "gpu" or "cpu"
     breakdown: dict | None = Field(default=None, exclude=True)  # wait/decode/model seconds
+    # Automatic language only: Whisper's own detection, its en/fr/ar probabilities, the chosen language and whether
+    # the audio was decoded again in it (diagnostics; never audio or the transcript).
+    detection: dict | None = Field(default=None, exclude=True)
 
 
 class AssistantResponse(BaseModel):

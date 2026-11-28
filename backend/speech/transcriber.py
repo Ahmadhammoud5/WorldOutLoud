@@ -433,6 +433,7 @@ class SpeechTranscriber:
             hint=language
             language = None
             used = note = None
+            detection = {}
             if np.any(audio):
                 if hint == "ar" and self.arabic is not None:
                     model, used, note = self._get_arabic_model()
@@ -451,12 +452,19 @@ class SpeechTranscriber:
                     )
                     # Whisper returns a generator: inference finishes during iteration.
                     found = " ".join(segment.text.strip() for segment in segments).strip()
+                    if allowed and not (forced or hint):
+                        probabilities = dict(info.all_language_probs or [])
+                        detection.update(whisper=info.language, whisper_probability=round(float(info.language_probability or 0), 3),
+                                         supported={code: round(float(probabilities.get(code, 0.0)), 3) for code in allowed},
+                                         prior=prior, chosen=None, redecoded=False)
                     if found and allowed and not (forced or hint):
                         chosen = choose_language(info.language, dict(info.all_language_probs or []), found, prior, allowed)
+                        detection["chosen"] = chosen
                         if chosen and chosen != info.language:
                             # Whisper decoded in a language WorldOutLoud does not answer in (or the weaker one):
                             # decode once more in the chosen language so the question text matches the answer language.
                             again, _ = run(current, chosen)
+                            detection["redecoded"] = True
                             return again or found, chosen
                     return found, ((forced or info.language) if found else None)
                 try:
@@ -488,6 +496,7 @@ class SpeechTranscriber:
             # Where the time went: waiting for another transcription/warm-up, audio decoding, model.
             breakdown={"wait": round(locked - waited, 3), "decode": round(decoded - locked, 3), "model_loaded_now": loaded_now,
                        "model": round(monotonic() - decoded, 3), "audio_seconds": round(len(audio) / SAMPLE_RATE, 2)},
+            detection=detection or None,
         )
 
     def on_gpu(self) -> bool:

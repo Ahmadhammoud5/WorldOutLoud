@@ -70,6 +70,31 @@ class ChooseLanguageTests(unittest.TestCase):
         self.assertIsNone(written_language('شو في قدامي؟'))
 
 
+class ElisionTests(unittest.TestCase):
+    """2026-11-28: apostrophes of French elisions were read as single quotation marks, so the words between them
+    were removed and "Qu'est-ce que j'ai vu tout à l'heure ?" no longer read as French."""
+
+    def test_french_questions_with_elisions_read_as_french(self):
+        from backend.integration.language import written_language
+        for question in ("Qu'est-ce que j'ai vu tout à l'heure ?", "Qu'est-ce qu'il y a devant moi ?",
+                         "Est-ce que tu peux me dire ce que j'ai vu tout à l'heure ?", "Qu'est-ce qui est écrit sur l'étiquette ?"):
+            self.assertEqual(written_language(question), 'fr', question)
+
+    def test_an_uncertain_detection_no_longer_falls_back_to_the_session_language(self):
+        # Whisper unsure between French and English (accented speech), English session: the words decide.
+        for prior in ('en', 'fr', 'ar'):
+            self.assertEqual(choose_language('en', {'en': 0.41, 'fr': 0.36, 'ar': 0.02}, "Qu'est-ce que j'ai vu tout à l'heure ?", prior), 'fr')
+            self.assertEqual(choose_language('fr', {'fr': 0.40, 'en': 0.35}, "What's that? It's what I saw earlier.", prior), 'en')
+
+    def test_real_quotations_are_still_ignored_in_answers(self):
+        from backend.integration.language import matches, script_language
+        self.assertEqual(script_language("Je vois un panneau 'EXIT THIS WAY' sur la porte."), 'fr')
+        self.assertEqual(script_language("I can't see what's there, it's dark."), 'en')
+        self.assertFalse(matches("I can't see what's there, it's dark.", 'fr'))
+        self.assertFalse(matches("Je vois qu'il y a une chaise, c'est à droite.", 'en'))
+        self.assertTrue(matches("على الباب مكتوب 'ROOM 204'.", 'ar'))
+
+
 class FakeAutoWhisper:
     """Automatic mode returns a wrong language first; a forced language returns text in that language."""
     def __init__(self, path):
@@ -101,6 +126,14 @@ class AutomaticTranscriptionTests(unittest.TestCase):
         result = self.transcriber.transcribe(b'audio', allowed=('en', 'fr', 'ar'), prior='ar')
         self.assertEqual((result.language, result.text), ('ar', 'شو في قدامي؟'))
         self.assertEqual(self.transcriber._model.calls, [None, 'ar'])
+
+    def test_the_detection_is_reported_for_diagnostics(self):
+        result = self.transcriber.transcribe(b'audio', allowed=('en', 'fr', 'ar'), prior='en')
+        self.assertEqual(result.detection, {'whisper': 'la', 'whisper_probability': 0.13,
+                                            'supported': {'en': 0.061, 'fr': 0.073, 'ar': 0.131}, 'prior': 'en',
+                                            'chosen': 'ar', 'redecoded': True})
+        self.assertNotIn('detection', result.model_dump())                                # /transcribe shape unchanged
+        self.assertIsNone(self.transcriber.transcribe(b'audio', language='fr').detection)  # a hint: nothing detected
 
     def test_legacy_automatic_mode_and_hints_are_unchanged(self):
         self.assertEqual(self.transcriber.transcribe(b'audio').language, 'la')            # /transcribe contract

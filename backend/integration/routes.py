@@ -994,6 +994,8 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
     # Share of Qwen's layers in video memory when the question started (1.0 = fully on the GPU).
     response['vision_gpu_fraction']=placement.get('qwen_gpu_fraction')
     response['speech_breakdown']=getattr(transcriber.last,'breakdown',None)
+    # Automatic language: Whisper's own pick and en/fr/ar probabilities, the chosen language, whether it re-decoded.
+    response['speech_language_detection']=getattr(transcriber.last,'detection',None)
     if provider.memory_miss:
         response['answer_source']='memory_not_recorded'
     elif provider.visual_miss:

@@ -9,7 +9,10 @@ import re
 
 ARABIC = re.compile(r'[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]')
 LATIN = re.compile(r'[A-Za-zÀ-ÖØ-öø-ÿŒœ]')
-QUOTED = re.compile(r'«[^»]{0,200}»|"[^"]{0,200}"|“[^”]{0,200}”|„[^“”]{0,200}[“”]|\'[^\']{2,80}\'')
+# Single quotes count only outside words: the apostrophes of French elisions and English contractions are not
+# quotation marks (2026-11-28: "Qu'est-ce que j'ai vu tout à l'heure ?" lost "est-ce que" as a "quotation", so the
+# question no longer read as French and the session language decided its answer language).
+QUOTED = re.compile(r'«[^»]{0,200}»|"[^"]{0,200}"|“[^”]{0,200}”|„[^“”]{0,200}[“”]|(?<!\w)\'[^\']{2,80}\'(?!\w)')
 EN_WORDS = {'the', 'is', 'are', 'a', 'an', 'and', 'there', 'it', 'of', 'to', 'in', 'on', 'with', 'you', 'your', 'i', 'can',
             'see', 'this', 'that', 'not', 'what', 'have', 'has', 'be', 'at', 'it\'s', 'there\'s', 'i\'m', 'for', 'which'}
 FR_WORDS = {'le', 'la', 'les', 'un', 'une', 'des', 'est', 'sont', 'et', 'il', 'elle', 'y', 'a', 'de', 'du', 'vous', 'votre',
