@@ -1,0 +1,399 @@
+{
+ "_comment": "Written 2026-11-28 BEFORE any retrieval result was seen. A query's relevant images are the labelled images whose tags include ALL of its 'tags'; an empty list means the scene is absent from the collection (the correct result is no answer). 'tune' queries may set thresholds and weights; 'test' queries are only reported. Phrases are what the user wants to find; 'question' is the same need phrased as a spoken question (production strips the question words first). Tags are the compound image tags of visual_retrieval_labels.json (red_chair = a chair that is red), set before any run.",
+ "queries": [
+  {
+   "id": "T1",
+   "split": "tune",
+   "tags": [
+    "red_chair"
+   ],
+   "en": [
+    "a red chair",
+    "Did I pass a red chair?"
+   ],
+   "fr": [
+    "une chaise rouge",
+    "Est-ce que j'ai vu une chaise rouge ?"
+   ],
+   "ar": [
+    "كرسي أحمر",
+    "هل مررت بكرسي أحمر؟"
+   ]
+  },
+  {
+   "id": "T2",
+   "split": "tune",
+   "tags": [
+    "white_car"
+   ],
+   "en": [
+    "a white car",
+    "Did I see a white car earlier?"
+   ],
+   "fr": [
+    "une voiture blanche",
+    "Est-ce que j'ai vu une voiture blanche ?"
+   ],
+   "ar": [
+    "سيارة بيضاء",
+    "شفت سيارة بيضاء من قبل؟"
+   ]
+  },
+  {
+   "id": "T3",
+   "split": "tune",
+   "tags": [
+    "open_door"
+   ],
+   "en": [
+    "an open door",
+    "Was there an open door?"
+   ],
+   "fr": [
+    "une porte ouverte",
+    "Est-ce qu'il y avait une porte ouverte ?"
+   ],
+   "ar": [
+    "باب مفتوح",
+    "كان في باب مفتوح؟"
+   ]
+  },
+  {
+   "id": "T4",
+   "split": "tune",
+   "tags": [
+    "plant"
+   ],
+   "en": [
+    "a potted plant",
+    "Did I pass a plant?"
+   ],
+   "fr": [
+    "une plante en pot",
+    "Est-ce que j'ai vu une plante ?"
+   ],
+   "ar": [
+    "نبتة في أصيص",
+    "هل مررت بنبتة؟"
+   ]
+  },
+  {
+   "id": "T5",
+   "split": "tune",
+   "tags": [],
+   "en": [
+    "a piano",
+    "Did I see a piano earlier?"
+   ],
+   "fr": [
+    "un piano",
+    "Est-ce que j'ai vu un piano ?"
+   ],
+   "ar": [
+    "بيانو",
+    "شفت بيانو من قبل؟"
+   ]
+  },
+  {
+   "id": "T6",
+   "split": "tune",
+   "tags": [
+    "fire_extinguisher"
+   ],
+   "en": [
+    "a fire extinguisher",
+    "Did I pass a fire extinguisher?"
+   ],
+   "fr": [
+    "un extincteur",
+    "Est-ce que j'ai vu un extincteur ?"
+   ],
+   "ar": [
+    "طفاية حريق",
+    "هل مررت بطفاية حريق؟"
+   ]
+  },
+  {
+   "id": "Q1",
+   "split": "test",
+   "tags": [
+    "blue_chair"
+   ],
+   "en": [
+    "a blue chair",
+    "Did I pass a blue chair?"
+   ],
+   "fr": [
+    "une chaise bleue",
+    "Est-ce que j'ai vu une chaise bleue ?"
+   ],
+   "ar": [
+    "كرسي أزرق",
+    "هل مررت بكرسي أزرق؟"
+   ]
+  },
+  {
+   "id": "Q2",
+   "split": "test",
+   "tags": [
+    "wooden_chair"
+   ],
+   "en": [
+    "a wooden chair",
+    "Was there a wooden chair?"
+   ],
+   "fr": [
+    "une chaise en bois",
+    "Est-ce qu'il y avait une chaise en bois ?"
+   ],
+   "ar": [
+    "كرسي خشبي",
+    "كان في كرسي خشب؟"
+   ]
+  },
+  {
+   "id": "Q3",
+   "split": "test",
+   "tags": [
+    "black_car"
+   ],
+   "en": [
+    "a black car",
+    "Did I see a black car?"
+   ],
+   "fr": [
+    "une voiture noire",
+    "Est-ce que j'ai vu une voiture noire ?"
+   ],
+   "ar": [
+    "سيارة سوداء",
+    "شفت سيارة سوداء؟"
+   ]
+  },
+  {
+   "id": "Q4",
+   "split": "test",
+   "tags": [
+    "closed_door"
+   ],
+   "en": [
+    "a closed door",
+    "Was there a closed door?"
+   ],
+   "fr": [
+    "une porte fermée",
+    "Est-ce qu'il y avait une porte fermée ?"
+   ],
+   "ar": [
+    "باب مغلق",
+    "كان في باب مسكّر؟"
+   ]
+  },
+  {
+   "id": "Q5",
+   "split": "test",
+   "tags": [
+    "bottle_on_table"
+   ],
+   "en": [
+    "a bottle on a table",
+    "Did I see a bottle on a table?"
+   ],
+   "fr": [
+    "une bouteille sur une table",
+    "Est-ce que j'ai vu une bouteille sur une table ?"
+   ],
+   "ar": [
+    "قنينة على طاولة",
+    "شفت قنينة على طاولة؟"
+   ]
+  },
+  {
+   "id": "Q6",
+   "split": "test",
+   "tags": [
+    "empty_table"
+   ],
+   "en": [
+    "an empty table",
+    "Was there an empty table?"
+   ],
+   "fr": [
+    "une table vide",
+    "Est-ce qu'il y avait une table vide ?"
+   ],
+   "ar": [
+    "طاولة فارغة",
+    "كان في طاولة فاضية؟"
+   ]
+  },
+  {
+   "id": "Q7",
+   "split": "test",
+   "tags": [
+    "trash_bin"
+   ],
+   "en": [
+    "a trash bin",
+    "Did I pass a trash can?"
+   ],
+   "fr": [
+    "une poubelle",
+    "Est-ce que je suis passé devant une poubelle ?"
+   ],
+   "ar": [
+    "سلة مهملات",
+    "مرقنا جنب سلة زبالة؟"
+   ]
+  },
+  {
+   "id": "Q8",
+   "split": "test",
+   "tags": [
+    "laptop",
+    "cup"
+   ],
+   "en": [
+    "a laptop and a cup on a desk",
+    "Did I see a laptop and a cup?"
+   ],
+   "fr": [
+    "un ordinateur portable et une tasse sur un bureau",
+    "Est-ce que j'ai vu un ordinateur portable et une tasse ?"
+   ],
+   "ar": [
+    "لابتوب وكوب على مكتب",
+    "شفت لابتوب وكوب؟"
+   ]
+  },
+  {
+   "id": "Q9",
+   "split": "test",
+   "tags": [
+    "bicycle"
+   ],
+   "en": [
+    "a bicycle",
+    "Did I pass a bicycle?"
+   ],
+   "fr": [
+    "un vélo",
+    "Est-ce que j'ai vu un vélo ?"
+   ],
+   "ar": [
+    "دراجة هوائية",
+    "هل مررت بدراجة؟"
+   ]
+  },
+  {
+   "id": "Q10",
+   "split": "test",
+   "tags": [
+    "car"
+   ],
+   "en": [
+    "a car",
+    "Was there a car?"
+   ],
+   "fr": [
+    "une voiture",
+    "Est-ce qu'il y avait une voiture ?"
+   ],
+   "ar": [
+    "سيارة",
+    "كان في سيارة؟"
+   ]
+  },
+  {
+   "id": "Q11",
+   "split": "test",
+   "tags": [
+    "clock"
+   ],
+   "en": [
+    "a wall clock",
+    "Did I see a clock?"
+   ],
+   "fr": [
+    "une horloge murale",
+    "Est-ce que j'ai vu une horloge ?"
+   ],
+   "ar": [
+    "ساعة حائط",
+    "شفت ساعة حائط؟"
+   ]
+  },
+  {
+   "id": "Q12",
+   "split": "test",
+   "tags": [
+    "pizza"
+   ],
+   "en": [
+    "a pizza",
+    "Was there a pizza?"
+   ],
+   "fr": [
+    "une pizza",
+    "Est-ce qu'il y avait une pizza ?"
+   ],
+   "ar": [
+    "بيتزا",
+    "كان في بيتزا؟"
+   ]
+  },
+  {
+   "id": "Q13",
+   "split": "test",
+   "tags": [],
+   "en": [
+    "a horse",
+    "Did I see a horse?"
+   ],
+   "fr": [
+    "un cheval",
+    "Est-ce que j'ai vu un cheval ?"
+   ],
+   "ar": [
+    "حصان",
+    "شفت حصان؟"
+   ]
+  },
+  {
+   "id": "Q14",
+   "split": "test",
+   "tags": [],
+   "en": [
+    "a swimming pool",
+    "Did I pass a swimming pool?"
+   ],
+   "fr": [
+    "une piscine",
+    "Est-ce que je suis passé devant une piscine ?"
+   ],
+   "ar": [
+    "مسبح",
+    "مرقنا جنب مسبح؟"
+   ]
+  },
+  {
+   "id": "Q15",
+   "split": "test",
+   "tags": [
+    "red_car"
+   ],
+   "en": [
+    "a red car",
+    "Did I see a red car?"
+   ],
+   "fr": [
+    "une voiture rouge",
+    "Est-ce que j'ai vu une voiture rouge ?"
+   ],
+   "ar": [
+    "سيارة حمراء",
+    "شفت سيارة حمرا؟"
+   ]
+  }
+ ]
+}

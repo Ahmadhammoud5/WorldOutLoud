@@ -98,9 +98,12 @@ def question_audio(language, phrases, gaps, index):
 class Phone:
     """Frame uploads at the app's cadence on a background thread; questions on the caller's thread."""
 
-    def __init__(self, client, interval=0.4):
+    def __init__(self, client, interval=0.4, pool=(), period=0.0):
         self.client, self.interval, self.scene, self.stop = client, interval, None, threading.Event()
         self.acks = []
+        # --scene-period: the camera also turns to a new scene every `period` s (a demanding walk: many new
+        # views are selected for memory, so OCR and storage keep working while questions are answered).
+        self.pool, self.period, self.frames = list(pool), period, []
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
@@ -115,12 +118,22 @@ class Phone:
 
     def run(self):
         rng = np.random.default_rng(7)
+        switched, turn = time.time(), 0
         while not self.stop.is_set():
             started = time.time()
+            if self.period and self.pool and self.scene is not None and started - switched >= self.period:
+                turn += 1; switched = started; self.scene = self.pool[turn % len(self.pool)]
             if self.scene is not None:
                 try:
                     ack = self.client.frame(self.camera(self.scene, rng), 'unknown')
                     self.acks = (self.acks + [ack.get('latency_ms')])[-200:]
+                    if len(self.frames) < 20000:
+                        self.frames.append({'at': round(started, 2), 'rtt_ms': ack.get('latency_ms'),
+                                            'server_ms': (ack.get('timings_ms') or {}).get('total'),
+                                            'dropped': bool(ack.get('dropped')), 'stored': ack.get('stored'),
+                                            'alerts': len((ack.get('awareness') or {}).get('alerts') or []),
+                                            # stage breakdown of slow frames only (where did the time go?)
+                                            'stages': ack.get('timings_ms') if ((ack.get('timings_ms') or {}).get('total') or 0) > 1000 else None})
                 except Exception:  # a dropped sample: the next one uses new pixels, as on the phone
                     pass
             self.stop.wait(max(0.05, self.interval - (time.time() - started)))
@@ -245,6 +258,22 @@ def switch_test(args):
     print('written', out)
 
 
+def frame_stats(frames):
+    """Live frame path during the run: round trip and server time per analysed frame, drops, stored views."""
+    def spread(values):
+        values = sorted(v for v in values if v is not None)
+        if not values:
+            return None
+        pick = lambda q: values[min(len(values) - 1, int(q * len(values)))]
+        return {'n': len(values), 'median': statistics.median(values), 'p95': pick(0.95), 'p99': pick(0.99), 'max': values[-1]}
+    analysed = [f for f in frames if not f['dropped']]
+    span = (frames[-1]['at'] - frames[0]['at']) if len(frames) > 1 else 0
+    return {'sent': len(frames), 'dropped_busy': sum(f['dropped'] for f in frames),
+            'analysed_per_s': round(len(analysed) / span, 2) if span else None,
+            'stored': sum(1 for f in frames if f['stored']),
+            'rtt_ms': spread(f['rtt_ms'] for f in analysed), 'server_ms': spread(f['server_ms'] for f in analysed)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--origin', default='https://localhost:8453')
@@ -253,6 +282,8 @@ def main():
     parser.add_argument('--end-silence', type=float, default=1.0, help='native VAD end-of-speech silence (s)')
     parser.add_argument('--tick', type=float, default=0.1, help='average wait for the next 200 ms monitor tick (s)')
     parser.add_argument('--label', default='run')
+    parser.add_argument('--scene-period', type=float, default=0.0,
+                        help='also turn the camera to a new COCO/hazard scene every N s (demanding memory load)')
     parser.add_argument('--switch-test', type=int, default=0, metavar='N',
                         help='instead: N times switch en<->ar and ask 0.5 s after the switch (worst case for model loading)')
     args = parser.parse_args()
@@ -263,7 +294,13 @@ def main():
     for index, (language, phrases, gaps, _) in enumerate(QUESTIONS):   # synthesize before timing anything
         question_audio(language, phrases, gaps, index)
     client = e2e.Client(args.origin, os.environ['WOL_TEST_KEY'], 'en')
-    phone = Phone(client)
+    pool = []
+    if args.scene_period:
+        for path in sorted((ROOT / 'data/audit/coco').glob('*.jpg')) + sorted((ROOT / 'data/audit/hazards').glob('*/*.jpg')):
+            image = cv2.imread(str(path))
+            if image is not None:
+                pool.append(e2e.fit(image))
+    phone = Phone(client, pool=pool, period=args.scene_period)
     rows, scene, language = [], 0, 'en'
     try:
         phone.scene = images[SCENES[0]]; time.sleep(3)
@@ -285,12 +322,15 @@ def main():
     finally:
         phone.stop.set(); phone.thread.join(5)
         runtime = client.http.get(f'/sessions/{client.sid}/runtime', headers=client.auth).json()
+        visual = client.http.get(f'/sessions/{client.sid}/memory/visual/status', headers=client.auth)
+        runtime['image_embeddings'] = visual.json() if visual.status_code == 200 else None   # older servers: absent
         client.http.delete('/local/session', headers=client.local)
     frame_ms = sorted(v for v in phone.acks if v is not None)
     report = {'label': args.label, 'started': time.strftime('%Y-%m-%d %H:%M:%S'), 'pause_policy': args.pause_policy,
               'end_silence': args.end_silence, 'summary': summary([r for r in rows if 'error' not in r]),
               'errors': [r for r in rows if 'error' in r], 'frame_round_trip_ms_median': frame_ms and statistics.median(frame_ms),
-              'runtime': runtime, 'rows': rows}
+              'frames': frame_stats(phone.frames), 'scene_period': args.scene_period,
+              'runtime': runtime, 'rows': rows, 'frame_log': phone.frames}
     out = ROOT / f'data/audit/latency/{args.label}.json'
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding='utf-8')

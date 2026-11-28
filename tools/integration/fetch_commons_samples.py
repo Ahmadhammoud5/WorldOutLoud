@@ -37,6 +37,25 @@ FACE_NEGATIVE_QUERIES = {
     # 2026-11-27 phone report: an electric fan was blurred (the existing negatives are ceiling fans).
     "electric_fan": ["electric desk fan", "standing electric fan", "table fan front view", "oscillating fan"],
 }
+# Visual (image-embedding) retrieval evaluation (2026-11-28): pairs that differ in colour, state or
+# arrangement, objects that YOLO's COCO classes do not cover, and multi-object scenes. Labels are
+# checked by eye afterwards (tools/integration/evaluate_visual_retrieval.py keeps the expected results).
+VISUAL_QUERIES = {
+    "red_chair": ["red chair", "red armchair"],
+    "blue_chair": ["blue chair", "blue armchair"],
+    "wooden_chair": ["wooden chair", "wooden dining chair"],
+    "white_car": ["white car parked", "white car street"],
+    "black_car": ["black car parked", "black car street"],
+    "open_door": ["open door interior", "door ajar room"],
+    "closed_door": ["closed wooden door", "closed door hallway"],
+    "bottle_on_table": ["bottle on table", "water bottle on a table"],
+    "empty_table": ["empty wooden table", "empty table room"],
+    "fire_extinguisher": ["fire extinguisher on wall", "fire extinguisher"],
+    "trash_bin": ["trash can street", "rubbish bin"],
+    "potted_plant": ["potted plant indoor", "houseplant pot"],
+    "laptop_and_cup": ["laptop and coffee cup on desk", "laptop coffee mug desk"],
+    "bicycle": ["bicycle parked", "bicycle against wall"],
+}
 FREE = ("cc0", "public domain", "pd", "cc by", "cc-by")
 
 
@@ -50,13 +69,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--per-query", type=int, default=8)
     parser.add_argument("--out", default="data/audit/real-surfaces")
-    parser.add_argument("--set", choices=("surfaces", "face-negatives"), default="surfaces")
+    parser.add_argument("--set", choices=("surfaces", "face-negatives", "visual-retrieval"), default="surfaces")
     parser.add_argument("--only", nargs="*", help="fetch only these categories of the set")
     args = parser.parse_args()
     out = Path(args.out)
     sources_path = out / "sources.json"
     sources = json.loads(sources_path.read_text(encoding="utf-8")) if sources_path.exists() else {}
-    for category, queries in (FACE_NEGATIVE_QUERIES if args.set == "face-negatives" else QUERIES).items():
+    sets = {"surfaces": QUERIES, "face-negatives": FACE_NEGATIVE_QUERIES, "visual-retrieval": VISUAL_QUERIES}
+    for category, queries in sets[args.set].items():
         if args.only and category not in args.only:
             continue
         folder = out / category

@@ -1,0 +1,834 @@
+{
+ "_comment": "Tags checked by eye on contact sheets (2026-11-28), before any retrieval run. Compound tags (red_chair, open_door, white_car...) name an object with that attribute. \"exclude\": close-up texture shots and duplicate files.",
+ "exclude": [
+  "red_chair/58745235.jpg",
+  "red_chair/58745247.jpg",
+  "red_chair/58745248.jpg",
+  "red_chair/64516371.jpg",
+  "red_chair/66899079.jpg",
+  "trash_bin/107287566.jpg",
+  "wooden_chair/157875176.jpg",
+  "wooden_chair/157875178.jpg",
+  "wooden_chair/157875182.jpg",
+  "wooden_chair/157875186.jpg"
+ ],
+ "images": {
+  "black_car/108292646.jpg": [
+   "car",
+   "white_car"
+  ],
+  "black_car/13189436.jpg": [],
+  "black_car/13189437.jpg": [],
+  "black_car/13467290.jpg": [
+   "car",
+   "red_car",
+   "white_car"
+  ],
+  "black_car/13863254.jpg": [],
+  "black_car/192636187.jpg": [
+   "black_car",
+   "car",
+   "red_car",
+   "white_car"
+  ],
+  "black_car/192636727.jpg": [
+   "black_car",
+   "car"
+  ],
+  "blue_chair/164740086.jpg": [
+   "blue_chair",
+   "chair",
+   "painting",
+   "person"
+  ],
+  "blue_chair/3472926.jpg": [
+   "chair"
+  ],
+  "blue_chair/53242894.jpg": [
+   "blue_chair",
+   "chair",
+   "red_chair"
+  ],
+  "blue_chair/60164240.jpg": [],
+  "blue_chair/60164422.jpg": [
+   "blue_chair",
+   "chair"
+  ],
+  "blue_chair/64516371.jpg": [
+   "blue_chair",
+   "chair",
+   "red_chair"
+  ],
+  "blue_chair/65092720.jpg": [
+   "blue_chair",
+   "chair"
+  ],
+  "blue_chair/65092722.jpg": [
+   "blue_chair",
+   "chair"
+  ],
+  "blue_chair/65246480.jpg": [
+   "blue_chair",
+   "chair",
+   "red_chair"
+  ],
+  "blue_chair/66899079.jpg": [
+   "blue_chair",
+   "chair",
+   "red_chair"
+  ],
+  "bottle_on_table/101254212.jpg": [
+   "bottle",
+   "bottle_on_table",
+   "table"
+  ],
+  "bottle_on_table/116235010.jpg": [
+   "bottle",
+   "bottle_on_table",
+   "table"
+  ],
+  "bottle_on_table/128832592.jpg": [
+   "bottle"
+  ],
+  "bottle_on_table/180411857.jpg": [
+   "book",
+   "bottle",
+   "bottle_on_table",
+   "table"
+  ],
+  "bottle_on_table/186057607.jpg": [
+   "bottle"
+  ],
+  "bottle_on_table/24902154.jpg": [
+   "bottle",
+   "bottle_on_table",
+   "cup",
+   "table"
+  ],
+  "bottle_on_table/33815462.jpg": [
+   "bottle",
+   "bottle_on_table",
+   "person",
+   "table"
+  ],
+  "bottle_on_table/93651823.jpg": [
+   "bottle",
+   "bottle_on_table",
+   "table"
+  ],
+  "bottle_on_table/97218144.jpg": [
+   "bottle",
+   "bottle_on_table",
+   "painting",
+   "plant",
+   "table"
+  ],
+  "closed_door/101103387.jpg": [
+   "closed_door",
+   "door"
+  ],
+  "closed_door/180401963.jpg": [
+   "closed_door",
+   "corridor",
+   "door"
+  ],
+  "closed_door/180410226.jpg": [
+   "closed_door",
+   "door"
+  ],
+  "closed_door/180410784.jpg": [
+   "closed_door",
+   "door"
+  ],
+  "closed_door/180412592.jpg": [
+   "closed_door",
+   "door"
+  ],
+  "closed_door/191856519.jpg": [
+   "closed_door",
+   "door"
+  ],
+  "closed_door/191856520.jpg": [
+   "closed_door",
+   "door"
+  ],
+  "closed_door/191856521.jpg": [
+   "closed_door",
+   "door"
+  ],
+  "closed_door/191856524.jpg": [
+   "closed_door",
+   "door"
+  ],
+  "closed_door/96949017.jpg": [
+   "closed_door",
+   "door"
+  ],
+  "empty_table/17548765.jpg": [
+   "chair",
+   "empty_table",
+   "table",
+   "wooden_chair"
+  ],
+  "empty_table/180414461.jpg": [],
+  "empty_table/180426266.jpg": [],
+  "empty_table/190205987.jpg": [
+   "empty_table",
+   "table"
+  ],
+  "empty_table/202979020.jpg": [
+   "person",
+   "table"
+  ],
+  "empty_table/203866024.jpg": [
+   "chair",
+   "empty_table",
+   "table"
+  ],
+  "empty_table/75559977.jpg": [
+   "table"
+  ],
+  "empty_table/76795222.jpg": [
+   "chair",
+   "fire_extinguisher",
+   "table",
+   "wooden_chair"
+  ],
+  "empty_table/93872920.jpg": [
+   "bottle",
+   "bottle_on_table",
+   "painting",
+   "table"
+  ],
+  "empty_table/95139212.jpg": [
+   "chair",
+   "empty_table",
+   "table"
+  ],
+  "negatives/ball_00.jpg": [
+   "ball"
+  ],
+  "negatives/ball_01.jpg": [
+   "ball"
+  ],
+  "negatives/ball_02.jpg": [
+   "ball"
+  ],
+  "negatives/ball_03.jpg": [
+   "ball"
+  ],
+  "negatives/ball_04.jpg": [
+   "ball"
+  ],
+  "negatives/ball_05.jpg": [
+   "ball"
+  ],
+  "negatives/ball_06.jpg": [
+   "ball"
+  ],
+  "negatives/ball_07.jpg": [
+   "ball"
+  ],
+  "negatives/ball_08.jpg": [
+   "ball"
+  ],
+  "negatives/ball_09.jpg": [
+   "ball",
+   "person"
+  ],
+  "negatives/ball_10.jpg": [
+   "ball"
+  ],
+  "negatives/button_00.jpg": [
+   "turtle"
+  ],
+  "negatives/button_01.jpg": [
+   "painting",
+   "person"
+  ],
+  "negatives/button_02.jpg": [],
+  "negatives/button_03.jpg": [
+   "building"
+  ],
+  "negatives/button_04.jpg": [
+   "turtle"
+  ],
+  "negatives/button_05.jpg": [
+   "person"
+  ],
+  "negatives/button_06.jpg": [],
+  "negatives/button_07.jpg": [],
+  "negatives/button_08.jpg": [],
+  "negatives/button_09.jpg": [],
+  "negatives/clock_00.jpg": [
+   "painting"
+  ],
+  "negatives/clock_01.jpg": [],
+  "negatives/clock_02.jpg": [
+   "clock"
+  ],
+  "negatives/clock_03.jpg": [
+   "clock"
+  ],
+  "negatives/clock_04.jpg": [
+   "clock"
+  ],
+  "negatives/clock_05.jpg": [
+   "clock"
+  ],
+  "negatives/clock_06.jpg": [
+   "clock"
+  ],
+  "negatives/clock_07.jpg": [
+   "clock"
+  ],
+  "negatives/clock_08.jpg": [
+   "clock"
+  ],
+  "negatives/clock_09.jpg": [
+   "clock"
+  ],
+  "negatives/clock_10.jpg": [
+   "clock"
+  ],
+  "negatives/clock_11.jpg": [
+   "clock"
+  ],
+  "negatives/fan_00.jpg": [
+   "fan"
+  ],
+  "negatives/fan_01.jpg": [
+   "fan"
+  ],
+  "negatives/fan_02.jpg": [
+   "fan"
+  ],
+  "negatives/fan_03.jpg": [
+   "fan"
+  ],
+  "negatives/fan_04.jpg": [
+   "fan"
+  ],
+  "negatives/fan_05.jpg": [
+   "fan"
+  ],
+  "negatives/fan_06.jpg": [
+   "fan"
+  ],
+  "negatives/fan_07.jpg": [
+   "fan"
+  ],
+  "negatives/fan_08.jpg": [
+   "fan"
+  ],
+  "negatives/fan_09.jpg": [
+   "fan"
+  ],
+  "negatives/fan_10.jpg": [
+   "fan"
+  ],
+  "negatives/fan_11.jpg": [
+   "fan"
+  ],
+  "negatives/lamp_00.jpg": [
+   "lamp"
+  ],
+  "negatives/lamp_01.jpg": [
+   "lamp"
+  ],
+  "negatives/lamp_02.jpg": [],
+  "negatives/lamp_03.jpg": [
+   "blue_chair",
+   "chair",
+   "table"
+  ],
+  "negatives/lamp_04.jpg": [
+   "lamp"
+  ],
+  "negatives/lamp_05.jpg": [
+   "lamp"
+  ],
+  "negatives/lamp_06.jpg": [
+   "lamp"
+  ],
+  "negatives/lamp_07.jpg": [
+   "lamp"
+  ],
+  "negatives/lamp_08.jpg": [
+   "lamp"
+  ],
+  "negatives/lamp_09.jpg": [
+   "lamp"
+  ],
+  "negatives/lamp_10.jpg": [
+   "lamp"
+  ],
+  "negatives/lamp_11.jpg": [
+   "lamp"
+  ],
+  "negatives/manhole_00.jpg": [
+   "manhole"
+  ],
+  "negatives/manhole_01.jpg": [
+   "manhole"
+  ],
+  "negatives/manhole_02.jpg": [
+   "manhole"
+  ],
+  "negatives/manhole_03.jpg": [
+   "manhole"
+  ],
+  "negatives/manhole_04.jpg": [
+   "manhole"
+  ],
+  "negatives/manhole_05.jpg": [
+   "manhole"
+  ],
+  "negatives/manhole_06.jpg": [
+   "manhole"
+  ],
+  "negatives/manhole_07.jpg": [
+   "manhole"
+  ],
+  "negatives/manhole_08.jpg": [
+   "manhole"
+  ],
+  "negatives/manhole_09.jpg": [
+   "manhole"
+  ],
+  "negatives/manhole_10.jpg": [
+   "manhole"
+  ],
+  "negatives/manhole_11.jpg": [
+   "manhole"
+  ],
+  "negatives/mirror_00.jpg": [
+   "person"
+  ],
+  "negatives/mirror_01.jpg": [
+   "mirror"
+  ],
+  "negatives/mirror_02.jpg": [
+   "door",
+   "mirror",
+   "open_door"
+  ],
+  "negatives/mirror_03.jpg": [
+   "bed",
+   "mirror"
+  ],
+  "negatives/mirror_04.jpg": [
+   "mirror",
+   "person"
+  ],
+  "negatives/mirror_05.jpg": [],
+  "negatives/mirror_06.jpg": [],
+  "negatives/mirror_07.jpg": [],
+  "negatives/mirror_08.jpg": [
+   "empty_table",
+   "mirror",
+   "table"
+  ],
+  "negatives/mirror_09.jpg": [
+   "mirror"
+  ],
+  "negatives/mirror_10.jpg": [
+   "mirror"
+  ],
+  "negatives/mirror_11.jpg": [
+   "mirror"
+  ],
+  "negatives/pizza_00.jpg": [
+   "pizza"
+  ],
+  "negatives/pizza_01.jpg": [
+   "pizza"
+  ],
+  "negatives/pizza_02.jpg": [
+   "pizza",
+   "table"
+  ],
+  "negatives/pizza_03.jpg": [
+   "pizza"
+  ],
+  "negatives/pizza_04.jpg": [
+   "pizza",
+   "table"
+  ],
+  "negatives/pizza_05.jpg": [
+   "pizza"
+  ],
+  "negatives/pizza_06.jpg": [
+   "pizza"
+  ],
+  "negatives/pizza_07.jpg": [
+   "pizza"
+  ],
+  "negatives/pizza_08.jpg": [
+   "pizza"
+  ],
+  "negatives/pizza_09.jpg": [
+   "pizza",
+   "table"
+  ],
+  "negatives/plate_00.jpg": [
+   "plate",
+   "table"
+  ],
+  "negatives/plate_01.jpg": [
+   "plate",
+   "table"
+  ],
+  "negatives/plate_02.jpg": [
+   "plate",
+   "table"
+  ],
+  "negatives/plate_03.jpg": [
+   "plate"
+  ],
+  "negatives/plate_04.jpg": [
+   "plate"
+  ],
+  "negatives/plate_05.jpg": [
+   "bottle",
+   "bottle_on_table",
+   "cup",
+   "plate",
+   "table"
+  ],
+  "negatives/plate_06.jpg": [
+   "blue_car",
+   "car"
+  ],
+  "negatives/plate_07.jpg": [
+   "car"
+  ],
+  "negatives/plate_08.jpg": [
+   "black_car",
+   "car",
+   "white_car"
+  ],
+  "negatives/plate_09.jpg": [
+   "plate"
+  ],
+  "negatives/plate_10.jpg": [
+   "cup",
+   "plate",
+   "table"
+  ],
+  "negatives/plate_11.jpg": [
+   "plate"
+  ],
+  "negatives/socket_00.jpg": [
+   "socket"
+  ],
+  "negatives/socket_01.jpg": [
+   "socket"
+  ],
+  "negatives/socket_02.jpg": [
+   "socket"
+  ],
+  "negatives/socket_03.jpg": [
+   "socket"
+  ],
+  "negatives/socket_04.jpg": [
+   "socket"
+  ],
+  "negatives/socket_05.jpg": [
+   "socket"
+  ],
+  "negatives/socket_06.jpg": [
+   "socket"
+  ],
+  "negatives/socket_07.jpg": [],
+  "negatives/socket_08.jpg": [
+   "socket"
+  ],
+  "open_door/138384663.jpg": [
+   "door"
+  ],
+  "open_door/139209050.jpg": [
+   "cat"
+  ],
+  "open_door/150087896.jpg": [
+   "door",
+   "open_door"
+  ],
+  "open_door/180395815.jpg": [
+   "door",
+   "fire_extinguisher",
+   "open_door"
+  ],
+  "open_door/180412672.jpg": [
+   "door",
+   "open_door"
+  ],
+  "open_door/182456231.jpg": [
+   "door",
+   "open_door",
+   "person"
+  ],
+  "open_door/182456236.jpg": [
+   "stairs"
+  ],
+  "open_door/200050377.jpg": [
+   "door",
+   "open_door"
+  ],
+  "open_door/52317018.jpg": [
+   "chair",
+   "door",
+   "red_chair"
+  ],
+  "open_door/90009668.jpg": [
+   "door",
+   "open_door"
+  ],
+  "red_chair/58745224.jpg": [
+   "chair",
+   "red_chair"
+  ],
+  "red_chair/58745234.jpg": [
+   "chair",
+   "red_chair"
+  ],
+  "red_chair/6334752.jpg": [
+   "blue_chair",
+   "chair",
+   "red_chair",
+   "wooden_chair"
+  ],
+  "red_chair/6334757.jpg": [
+   "blue_chair",
+   "chair",
+   "red_chair"
+  ],
+  "red_chair/6334761.jpg": [
+   "blue_chair",
+   "chair",
+   "red_chair"
+  ],
+  "white_car/114166945.jpg": [
+   "car"
+  ],
+  "white_car/114296850.jpg": [
+   "car"
+  ],
+  "white_car/116045543.jpg": [
+   "car",
+   "trash_bin",
+   "white_car"
+  ],
+  "white_car/133777443.jpg": [
+   "car",
+   "white_car"
+  ],
+  "white_car/14105270.jpg": [
+   "black_car",
+   "car",
+   "person",
+   "trash_bin"
+  ],
+  "white_car/142415989.jpg": [
+   "car"
+  ],
+  "white_car/201459316.jpg": [
+   "car",
+   "person",
+   "white_car"
+  ],
+  "white_car/65198935.jpg": [
+   "car",
+   "white_car"
+  ],
+  "white_car/65199147.jpg": [
+   "car",
+   "white_car"
+  ],
+  "white_car/87959682.jpg": [
+   "car",
+   "white_car"
+  ],
+  "wooden_chair/111870043.jpg": [
+   "chair",
+   "wooden_chair"
+  ],
+  "wooden_chair/157784084.jpg": [
+   "chair",
+   "wooden_chair"
+  ],
+  "wooden_chair/157875159.jpg": [
+   "chair",
+   "wooden_chair"
+  ],
+  "wooden_chair/17479653.jpg": [
+   "chair",
+   "person"
+  ],
+  "wooden_chair/58855864.jpg": [
+   "chair",
+   "wooden_chair"
+  ],
+  "wooden_chair/59132720.jpg": [
+   "chair",
+   "table",
+   "wooden_chair"
+  ],
+  "bicycle/101297997.jpg": [],
+  "bicycle/56685531.jpg": [],
+  "bicycle/146947915.jpg": [
+   "bicycle"
+  ],
+  "bicycle/151669500.jpg": [
+   "bicycle"
+  ],
+  "bicycle/182930298.jpg": [
+   "bicycle"
+  ],
+  "bicycle/184974782.jpg": [
+   "bicycle"
+  ],
+  "bicycle/55444924.jpg": [
+   "bicycle"
+  ],
+  "bicycle/63379586.jpg": [
+   "bicycle"
+  ],
+  "bicycle/88825129.jpg": [
+   "bicycle"
+  ],
+  "bicycle/34122032.jpg": [
+   "bicycle",
+   "person"
+  ],
+  "fire_extinguisher/113356825.jpg": [
+   "fire_extinguisher"
+  ],
+  "fire_extinguisher/154228848.jpg": [
+   "fire_extinguisher"
+  ],
+  "fire_extinguisher/155135304.jpg": [
+   "fire_extinguisher"
+  ],
+  "fire_extinguisher/196089451.jpg": [
+   "fire_extinguisher"
+  ],
+  "fire_extinguisher/198207649.jpg": [
+   "fire_extinguisher"
+  ],
+  "fire_extinguisher/203215293.jpg": [
+   "fire_extinguisher"
+  ],
+  "fire_extinguisher/67815067.jpg": [
+   "fire_extinguisher"
+  ],
+  "fire_extinguisher/67815068.jpg": [
+   "fire_extinguisher"
+  ],
+  "fire_extinguisher/79097084.jpg": [
+   "fire_extinguisher"
+  ],
+  "fire_extinguisher/180412413.jpg": [
+   "fire_extinguisher",
+   "stairs"
+  ],
+  "laptop_and_cup/186777185.jpg": [
+   "cup",
+   "laptop",
+   "person",
+   "table"
+  ],
+  "laptop_and_cup/186777199.jpg": [
+   "cup",
+   "laptop",
+   "person"
+  ],
+  "laptop_and_cup/186777205.jpg": [
+   "laptop",
+   "person"
+  ],
+  "laptop_and_cup/196345374.jpg": [
+   "cup",
+   "laptop",
+   "table"
+  ],
+  "laptop_and_cup/51439338.jpg": [
+   "cup",
+   "laptop",
+   "table"
+  ],
+  "laptop_and_cup/61682752.jpg": [
+   "cup",
+   "laptop",
+   "table"
+  ],
+  "laptop_and_cup/95306325.jpg": [
+   "cup",
+   "laptop",
+   "table"
+  ],
+  "potted_plant/148667841.jpg": [
+   "plant"
+  ],
+  "potted_plant/148667860.jpg": [
+   "plant"
+  ],
+  "potted_plant/39803132.jpg": [
+   "plant"
+  ],
+  "potted_plant/55021393.jpg": [
+   "plant"
+  ],
+  "potted_plant/58427255.jpg": [
+   "plant"
+  ],
+  "potted_plant/196010801.jpg": [
+   "person",
+   "plant"
+  ],
+  "potted_plant/160536965.jpg": [
+   "flower"
+  ],
+  "potted_plant/160536971.jpg": [
+   "flower"
+  ],
+  "potted_plant/160536974.jpg": [
+   "flower"
+  ],
+  "potted_plant/160536991.jpg": [
+   "flower"
+  ],
+  "trash_bin/107287529.jpg": [
+   "motorcycle"
+  ],
+  "trash_bin/114708348.jpg": [
+   "trash_bin"
+  ],
+  "trash_bin/175351936.jpg": [
+   "trash_bin"
+  ],
+  "trash_bin/185239757.jpg": [
+   "trash_bin"
+  ],
+  "trash_bin/89011952.jpg": [
+   "trash_bin"
+  ],
+  "trash_bin/90325367.jpg": [
+   "trash_bin"
+  ],
+  "trash_bin/128007927.jpg": [
+   "car",
+   "trash_bin",
+   "white_car"
+  ],
+  "trash_bin/186819909.jpg": [
+   "car",
+   "trash_bin"
+  ],
+  "trash_bin/65870834.jpg": [
+   "car",
+   "trash_bin",
+   "white_car"
+  ]
+ }
+}
