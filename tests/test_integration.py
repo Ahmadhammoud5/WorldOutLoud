@@ -161,7 +161,7 @@ class FixtureDetector:
 class FixturePrivacy:
     """Masks a known 'face' region so stored/served bytes can be checked (no model weights)."""
     pose = None
-    def redact(self, bgr, persons=()):
+    def redact(self, bgr, persons=(), objects=(), **_):   # production also passes same-frame objects (object veto)
         from backend.integration.privacy import MASK_COLOUR, Redaction
         output = bgr.copy(); output[20:60, 30:90] = MASK_COLOUR
         return Redaction(output, [(30, 20, 90, 60, "face")], faces=1)
@@ -333,7 +333,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         self.clock += 0.5
         second = post(2, self.clock + 45)
         self.assertEqual(second.status_code, 200, second.text)
-        self.assertEqual(datetime.fromisoformat(second.json()['sampled_at']).timestamp(), self.clock + 45)   # phone's own time
+        self.assertAlmostEqual(datetime.fromisoformat(second.json()['sampled_at']).timestamp(), self.clock + 45, places=3)   # phone's own time (ISO keeps microseconds)
         self.clock += 30
         self.assertEqual(post(3, self.clock + 45 - 20).status_code, 422)  # 20 s old on the phone's clock: still refused
 
