@@ -357,6 +357,15 @@ async def questions(request: Request, sid: str, token=Depends(authorized)):
     return [{**row, "received_at": iso(row["received_at"])} for row in rows]
 
 
+# Qwen yes/no checks of weak appearance candidates (ScopedProvider.verify_candidates): each is bounded, and no new
+# check starts after the budget, so the whole retrieval stays well inside frame_retrieval_timeout_seconds (10 s).
+VERIFY_TIMEOUT = 3.0
+VERIFY_BUDGET = 4.5
+VERIFY_PROMPT = ("Answer with one word: yes or no. Does this image clearly show {what}? "
+                 "Say yes only if it is plainly visible; if unsure, say no.")
+YES = re.compile(r"^\W*(yes|oui|نعم|ايوه|إيه)\b", re.IGNORECASE)
+
+
 class ScopedProvider:
     def __init__(self, integration, sid, token, mode, frame_id, supplied=None):
         self.integration, self.sid, self.token = integration, sid, token
@@ -372,6 +381,10 @@ class ScopedProvider:
         # room number?" refer back. Context only; never used as evidence about the current view.
         self.history = []
         self.session_language = None  # the language selected for the session (answer language fallback)
+        # ``await verify(image, description) -> bool``: Qwen's yes/no check of a weak appearance candidate (set by
+        # run_question; None = no checks, the previous "no saved view" behaviour). ``visual_checks``: what was checked.
+        self.verify = None
+        self.visual_checks = None
 
     async def spatial(self, target):
         """Spatial evidence of the current live view for a distance question (service.spatial)."""
@@ -380,6 +393,37 @@ class ScopedProvider:
     async def mention(self, objects):
         """Objects a path answer named: live obstacle tracking continues from them (service.mention)."""
         return await self.integration.control('mention', self.sid, self.token, objects)
+
+    async def verify_candidates(self, pending):
+        """No stored view reached the appearance acceptance score: Qwen checks the best few candidates (yes/no) and the
+        first confirmed one becomes the evidence. None confirmed: the honest "no saved view" reply (404). The checks run
+        inside the retrieval timeout and stop starting new ones after VERIFY_BUDGET seconds; a Qwen failure is a
+        failure, never a confirmation."""
+        from backend.integration.memory import VISUAL_MISS
+        started, checks = time.perf_counter(), []
+        self.visual_checks = checks
+        for frame_id in pending['verify'] if self.verify is not None else []:
+            if time.perf_counter() - started > VERIFY_BUDGET:
+                break
+            image = await self.integration.control('image', self.sid, self.token, frame_id)
+            began = time.perf_counter()
+            try:
+                confirmed = await asyncio.wait_for(self.verify(image, pending['visual']['query']), VERIFY_TIMEOUT)
+            except TimeoutError:
+                checks.append({'frame_id': frame_id, 'confirmed': None, 'ms': round((time.perf_counter() - began) * 1000)})
+                break
+            checks.append({'frame_id': frame_id, 'confirmed': confirmed, 'similarity': pending['visual']['scores'][frame_id],
+                           'ms': round((time.perf_counter() - began) * 1000)})
+            if confirmed:
+                frame, chosen, sampled, provenance = await self.integration.control(
+                    'select', self.sid, self.token, 'historical', frame_id)
+                visual = {k: v for k, v in pending['visual'].items() if k not in ('scores', 'ranks')}
+                provenance['visual'] = {**visual, 'similarity': pending['visual']['scores'][frame_id],
+                                        'rank': pending['visual']['ranks'][frame_id], 'weak_match_in_time_window': False,
+                                        'confirmed_by_check': True, 'checks': checks}
+                provenance['retrieval_method'] = 'visual memory: image embeddings + objects, best candidates checked by Qwen'
+                return frame, chosen, sampled, provenance
+        raise HTTPException(404, VISUAL_MISS + ' Views are saved only now and then, so it may still have been there.')
 
     def follow_up_event(self, question):
         """Event id of the sign the previous answer quoted, when this question continues it."""
@@ -409,6 +453,8 @@ class ScopedProvider:
                 elif self.mode=='historical':
                     await _load_appearance_search(request.question, request.language)
                     result=await self.integration.control('recall',self.sid,self.token,request.question,None,request.language)
+                    if isinstance(result,dict):
+                        result=await self.verify_candidates(result)
                 else:result=await self.integration.control('select',self.sid,self.token,'current',None,False,True)
             else:result=await self.integration.control('select',self.sid,self.token,self.mode,self.frame_id,False,True)
             frame,self.frame_id,self.sampled_at,self.provenance=result
@@ -549,6 +595,11 @@ class EvidenceVision:
         self.language_correction = None
         self.answer_language = None
         self.spatial = None   # evidence of a distance answer (Diagnostics)
+
+    async def verify(self, image, what):
+        """Qwen's yes/no check: does this stored (redacted) view plainly show ``what``? Four tokens at most."""
+        reply = await self.vision.answer(image, VERIFY_PROMPT.format(what=json.dumps(what, ensure_ascii=False)), max_tokens=4)
+        return YES.match(reply.strip()) is not None
 
     def _sources(self, provenance):
         """Text that may legitimately appear in another language inside an answer (OCR, remembered signs)."""
@@ -919,6 +970,7 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
             return self.last
     transcriber=RequestTranscriber()
     vision = EvidenceVision(get_assistant(request), provider)
+    provider.verify = vision.verify
     if emit is not None:
         vision.on_phrase = lambda text: emit(text, provider.language)
     workflow = AssistantWorkflow(transcriber, vision,
@@ -958,6 +1010,8 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
                 "perception": provenance.get("perception"),
                 # Appearance retrieval (image embeddings): query, similarity, rank, coverage; never vectors or pixels.
                 "visual_evidence": provenance.get("visual"),
+                # Qwen yes/no checks of weak appearance candidates (frame ids, result, ms), also when none was confirmed.
+                "visual_checks": provider.visual_checks,
                 "retrieval_method": provenance.get("retrieval_method"),
                 # Which exact frame was answered from: verify that preview and answer match.
                 "evidence_preview": evidence_thumbnail(supplied.image if supplied else provider.used_image)

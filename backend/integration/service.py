@@ -913,10 +913,12 @@ class SessionWorker:
         questions went to the current view, so a label read a minute earlier was not found once the camera had moved
         on. With the object in view the current frame is still used (it may be a different bottle)."""
         from backend.integration.events import CARRIER_OF, PRODUCTS
-        from backend.integration.memory import normalized, rank_events, text_question, wanted_carrier
+        from backend.integration.memory import explicit_text, normalized, rank_events, wanted_carrier
         self.authorize(sid, token)
         carrier = wanted_carrier(normalized(question))
-        if carrier is None or not text_question(question):
+        # Only a question about WRITING on the object: "Is there a bottle on the table?" is about the current view
+        # (2026-11-29: any question naming a bottle could be answered from a label read earlier).
+        if carrier is None or not explicit_text(question):
             return False
         current = self.current.get(sid)
         fresh = current is not None and self.clock() - current["captured_at"] <= CURRENT_MAX_AGE
@@ -1015,7 +1017,15 @@ class SessionWorker:
                 pipeline.selector.retry = {"until": candidate["captured_at"] + 6.0, "left": 3}
                 if stats is not None:
                     stats["text_retries"] = stats.get("text_retries", 0) + 1
-            if readable:
+            if readable and self.repeated_reading(sid, candidate["captured_at"], evidence):
+                # The same sign read again, no clearer (the camera is still on it): its time is updated and no new
+                # frame is stored. 2026-11-29 diagnosis: 41 of 45 views stored in 3 minutes were repeats of 4 texts, which
+                # pushed older views without text (a chair) towards the 100-frame limit.
+                with self.db.connection.transaction():
+                    self.record_event(sid, None, evidence, extras[0] if extras else None, captured=candidate["captured_at"])
+                if stats is not None:
+                    stats["repeat_readings"] = stats.get("repeat_readings", 0) + 1
+            elif readable:
                 self.save_candidate(sid, candidate, text, evidence, extras[0] if extras else None)
             elif self.keyframe_due(sid, candidate["captured_at"]):
                 self.save_candidate(sid, candidate)
@@ -1024,9 +1034,29 @@ class SessionWorker:
         except Exception as exc:  # rolled back: nothing partial is kept; ingestion continues
             logger.error("Saving a memory candidate failed: %s", type(exc).__name__)
 
-    def record_event(self, sid, frame_id, evidence, extras=None):
-        """Create or merge a sign event from this frame's real OCR evidence (inside drain's transaction)."""
-        from backend.integration.events import EVENT_LIMIT, MERGE_SECONDS, classify, door_relation, sign_text, similar
+    def merge_target(self, sid, sign, captured):
+        """The recent event a reading of ``sign`` at ``captured`` merges into (same rule as record_event), or None."""
+        from backend.integration.events import MERGE_SECONDS, similar
+        for event in self.db.connection.execute(
+                "SELECT id,text,confidence,last_seen,details FROM wol_events WHERE session_id=%s "
+                "ORDER BY last_seen DESC LIMIT 3", (sid,)).fetchall():
+            if captured - event["last_seen"] <= MERGE_SECONDS and similar(event["text"], sign):
+                return event
+        return None
+
+    def repeated_reading(self, sid, captured, evidence):
+        """True when this OCR reading only repeats a recent sign event and is not clearer than its best reading."""
+        from backend.integration.events import sign_text
+        sign, confidence, _ = sign_text(evidence)
+        event = self.merge_target(sid, sign, captured) if sign else None
+        return event is not None and confidence <= float(event["confidence"])
+
+    def record_event(self, sid, frame_id, evidence, extras=None, captured=None):
+        """Create or merge a sign event from this frame's real OCR evidence (inside drain's transaction).
+
+        ``frame_id`` None (with ``captured``): a repeated reading whose frame is not stored; it only extends the event
+        it merges into and never creates an event or becomes the event's frame."""
+        from backend.integration.events import EVENT_LIMIT, classify, door_relation, sign_text
         sign, confidence, lines = sign_text(evidence)
         if not sign:
             return None
@@ -1041,40 +1071,41 @@ class SessionWorker:
             # Bottle/box/can... labels: answered as "written on the bottle", never as a room sign. Measured 2026-11-23 on
             # a real mineral-water label: its analysis figures ("45", "42", "165") matched the room-number pattern.
             kind, numbers = "product_text", []
-        captured = self.db.connection.execute("SELECT captured_at FROM frames WHERE id=%s", (frame_id,)).fetchone()["captured_at"]
+        if captured is None:
+            captured = self.db.connection.execute("SELECT captured_at FROM frames WHERE id=%s", (frame_id,)).fetchone()["captured_at"]
         details = {"room_numbers": numbers, "door": relation, "kind_basis": "text_pattern",
                    "carrier": carrier, "facts": label_facts(sign),
                    "lines": [{"text": line["text"], "confidence": round(float(line["confidence"]), 3)} for line in lines][:12]}
         vector = extras.get("vector")
         blob = None if vector is None else np.asarray(vector, np.float32).tobytes()
         language = (evidence or {}).get("language", "en")
-        for event in self.db.connection.execute(
-                "SELECT id,text,confidence,last_seen,details FROM wol_events WHERE session_id=%s "
-                "ORDER BY last_seen DESC LIMIT 3", (sid,)).fetchall():
-            if captured - event["last_seen"] <= MERGE_SECONDS and similar(event["text"], sign):
-                if confidence > event["confidence"]:  # keep the clearer reading and its frame
-                    if relation == "unknown":
-                        details["door"] = event["details"].get("door", "unknown")
-                    if not details["carrier"] and event["details"].get("carrier"):
-                        details["carrier"] = event["details"]["carrier"]   # what it was written on, from the earlier view
-                        if kind in ("text", "room_sign") and details["carrier"].get("label") in PRODUCTS:
-                            kind, details["room_numbers"] = "product_text", []
-                    self.db.connection.execute(
-                        "UPDATE wol_events SET text=%s,confidence=%s,frame_id=%s,kind=%s,details=%s::jsonb,"
-                        "vector=COALESCE(%s,vector),vector_model=COALESCE(%s,vector_model),"
-                        "last_seen=GREATEST(last_seen,%s) WHERE id=%s",
-                        (sign, confidence, frame_id, kind, json.dumps(details, ensure_ascii=False), blob,
-                         extras.get("vector_model"), captured, event["id"]))
-                else:
-                    self.db.connection.execute("UPDATE wol_events SET last_seen=GREATEST(last_seen,%s) WHERE id=%s",
-                                               (captured, event["id"]))
-                    if carrier and not event["details"].get("carrier"):
-                        # The earlier, clearer reading had no object; this view showed what it is written on.
-                        merged = {**event["details"], "carrier": carrier}
-                        merged_kind = "product_text" if carrier.get("label") in PRODUCTS and classify(event["text"])[0] == "text" else None
-                        self.db.connection.execute("UPDATE wol_events SET details=%s::jsonb, kind=COALESCE(%s,kind) WHERE id=%s",
-                                                   (json.dumps(merged, ensure_ascii=False), merged_kind, event["id"]))
-                return event["id"]
+        event = self.merge_target(sid, sign, captured)
+        if event is not None:
+            if confidence > event["confidence"] and frame_id is not None:  # keep the clearer reading and its frame
+                if relation == "unknown":
+                    details["door"] = event["details"].get("door", "unknown")
+                if not details["carrier"] and event["details"].get("carrier"):
+                    details["carrier"] = event["details"]["carrier"]   # what it was written on, from the earlier view
+                    if kind in ("text", "room_sign") and details["carrier"].get("label") in PRODUCTS:
+                        kind, details["room_numbers"] = "product_text", []
+                self.db.connection.execute(
+                    "UPDATE wol_events SET text=%s,confidence=%s,frame_id=%s,kind=%s,details=%s::jsonb,"
+                    "vector=COALESCE(%s,vector),vector_model=COALESCE(%s,vector_model),"
+                    "last_seen=GREATEST(last_seen,%s) WHERE id=%s",
+                    (sign, confidence, frame_id, kind, json.dumps(details, ensure_ascii=False), blob,
+                     extras.get("vector_model"), captured, event["id"]))
+            else:
+                self.db.connection.execute("UPDATE wol_events SET last_seen=GREATEST(last_seen,%s) WHERE id=%s",
+                                           (captured, event["id"]))
+                if carrier and not event["details"].get("carrier"):
+                    # The earlier, clearer reading had no object; this view showed what it is written on.
+                    merged = {**event["details"], "carrier": carrier}
+                    merged_kind = "product_text" if carrier.get("label") in PRODUCTS and classify(event["text"])[0] == "text" else None
+                    self.db.connection.execute("UPDATE wol_events SET details=%s::jsonb, kind=COALESCE(%s,kind) WHERE id=%s",
+                                               (json.dumps(merged, ensure_ascii=False), merged_kind, event["id"]))
+            return event["id"]
+        if frame_id is None:
+            return None   # a repeated reading never creates an event without its frame
         event_id = self.db.connection.execute(
             "INSERT INTO wol_events (session_id,frame_id,first_seen,last_seen,kind,text,confidence,language,details,"
             "vector,vector_model) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s) RETURNING id",
@@ -1373,14 +1404,15 @@ class SessionWorker:
 
     def recall(self,sid,token,question,anchor=None,language=None):
         """Historical evidence: sign events first (hybrid ranking), else Mira's frame lookup."""
-        from backend.integration.memory import (choose, explicit_text, object_place_question, rank_events,
-                                                specific_terms, text_question, _folded_question)
+        from backend.integration.memory import (choose, explicit_text, object_memory_question, object_place_question,
+                                                rank_events, specific_terms, text_question, visual_candidates, _folded_question)
         now=self.clock()
         from backend.integration.memory import list_intent
-        # Sign memory first for text questions; a question that only names a carrier or a door ("What was next to the
-        # blue door?", "Did I pass a bottle?") falls back to the object/appearance search when no sign matches, and
-        # "where did I see X" goes there directly (2026-11-28).
-        textual = (text_question(question) and not object_place_question(question)) or list_intent(question)
+        # Sign memory first for text questions; a question that only names a door ("What was next to the blue door?")
+        # falls back to the object/appearance search when no sign matches. "Where did I see X" (2026-11-28), "Did I see a
+        # bottle?" and "What was next to the bottle?" (2026-11-29) go there directly: they ask about the view, not the label.
+        textual = ((text_question(question) and not object_place_question(question) and not object_memory_question(question))
+                   or list_intent(question))
         event = None
         if textual:
             events=self.events(sid,token,since=now-900)
@@ -1426,6 +1458,16 @@ class SessionWorker:
         rows=self.frames(sid,token,start=self.clock()-900,end=self.clock()+2,limit=100)
         visual=self.visual_similarities(sid,question,language)
         row=choose(rows,question,self.clock(),visual=visual)
+        if row is None and visual is not None:
+            # No view reaches the acceptance score: the best few candidates go to a yes/no check by Qwen
+            # (routes.ScopedProvider.verify_candidates) instead of an immediate "no saved view".
+            ids=visual_candidates(rows,question,self.clock(),visual)
+            if ids:
+                ranked=sorted(visual['scores'].values(),reverse=True)
+                return {'verify':ids,'visual':{'query':visual['query'],'encoder':visual['encoder'],'accept':visual['accept'],
+                                               'coverage':visual['coverage'],'query_ms':visual['ms'],'views_compared':len(ranked),
+                                               'scores':{i:round(visual['scores'][i],3) for i in ids},
+                                               'ranks':{i:ranked.index(visual['scores'][i])+1 for i in ids}}}
         if row is None:
             if visual is not None:
                 from backend.integration.memory import VISUAL_MISS

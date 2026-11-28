@@ -57,10 +57,11 @@ def normalized(text):
 
 
 PAST=(r'\b(earlier|previous|previously|passed|remember|ago|was|were|did .{0,60}(say|see|read|pass|notice)|(have|had) (i|we|you) (seen|passed|noticed)|did\b.{0,40}\bsigns?|before (now|this|that|i|we))\b',
-      r'\b(avant|precedent|precedente|souviens|je suis passe|je viens de passer|auparavant|tout a l.heure|etait|avais|avait|disait|indiquait|affichait|montrait|ai vu|as vu|avons vu|avez vu|avez.vous vu|as.tu vu)\b',
+      # 2026-11-29: imperfect "étais/étaient" and inverted "ai-je vu", "suis-je passé", "y avait-il" were current questions.
+      r'\b(avant|precedent|precedente|souviens|je suis passe|je viens de passer|auparavant|tout a l.heure|etait|etais|etaient|avais|avait|disait|indiquait|affichait|montrait|ai vu|as vu|avons vu|avez vu|avez.vous vu|as.tu vu|ai.je (vu|croise|apercu)|suis.je passe|y avait.il)\b',
       # MSA plus Levantine past forms ("كان مكتوب", "مرقنا" = we passed, "شفنا" = we saw).
       # 2026-11-28: "شفت" (did you/I see) and "مريت" (I passed) for appearance questions ("شفت سيارة بيضاء؟").
-      r'(قريت|قرات|قبل قليل|قبل شوي|من قبل|سابق|مررت|مررنا|مرقنا|مرقت|مرينا|مريت|رايت|شفنا|(?<![ء-ي])شفت(?![ء-ي])|تتذكر|مكتوبا|منذ|(?<![ء-ي])[وف]?كان(?:ت|وا)?(?![ء-ي]))')   # كان as a word: never inside المكان (the place)
+      r'(قريت|قرات|قبل قليل|قبل شوي|من قبل|سابق|مررت|مررنا|مرقنا|مرقت|مرينا|مريت|رايت|شفنا|(?<![ء-ي])شفت(?![ء-ي])|تتذكر|مكتوبا|منذ|(?<![ء-ي])[وفش]?كان(?:ت|وا)?(?![ء-ي]))')   # كان as a word, or Lebanese "شكان" (شو كان); never inside المكان
 TEXT=('sign','label','written','read','text','say','ecrit','panneau','lire','texte','inscrit','لافت','مكتوب','نص','اقرا','كتب',
       # a written number (2026-11-28: "شو كان رقم الغرفة…" heard as "رقم العرفة" lost the room word)
       'رقم','نمرة')
@@ -205,7 +206,7 @@ precedente precedent entre et passe passee passes nous on vu vue dit disait indi
 شو شنو ماذا ما كان كانت مكتوب مكتوبا عالباب على الباب باب لافتة اللافتة اللي الي يلي مرقنا مرقت مررت مررنا من عند عنده
 قبل دقائق دقايق دقيقة بين و اخر السابق قديش قلي قولي
 qui je j viens venons passer passe avons vous tu il elle etaient disait quel quelle celle celui ca cela had has have about around approximately roughly environ vers presque taqriban تقريبا حوالي
-dernieres derniers ici la-bas the was did tell door's
+dernieres derniers ici la-bas the was did tell door's walk walked went
 هلا هلأ هلق شوي عاخر عالباب شو وين هيدا هيدي هاي اللي عنده عندها مرقت شفت لافتة اللافتة'''.split())
 
 
@@ -305,7 +306,8 @@ def sightings(events):
         members = (*(groups[-1] if groups else ()), event)
         near = near and not (any(map(_sign_like, members)) and any(map(_on_product, members)))
         if near and (fragment(event) or all(fragment(e) for e in groups[-1])
-                     or any(similar(e['text'], event['text']) or _same_label(e, event) for e in groups[-1])):
+                     or any(similar(e['text'], event['text']) or _same_label(e, event) or _same_object(e, event)
+                            for e in groups[-1])):
             groups[-1].append(event)
         else:
             groups.append([event])
@@ -340,6 +342,20 @@ def _same_label(a, b):
     return len(shared) >= 3 and len(shared) / max(1, min(len(words[0]), len(words[1]))) >= 0.5
 
 
+def _same_object(a, b):
+    """Two different readings of the label of ONE product held in view: same detected object, and the second reading
+    began while the first was still being read (2026-11-29 diagnosis: "Water", "is ufe Watet" and "water Watec 75dl",
+    all read on one bottle within 20 s, were offered as three texts). A bottle shown after another one does not overlap,
+    and two bottles read in turn share no similar word ("Watet" ~ "Water"; "EVIAN" vs "SANNINE")."""
+    from difflib import SequenceMatcher
+    from backend.integration.events import fold
+    if not (_on_product(a) and event_carrier(a) is not None and event_carrier(a) == event_carrier(b)
+            and b['first_seen'] <= a['last_seen']):
+        return False
+    words = [set(re.findall(r'[^\W\d_]{4,}', fold(e['text']))) for e in (a, b)]
+    return any(SequenceMatcher(None, x, y).ratio() >= 0.8 for x in words[0] for y in words[1])
+
+
 def _sign_like(event):
     """A door plate or a room/exit/direction sign: never text on a product."""
     return (event.get('kind') in ('room_sign', 'exit_sign', 'direction_sign') or event_carrier(event) in ('door', 'sign')
@@ -364,6 +380,9 @@ def door_likeness(event):
     if words > 4 or length > 30:
         value -= 1.5  # long notices and wall signage are rarely door plates
     return value
+
+
+STRONG_DOOR = 1.5   # door_likeness of a room sign, or of text read on a detected door
 
 
 def rank_events(events, question, now, anchor=None, query_vector=None, horizon=900):
@@ -482,7 +501,12 @@ def rank_events(events, question, now, anchor=None, query_vector=None, horizon=9
     # Door questions consider door-like sightings (never direction/wall signs) when any exist.
     if door_question:
         doorish = [e for e in candidates if door_likeness(e) >= 0.5]
-        pool = doorish or candidates
+        # Without content words, door evidence decides: a room sign or text read on a detected door outranks short text
+        # with no door relation (2026-11-29 diagnosis: "What was written on the door I passed?" listed "IBB F/O", read on
+        # a manhole cover, beside the "ROOM 310 PHYSICS LAB" plate read on a door).
+        # An explicit order ("the last door") still follows time over all door-like text.
+        strong = [e for e in doorish if door_likeness(e) >= STRONG_DOOR] if not specific and order is None else []
+        pool = strong or doorish or candidates
         reasons.append('door_likeness' if doorish else 'door_likeness_unavailable')
     elif exit_question:
         exits = [e for e in candidates if e['kind'] == 'exit_sign']
@@ -544,6 +568,25 @@ def object_place_question(question):
     it was, not about text written on it (2026-11-28: such questions went to sign memory and, without a label read on
     the bottle, the answer was "I don't remember reading anything like that")."""
     return WHERE.search(normalized(question)) is not None and not explicit_text(question)
+
+
+# "Did I see a bottle?", "Il y avait une bouteille ?", "شفت قنينة؟": whether a THING was seen, and "What was next to the
+# bottle?": what was around it. Both are answered from the stored VIEW (objects, appearance, Qwen), not from text read
+# on the object (2026-11-29 diagnosis of the 30-question test: "Est-ce que j'ai vu une bouteille ?" quoted the label).
+SEEN = re.compile(r"\b(did|have|had)\s+(i|we|you)\s+(just\s+)?(see|seen|saw|pass|passed|notice|noticed|come across|walk past|walked past)\b|"
+                  r"\b(was|were)\s+there\b|"
+                  r"\b(ai.je|avons.nous|as.tu|avez.vous|j.ai|nous avons|tu as|vous avez|on a)\s+(deja\s+)?(vu|croise|apercu)\b|"
+                  r"\bje suis passe|\bil y avait\b|\by avait.il\b|"
+                  r"(?<![ء-ي])(شفت|شفتي|شفنا|رايت|مريت|مرقت|مرقنا|مررت|مررنا|مرينا)(?![ء-ي])|(?<![ء-ي])كان\s+(في|فيه|هناك)(?![ء-ي])")
+NEXT_TO = re.compile(r"\b(next to|beside|near|behind|on top of|under|underneath)\b|\ba cote\b|\bpres d|\bderriere\b|\bsous\b|"
+                     r"(?<![ء-ي])(جنب|بجنب|حد|حدو|حده|حدها|بجانب|قرب|ورا|وراء|خلف|تحت|فوق)(?![ء-ي])")
+
+
+def object_memory_question(question):
+    """Whether something was seen, or what was next to it; never a question about writing, a door or an exit."""
+    text = normalized(question)
+    return ((SEEN.search(text) is not None or NEXT_TO.search(text) is not None) and not explicit_text(question)
+            and not _has(text, DOOR_WORDS) and not list_intent(question))
 
 
 def text_question(question):
@@ -863,6 +906,7 @@ def visual_query(question, language=None):
 _VISUAL_KEEP = {'door', 'doors', 'porte', 'portes', 'باب', 'الباب', 'room', 'salle'}
 _NOT_VISUAL = set('''a an the some any thing things something anything everything else here around left right next near
 minutes minute seconds second ago min mins un une des le la les de du d chose quelque rien ici gauche droite
+front devant قدامي قدام امامي امام
 شي شيء اشي حاجة هون هنا يمين يسار دقايق دقائق دقيقة ثواني'''.split())
 
 
@@ -885,6 +929,36 @@ LABEL_BONUS = 0.03
 # Minimum (hybrid) similarity of the best view before anything is answered, by query encoder. Set on the 'tune'
 # queries only (2026-11-28): absent scenes scored at most 0.274, correct matches at least 0.283.
 VISUAL_ACCEPT = {'multilingual': 0.278, 'clip_en': 0.26, 'mobileclip_text': 0.26}
+
+
+# No view reaches VISUAL_ACCEPT: the best few are shown to Qwen with a yes/no check before anything is answered
+# (2026-11-29 diagnosis: an ornate red armchair, missed by YOLO, ranked first for "red chair" at 0.24 < 0.278).
+VERIFY_CANDIDATES = 3
+VERIFY_SPACING = 10.0   # s: candidates closer in time than this are usually the same scene, checked once
+
+
+def visual_candidates(rows, question, now, visual, limit=VERIFY_CANDIDATES):
+    """Ids of the stored views worth a Qwen check, best first: views whose stored YOLO labels name the asked object,
+    then by appearance score. Only for an appearance question without a time (with a time, choose() already returns the
+    best view of that moment) and without written content; [] otherwise."""
+    text = _folded_question(question)
+    if visual is None or time_window(text, now) or any(word in text for word in TEXT):
+        return []
+    scores, wanted = visual['scores'], set(query_labels(visual['query']))
+    pool = [row for row in rows if now - 900 <= row['captured_at'] <= now + 2 and row['id'] in scores]
+    if not pool:
+        return []
+    ranked = visual_scores([scores[row['id']] for row in pool], [[o['label'] for o in row.get('objects', [])] for row in pool],
+                           sorted(wanted))
+    labelled = lambda row: bool(wanted) and wanted <= {o['label'] for o in row.get('objects', [])}
+    order = sorted(range(len(pool)), key=lambda i: (not labelled(pool[i]), -float(ranked[i]), -pool[i]['captured_at']))
+    chosen = []
+    for i in order:
+        if all(abs(pool[i]['captured_at'] - c['captured_at']) >= VERIFY_SPACING for c in chosen):
+            chosen.append(pool[i])
+        if len(chosen) == limit:
+            break
+    return [row['id'] for row in chosen]
 
 
 def visual_scores(similarities, frame_labels, labels):

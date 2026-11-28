@@ -173,6 +173,12 @@ The 100-row cap avoids pagination for this bounded demo; no unbounded history is
   ("two minutes ago") and views exist then, Qwen examines the best one of that moment and `visual_evidence` adds
   `weak_match_in_time_window: true`. The "no matching sign" reply is now given only when the sign search missed.
 - Any answer about a saved view that claims absence ("you did not see…") is replaced by that same sentence.
+- 2026-11-29 (additive, `docs/evaluation/MEMORY_DIAGNOSIS.md`): with no view at or above `accept` and no time in the
+  question, Qwen first checks up to 3 candidate views with a yes/no question (at most 3 s each, none started after
+  4.5 s). The first confirmed view is answered from; `visual_evidence` then adds `confirmed_by_check: true` and
+  `checks`. The answer also adds `visual_checks` (`frame_id`, `confirmed` true/false/null, `similarity`, `ms`; null when
+  no check ran). With none confirmed, the reply is the same "no saved view" sentence. "Did I see a bottle?" and "What
+  was next to the bottle?" now use this view search instead of text read on the bottle.
 - Mira's `embeddings` table gains nullable `revision` and `normalization` columns and an index `(model, revision)`;
   its original four-column insert is unchanged.
 - `WOL_IMAGE_EMBEDDINGS=0` disables the feature; every other route is unaffected.

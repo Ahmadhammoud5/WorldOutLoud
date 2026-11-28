@@ -1,5 +1,9 @@
 # Answer accuracy evaluation (30 spoken questions)
 
+> **Follow-up (29 November 2026):** each failed answer was diagnosed and the memory routing, ranking and storage were
+> fixed; see [MEMORY_DIAGNOSIS.md](MEMORY_DIAGNOSIS.md). The results below are the measurement made **before** those fixes
+> and are kept unchanged.
+
 **Date:** 28 November 2026. **Tool:** `tools/integration/evaluate_answer_accuracy.py`, which also lists the questions and expected answers. They were defined before the run. **Raw results:** `data/audit/answer-accuracy.json` and `answer-accuracy-scored.json` (ignored by Git, kept on the laptop).
 
 ## How the test was run
