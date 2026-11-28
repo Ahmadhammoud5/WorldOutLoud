@@ -402,4 +402,4 @@ The current **78 OCR unit tests passed**, including the original 45 and 33 new
 adapter/metrics/manifest/warmup/CLI cases. They use mocks and generated images, require
 no weights, and are separate from the real-model results above. `pip check` passed.
 No iOS files or backend/Mira implementation was changed. Integration readiness and
-remaining contracts are documented in [INTEGRATION_READINESS.md](INTEGRATION_READINESS.md).
+remaining contracts are documented in INTEGRATION_READINESS.md (archived: `git show 8c48730:ocr/INTEGRATION_READINESS.md`).

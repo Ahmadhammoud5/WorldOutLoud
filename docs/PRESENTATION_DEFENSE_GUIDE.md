@@ -1,165 +1,177 @@
-# WorldOutLoud — Presentation Defence Guide (revision sheet)
+# WorldOutLoud: presentation defence guide (revision sheet)
 
-This is the short version for revision before presenting. Every number here comes from
-[WORLDOUTLOUD_TECHNICAL_REFERENCE.md](WORLDOUTLOUD_TECHNICAL_REFERENCE.md), which names the source document of
-each result.
+Short answers to revise before the presentation. Every number is from [TECHNOLOGY_RESEARCH_AND_COMPARISONS.md](TECHNOLOGY_RESEARCH_AND_COMPARISONS.md), where its conditions are given.
 
-**Rule for the presentation:**
-- Say **"measured on public or synthetic material"** whenever that is the case.
-- Never say "safe", "guaranteed" or "real-world accuracy".
+## 1. One-minute pitch
 
-## 1. The one-minute pitch
-
-- WorldOutLoud is a voice-first visual assistant for blind and visually impaired people.
+- WorldOutLoud is a voice assistant with eyes for blind and visually impaired people.
 - The phone sends camera frames and spoken questions over HTTPS to a laptop on the same Wi-Fi.
 - The laptop runs all the AI locally:
-  - Whisper hears the question;
-  - Qwen3-VL answers it;
+  - Whisper hears the question; Qwen3-VL answers from the image;
   - YOLO26n and a rule-based tracker warn about obstacles;
-  - PaddleOCR, E5 embeddings and PostgreSQL remember signs;
+  - PaddleOCR, E5 and CLIP embeddings and PostgreSQL remember what was seen;
   - faces are blurred before anything is stored or analysed.
-- Answers are spoken in English, French or Arabic (Kokoro, Piper or the phone's voice).
-- It is an assistant, not a navigation system. It never says a path is safe.
+- Answers are spoken in English, French or Arabic.
+- **It is a helper, not a replacement for a white cane or a guide dog. It never says a situation is safe, and it says when it is unsure.**
 
-## 2. The stack
+## 2. Professor requirements: how we meet them
 
-| Layer | Technology |
-|---|---|
-| Phone | React web app (Safari/Chrome) and Karim's SwiftUI app |
-| Transport | HTTPS (mkcert TLS), multipart JPEG ~2.5 frames/s, NDJSON streamed answers, pairing code |
-| Backend | Python 3.13, FastAPI, Uvicorn, Pydantic, one worker per session |
-| GPU | Qwen3-VL 4B Q4_K_M via Ollama (3.57 GB); Whisper Base int8 (+0.25 GB) |
-| CPU | YOLO26n, YOLO26n-pose, YuNet, OpenCV processing, PaddleOCR (separate process), E5, Kokoro, Piper |
-| Database | PostgreSQL 17: frames (BYTEA), objects, OCR (JSONB), sign events (with vectors), Q&A |
-| Hardware | i7-12650H, RTX 3060 Laptop 6 GB, 16 GB RAM, Windows 11 |
-
-## 3. The decisions to defend (decision → measured reason)
-
-| Decision | Reason (measured unless marked) |
-|---|---|
-| Qwen3-VL 4B (no other VLM benchmarked) | Fits fully on 6 GB with Whisper; en/fr/ar; offline; Apache-2.0 |
-| YOLO26n over RF-DETR Nano | 34–37 ms vs 89–92 ms; false "person" on hand + bottle 3/12 vs 11/12 |
-| YOLO + rules instead of asking Qwen for warnings | 35 ms vs 1.6–2.0 s per new frame; geometry can be tracked; warning ≈ 0.5–0.6 s after the object appears |
-| YuNet 0.3 + pose + vetoes | Faces ≥ 32 px 90.9% (YuNet 0.5) → 96.2%; profiles 69.7% → 90.4% |
-| Blur instead of grey squares | Natural look; still irreversible (≤ 4×4 averages); detail removed in 134/134 faces |
-| Feather 15% → 5%, `POSE_ALONE` 0.4 | Fan false masks 17 → 9 of 96; mask footprint 1.39× → 1.11× of the box; cost 7 of 4,372 faces |
-| faster-whisper Base over Qwen3-ASR | 0.82 s vs 2.52 s; 334 MiB vs 5.77 GiB RAM |
-| Whisper Small for selected Arabic | Arabic WER 44.3% → 22.3% (24 human FLEURS clips) |
-| Whisper on the GPU | 1.4 s → 0.11 s per question |
-| Automatic language limited to en/fr/ar | Decisions 315/360 → 345/360; 24/24 end-to-end language consistency (synthetic voices) |
-| Kokoro for en/fr | Natural neural voice on the CPU (GPU stays free); 0.4–0.85 s per sentence; cached warnings 5–7 ms |
-| Piper for Arabic | Kokoro has no Arabic; diacritizer round-trip WER 61.2% → 28.6% |
-| PaddleOCR | en/fr/ar recognizers; Arabic 29/30 words on synthetic signs (no other OCR benchmarked) |
-| Hybrid memory with E5 | 33/39 → 38/39 questions (synthetic 10-minute walk) |
-| CLIP ViT-B/32 int8 image embeddings + multilingual text (2026-11-28) | Search stored views by appearance: test top-1 en 0.92 / fr 0.92 / ar 0.62 vs 0.62 object search; image → image 0.70 vs 0.25; CPU background, no latency regression measured, RAM cost up to ~210 MB ([VISUAL_EMBEDDINGS.md](VISUAL_EMBEDDINGS.md)) |
-| PostgreSQL (after SQLite) | Transactions, cascading deletion, JSONB; BYTEA read 1.0 ms vs files 5.6 ms |
-| `gpu_budget.py` | A split Qwen took 15.3 s vs 1.07 s; now always 100% on the GPU |
-| `/prefetch` pre-encoding | Prefill 1.7–1.9 s → 0.19–0.41 s; first sentence 1.83 s median |
-| Local instead of cloud | Privacy, offline use, cost (project rule; ElevenLabs rejected) |
-
-## 4. The most important numbers (memorize)
-
-- **First answer sentence:** 1.83 s median after the user stops speaking (p90 2.16 s). This was a replay of the
-  native app's requests with synthetic voices.
-- **Faces protected:** about 96% of faces ≥ 32 px in WIDER FACE; about 4 in 100 hard faces missed.
-- **Obstacles:**
-  - warning ≈ 0.5–0.6 s after the object enters the view;
-  - walls and doors warned 2.0 s before contact (7/7, synthetic approaches).
-- **Stationary chair:** 2 warning events in 30 s (chair and table once each).
-- **Languages:** 345/360 language decisions; 24/24 end-to-end; Arabic WER 22.3% with Small.
-- **Memory:** 38/39 questions; signs read exactly en 6/6, fr 6/6, ar 4/6.
-- **Resources:**
-  - GPU 5.0–5.4 of 6 GB;
-  - CPU about 96% in full sessions;
-  - RAM is the tightest resource (as little as 0.34 GB free).
-- **Tests:** 489 backend tests and 136 web tests pass.
-
-## 5. Image-processing concepts we implemented (course link)
-
-| Concept | Where | One-line explanation |
+| Requirement | Our answer | Status |
 |---|---|---|
-| Laplacian variance | Frame selection | Few edges = low variance = blurred; below 65 not stored |
-| CLAHE on LAB lightness | Dark frames (< 70) | Tile-wise histogram equalization with a clip limit of 2.0 |
-| dHash + thumbnail MAE | Duplicate frames | 64-bit gradient fingerprint; Hamming ≤ 4 and MAE ≤ 8 = duplicate |
-| Area / bilinear interpolation | Every resize, the blur | Area for shrinking (anti-aliasing), bilinear for smooth enlarging |
-| Privacy blur | Faces | 4×4 area averages → bilinear + Gaussian σ = 5 → smoothstep feather outside the box |
-| IoU | Tracking, evaluation | Overlap / union; track match ≥ 0.3, true positive ≥ 0.5 |
-| Shi–Tomasi + Lucas–Kanade + RANSAC | Camera motion | Background corners → flow → robust similarity transform |
-| Phase correlation scale search | Looming | Zoom previous frame by candidates, FFT-correlate; τ = Δt / ln(s) |
-| High-pass + quadratic lighting fit | Plain walls | Grid cells with no detail on a smooth gradient = one surface |
-| JPEG / PCM WAV | Multimedia data | Lossy DCT images; 16-bit PCM audio at 16 kHz in, 22–24 kHz out |
+| Stream live video | Sampled JPEG ~2.5/s over HTTPS (not WebRTC/RTSP/HLS) | Alternative; needs professor confirmation |
+| Keep useful frames | Laplacian sharpness, darkness, dHash + MAE duplicates, event-driven keyframes | Verified (simulated walk) |
+| Improve poor images | CLAHE on dark frames; blurred frames rejected, not restored | Partial |
+| OCR | PaddleOCR PP-OCRv5 mobile, en/fr/ar | Partial (Arabic digits weak) |
+| Objects | YOLO26n + pose verification | Verified (synthetic) |
+| Multimedia DB | PostgreSQL: images + objects + OCR + time + vectors | Verified |
+| Retrieve by time or meaning | Time windows, E5 sign meaning, CLIP appearance | Verified (small sets) |
+| Speech → answer → speech | Whisper → Qwen3-VL → Kokoro/Piper/device voice | Verified (synthetic voices) |
+| Admit uncertainty, never "safe" | Prompts, sentence guard, honest "not seen" replies | Partial |
+| ≥ 2 languages | English, French, Arabic, automatic switching | Verified for synthetic speech |
+| Accessible app and dashboard | Hands-free web app, SwiftUI app, status/timeline/Q&A/stream | Needs physical-device testing |
+| No face recognition, minimal retention, consent | Detection + blur only; ≤ 100 frames; deleted at Stop/15 min; consent gate | Verified |
+| Bonus: automatic warnings | Corridor, floor contact, approach, looming, plain walls | Partial; needs physical testing |
 
-**Not ours (inside libraries):**
-- NMS (inside Ultralytics);
-- network input normalization;
-- OCR detection and recognition internals.
+## 3. Safety and privacy rules (say them clearly)
 
-## 6. Multimedia database concepts we used
+- A helper, not a navigation system. It never says safe, and it says "I can't tell" when unsure.
+- No face recognition. We **detect** where faces are and blur them; we never compute **who** someone is.
+- Fail closed: if privacy processing fails, the frame is not stored, previewed, read or sent to Qwen.
+- Data stays on the laptop. A session is deleted at Stop, after 15 minutes, or at server start. No audio is stored.
+- Consent is required before every session. Tests used public, synthetic or consented material.
+- Limits: blurring the detected faces does not guarantee every face was detected (about 4/100 hard faces missed on WIDER FACE). Raw frames travel over TLS to the laptop.
 
-- Multimedia objects (BYTEA JPEG) stored **with extracted features**: objects, OCR text, 384-dimensional
-  embeddings.
-- **Retrieval** by time, object label, exact text and meaning (cosine similarity), plus hybrid ranking and
-  ambiguity listing.
-- **Indexes** on `(stream, captured_at)`, `(label, frame_id)` and `(session_id, last_seen)`.
-- **Data reduction:** keyframe selection, so only sharp, new, informative frames are kept (567 → 71–77 per
-  10 min).
-- **Lifecycle:** `ON DELETE CASCADE`; ≤ 100 frames and ≤ 60 events per session; deleted at Stop, after 15 min
-  and at server start.
-- **Content-based image retrieval (2026-11-28):** a 512-d CLIP vector per stored view; query by description
-  (en/fr/ar) and by example (image → image); hybrid with YOLO labels and time; Qwen verifies.
-- **Not implemented:** a vector index (pgvector/ANN; exact NumPy search over ≤ 100 views takes 0.03 ms), full-text
-  search indexes.
+## 4. Final architecture (one breath)
 
-## 7. Architecture decisions in one breath
+Phone camera + microphone → HTTPS on a private LAN → FastAPI backend on the laptop:
+- **live path:** privacy blur → YOLO26n, pose, motion → warnings → frame selection → PostgreSQL;
+- **background path:** OCR → sign events + E5; CLIP indexer → image vectors;
+- **question path:** Whisper → language → evidence (current frame or memory) → Qwen3-VL → sentence guard → TTS → phone speaker.
 
-- **Phone captures, laptop thinks**: the GPU is on the laptop.
-- **GPU only for Qwen + Whisper**: anything else would push Qwen to the CPU.
-- **Parallel CPU fast path** (YOLO, YuNet, pose): 2.5 frames/s.
-- **Faces blurred before storage, OCR and Qwen**, and fail closed.
-- **One frame in flight** (backpressure), and current evidence ≤ 3 s old.
-- **Warnings from rules**, answers from the VLM.
-- **Streamed sentences** and the pre-encoded view for speed.
+See `docs/figures/technology-comparisons/architecture.png`.
 
-## 8. Likely questions: short answers
+## 5. Team responsibilities
 
-| Question | Answer to say |
+- **Ahmad:** AI assistant and integration. FastAPI, Whisper, Qwen, conversation loop, privacy, warnings, sign memory with E5, CLIP, voices, performance.
+- **Mira:** image processing and multimedia database. Frame selector (Laplacian, dHash, MAE, CLAHE), detector wrapper and YOLO26n vs RF-DETR, PostgreSQL schema, search by time, objects and text.
+- **Karim:** native iOS app, OCR and dashboard. SwiftUI capture, audio and pairing; PaddleOCR en/fr/ar and its evaluation; React dashboard.
+
+## 6. Final stack and the main competitors
+
+| Component | Final | Main competitors | Deciding evidence |
+|---|---|---|---|
+| VLM | Qwen3-VL 4B (Ollama, Q4_K_M) | Qwen3.5 4B, Gemini, OpenAI | Fits 6 GB; local; en/fr/ar (alternatives not benchmarked; cloud rejected for privacy) |
+| STT | faster-whisper Base (+ Small for Arabic) | Qwen3-ASR 0.6B | 0.82 vs 2.52 s; 334 MiB vs 5.77 GiB |
+| Detection | YOLO26n | RF-DETR Nano, YOLO11n | 34–37 vs 89–92 ms; false person 3/12 vs 11/12 |
+| Faces | YuNet + YOLO26n-pose | SCRFD, RetinaFace, BlazeFace | 96.2% of faces ≥ 32 px; SCRFD non-commercial |
+| OCR | PaddleOCR PP-OCRv5 mobile | PP-OCRv6, EasyOCR | Arabic words 29/30; no other engine benchmarked |
+| TTS | Kokoro (en/fr), Piper/Apple (ar) | XTTS, F5, Chatterbox, ElevenLabs | CPU only; Kokoro has no Arabic; cloud rejected |
+| Text embeddings | multilingual-E5-small | lexical only | 33/39 → 37/39 (18/23 held out) |
+| Image embeddings | CLIP B/32 int8 + multilingual text | MobileCLIP-S0, SigLIP 2, OpenCLIP | Top-1 en/fr 0.92, ar 0.62; MobileCLIP Arabic 0.23 |
+| Database | PostgreSQL | SQLite | Concurrency, cascades, JSONB; BYTEA read 1.0 vs 5.6 ms |
+
+## 7. Numbers to remember
+
+- First spoken sentence after you stop talking: **≈ 1.8–2.1 s** median.
+- Qwen: 15.3 s when split on the CPU → **1.07 s** fully on the GPU; prefill 1.6–2.0 s → **0.19 s** when pre-encoded.
+- Whisper GPU **0.11 s** vs CPU 1.4 s. Arabic WER Base **44.3%** → Small **22.3%** (24 human FLEURS clips).
+- YOLO26n **34–37 ms** per frame on the CPU; warning spoken ≈ **0.5–0.6 s** after an object appears.
+- Faces ≥ 32 px protected **96.2%** (WIDER FACE); fan false blurs 17 → 9 of 96.
+- Stored frames per 10 min: **567 → 71–77**.
+- Sign memory 37/39 (tuned), **18/23 held out**; appearance top-1 en/fr **0.92**, ar **0.62**; image → image **0.70** vs 0.25.
+- Language: 315 → **345/360** decisions; **48/48** switching sequences (synthetic voices).
+- GPU 5.0–5.4 of 6 GB; free RAM down to 0.34 GB; CPU ≈ 95%.
+
+## 8. Image-processing algorithms (course)
+
+| Technique | One-line explanation | Our numbers |
+|---|---|---|
+| Grayscale | Y = 0.299R + 0.587G + 0.114B | used for all structure tests |
+| Laplacian variance | Second derivative responds to edges; blurred images have low variance | measured at 640 px; reject < 10 or < 40% of the stream median |
+| Brightness + CLAHE | Mean grey level; histogram equalization per 8×8 tile with clip limit 2.0, on the L channel of LAB | unusable < 20, enhanced 20–70 |
+| Interpolation | Area for shrinking, bilinear for enlarging, nearest for masks | — |
+| Gaussian filter | Low-pass exp(−r²/2σ²) | σ = 5 in the blur, σ = 2 for detail |
+| dHash + Hamming | 9×8 grey → 64 neighbour-comparison bits; count differing bits | duplicate if ≤ 4 bits and MAE ≤ 8 |
+| MAE | Mean absolute difference of 32×32 thumbnails | — |
+| JPEG | 8×8 DCT, quantization, entropy coding | upload q0.8, stored q85 |
+| Face blur | Keep 4×4 cell averages, smooth enlarge, feathered edge | 134/134 faces' detail removed |
+| Shi–Tomasi + Lucas–Kanade + RANSAC | Corners, flow by least squares, robust similarity fit | camera motion in 2–4 ms |
+| Phase correlation + looming | FFT peak gives the shift; zoom search gives expansion; τ = Δt / ln s | warned 2.0 s before walls (synthetic) |
+| Plain surface | 10×6 grid: no detail + quadratic lighting fit | walls warned 0/12 → 10/12 timely (synthetic) |
+| IoU + tracking | Overlap/union; match ≥ 0.3; confirm 2 of 3 frames | — |
+
+## 9. Multimedia database concepts and mathematics
+
+- **Multimedia DB:** images (BYTEA) stored with extracted features (objects, OCR, vectors, time) and searched by content, not only by exact values.
+- **Cosine similarity:** cos(q, p) = q·p / (‖q‖‖p‖). For L2-normalized vectors it is the dot product. *Example:* (0.6, 0.8)·(0.8, 0.6) = 0.96.
+- **CBIR:** each stored keyframe gets a 512-d CLIP vector. Queries are a description ("a red chair", in three languages) or an example image; results are ranked by cosine.
+- **Text vs image embeddings:**
+  - E5 (384-d) compares text with text: what signs said.
+  - CLIP (512-d) shares a space between images and text: what things looked like.
+  - The two are never compared with each other.
+- **Metrics:** Top-1; Recall@k (a relevant result in the top k); MRR (mean of 1/rank). *Example:* ranks 1, 2, 4 give 0.58.
+- **Hybrid retrieval:** time window → exact text → type → semantic similarity → confidence; then Qwen checks the view. Similarity is not proof.
+- **Why NumPy and no pgvector:** ≤ 100 vectors per session, deleted after 15 minutes; exact search takes hundredths of a millisecond.
+
+## 10. Performance optimizations (what made it fast)
+
+- GPU budget: Qwen loaded first and kept 100% on the GPU; everything else on the CPU.
+- Pre-encoding the frame during the user's pause; streamed sentences; Whisper on the GPU; keep-alive and warm-up.
+- int8 / Q4 quantization; cached warning audio (5–7 ms); background work paused while the user speaks.
+
+## 11. Likely questions: short answers
+
+| Question | Answer |
 |---|---|
-| Why Qwen3-VL? | It fits fully on our 6 GB GPU next to Whisper, answers in all three languages and runs offline. We did not benchmark other VLMs. |
-| Why not Qwen alone? | It takes 1–2 s per new frame; YOLO takes 35 ms, and warnings need geometry we can track. |
-| YOLO vs RF-DETR? | One-stage CNN vs detection transformer. We measured RF-DETR 2.5× slower with more false people. |
-| What is YOLOE? | Open-vocabulary detection; too low recall for warnings (doors 7/20, stairs 1/17), so it only adds detail. |
-| Pose estimation? | People with 17 keypoints: confirms real people and locates turned-away heads to blur. |
-| IoU / NMS / confidence? | Overlap over union; NMS removes duplicate boxes (inside Ultralytics); confidence is a score, not accuracy. |
-| Real distances? | No: one camera. Relative terms and time to contact (≈ 2 s). |
-| Dangerous vs ordinary object? | In the walking corridor, on the floor, near or approaching, confirmed in 2 of 3 frames. |
-| Repeated warnings? | Tracked once, same warning not repeated within 20 s, only "getting closer" escalates. |
-| Detection vs recognition? | We find where faces are to blur them; we never determine who. |
-| How does the blur work? | Keep at most 4×4 colour averages per face, enlarge smoothly, fade outside the box. Irreversible. |
-| Why blur, not grey? | Natural look, same regions, still irreversible. |
-| Fans blurred? | Weak pose "people" and face-like textures; we raised the lone-pose threshold and narrowed the edge: 17 → 9 of 96 frames. |
-| Why Faster-Whisper? | CTranslate2 int8: 0.1–0.3 s on the GPU; Qwen3-ASR was 3× slower with 17× the RAM. |
-| Why two Whisper sizes? | Small halves Arabic errors but needs ~900 MB of free VRAM. |
-| Lebanese Arabic? | A dialect with little data; short phrases sound like Latin/Spanish. Our rules choose Arabic: 30/30 decisions, but transcription is still loose. |
-| Why Kokoro / Piper? | Kokoro is natural and CPU-only but has no Arabic; Piper covers Arabic offline. |
-| ONNX / Ollama / quantization? | Standard model format + runtime; local LLM server; fewer bits per weight (Q4, int8). |
-| Embeddings / cosine? | Vectors of meaning; cosine = normalized dot product; it lets "computer lab" find "ROOM 204 COMPUTER LAB". |
-| Why PostgreSQL? | Started with SQLite; moved for concurrency, transactions, cascading deletion and JSONB. |
-| Why FastAPI / React / SwiftUI? | Async + validation + streaming in Python; React for the phone web app; SwiftUI for native audio and camera. |
-| HTTPS on a LAN? | Browsers require it for camera and microphone; it also encrypts frames. |
-| Pairing? | A one-time 6-digit code shown on the laptop → HttpOnly cookie + CSRF; lockout after 5 wrong codes. |
-| Connection lost? | Retries for about 20 s and says so, then stops; old frames are never reused. |
-| Privacy? | Local only, faces blurred before anything else, deletion after 15 min, no content in logs. |
-| GPU memory? | Qwen first and always fully on the GPU; Whisper adapts; everything else on the CPU. |
-| How evaluated? | Real backend and models; public datasets and synthetic voices/videos; same harness before and after. |
+| Why PostgreSQL instead of SQLite? | Mira started with SQLite. The shared backend needs concurrent writers, atomic session deletion with cascades, and JSONB for OCR evidence. We measured BYTEA reads at 1.0 ms vs 5.6 ms for files. |
+| Why YOLO26n instead of RF-DETR Nano? | RF-DETR has higher published COCO accuracy, but on our CPU it took 89–92 ms vs 34–37 ms and gave false close-up "people" in 11/12 frames vs 3/12. The GPU is reserved for Qwen. |
+| Why Faster-Whisper instead of Qwen3-ASR? | Same English clip: 0.82 s vs 2.52 s and 334 MiB vs 5.77 GiB RAM. No accuracy difference was established. |
+| Why Qwen3-VL instead of cloud APIs? | Camera frames of people's surroundings must not leave the laptop; local means no internet and no per-request cost. It fits 6 GB and answers in three languages. |
+| Why both E5 and CLIP? | E5 finds what signs said (text). CLIP finds what things looked like (colours, states, objects COCO cannot name). |
+| Why not store every frame? | 1,800 frames/min at 30 fps. Storage, privacy, deletion time and search quality. Event-driven storage: 567 → 71–77 images per 10 min. |
+| How do you detect blurry images? | Variance of the Laplacian at 640 px: absolute floor 10, and below 40% of this stream's recent median means motion blur. |
+| How do you detect duplicate frames? | dHash (9×8 → 64 bits) with Hamming ≤ 4, plus thumbnail MAE ≤ 8; a finer local-change test keeps new signs with the same layout. |
+| How do you improve dark images? | CLAHE on the L channel of LAB (8×8 tiles, clip limit 2.0). It improves visibility; it cannot invent missing detail. |
+| How do you blur faces? | YuNet + pose find the regions; each is reduced to 4×4 colour averages, enlarged smoothly with a Gaussian, with a feathered edge. Irreversible. |
+| Face detection vs recognition? | Detection gives a box (where). Recognition gives an identity (who). We only detect, then blur. |
+| How does cosine similarity work? | The angle between two vectors: dot product over the product of lengths; 1 = same direction, 0 = unrelated. |
+| How does CBIR work? | Extract a feature vector per image, store it, compare the query vector with every stored vector, rank by similarity. |
+| How do you answer about minutes earlier? | We parse "two minutes ago" / « il y a deux minutes » / «قبل دقيقتين» into a time window, search the stored views or sign events in it, and Qwen checks the chosen view. If nothing fits we say so honestly. |
+| How do automatic warnings work? | YOLO + pose each frame; tracked objects in the walking corridor, on the floor, near or approaching, confirmed in 2 of 3 frames; looming and plain-wall tests; no repeats within 20 s; held while you speak unless urgent. |
+| Why not a replacement for a white cane? | No stairs, curbs or drop-offs; no metric distance; a camera can miss things; prompts are not proof. It only adds information. |
+| Measured performance limitations? | ~1.8–2.1 s to the first spoken sentence; CPU ≈ 95%; free RAM down to 0.34 GB; isolated multi-second frame stalls not explained; on battery answers are ~10× slower. |
+| Why JPEG over HTTPS and not WebRTC? | We analyse ~2.5 frames/s anyway; each frame carries its time; the privacy blur runs per frame; one HTTPS stack serves Safari and iOS. It is a deviation we declare. |
+| Is the Lebanese dialect supported? | The language is detected and answered in Arabic, but Whisper Base transcribes Lebanese loosely; tested with synthetic voices only. |
 
-## 9. Limitations to admit (do not hide these)
+## 12. Limitations to admit
 
 1. No metric distance; no stairs, curbs or drop-offs.
 2. About 4% of hard faces not fully covered; some false blurs (fans, round objects).
-3. Lebanese transcription with Whisper Base is loose; evaluated with synthetic voices, not real speakers.
-4. Qwen can hallucinate; the prompts are not a verified safety filter.
-5. The iPhone Safari audio fix and this branch's native Swift changes are not yet verified on a device.
-6. Transport is sampled JPEG over HTTPS, not WebRTC/RTSP/HLS.
-7. Arabic OCR digits are weak, and a misread number can be quoted.
-8. The hardware is at its limit: CPU ~96% and little free RAM in full sessions; battery power slows answers ~10×.
-9. Most results are on public or synthetic material; physical user testing is limited.
+3. Lebanese speech and Arabic OCR digits are weak; tested with synthetic voices, not real speakers.
+4. Qwen can hallucinate; prompts are not a verified safety filter.
+5. Transport is not one of the listed protocols.
+6. Native iPhone build of the latest branch and iPhone audio fixes not verified on a device.
+7. No user study, no formal feedback, no scored answer accuracy on real scenes.
+8. The laptop is at its RAM and CPU limit.
+
+## 13. Proposed presentation structure (about 12–15 minutes)
+
+1. Problem and safety rule (1 min).
+2. Requirements and how we meet them, including the declared transport deviation (2 min).
+3. Architecture diagram and the three paths (2 min).
+4. Research journey: the competitor tables for STT, detection, faces and image embeddings (3 min).
+5. Image processing and the multimedia database: the course chapter (3 min).
+6. Results and limitations (2 min).
+7. Live demo (3–4 min), then questions for each member.
+
+## 14. Safe demonstration sequence
+
+Use a seated or stationary demo, in a lit room, with furniture only and no walking near stairs. Only show people who agreed. Run on mains power, with Ollama running and `.\start-worldoutloud.ps1 -Lan` started before the session.
+
+1. Pair the phone and start Live; show the blurred preview of a consenting person's face.
+2. "What is in front of me?" in English, then « Qu'est-ce qu'il y a devant moi ? », then «شو في قدامي؟» (automatic language on).
+3. Hold a printed door sign ("ROOM 204 COMPUTER LAB") for a few seconds, look away, then ask "What was written on the door?" and «شو كان مكتوب عالباب؟».
+4. Show a chair, look away for a minute, then ask "Did I pass a chair a minute ago?". Then ask about something absent ("Did I see a horse?") to show the honest reply.
+5. Move the phone slowly towards a chair: "chair ahead", then "getting closer". Speak during an ordinary warning to show it waits.
+6. Show the laptop dashboard: Memory timeline, appearance search ("a red chair"), Diagnostics.
+7. Stop Live and show that the session's memory is deleted.

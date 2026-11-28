@@ -78,7 +78,7 @@ redesign was made.
 
 The current moving preview checks passed as reported above; landscape and
 maximum-text layout still require the separate physical recheck in [XCODE_TESTING_GUIDE.md](XCODE_TESTING_GUIDE.md). The
-[integration handoff](INTEGRATION_HANDOFF.md) lists exact backend/auth/session/web
+integration handoff (archived: `git show 8c48730:mobile/INTEGRATION_HANDOFF.md`) lists exact backend/auth/session/web
 subscription requirements for Ahmad and evidence/database/retention agreements
 for Mira. It is a pending-agreement checklist, not competing API documentation.
 Components are ready for contract/adapter collaboration, not real streaming.

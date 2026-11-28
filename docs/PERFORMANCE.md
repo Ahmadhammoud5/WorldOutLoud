@@ -361,7 +361,7 @@ encoding. Earlier documents' "1.07 s" figures were measured on frames Ollama had
   would then describe the view from when the user *started* asking (up to ~2.8 s old). Kept
   for a decision.
 - **A shorter end-of-speech wait** (0.8 s) risks cutting people off; unchanged.
-- **A smaller vision model**: not benchmarked this session (`AI_MODELS_AND_COMPARISONS.md`).
+- **A smaller vision model**: not benchmarked this session (`AI_MODELS_AND_COMPARISONS.md` (archived: `git show d9fafab:docs/AI_MODELS_AND_COMPARISONS.md`)).
 - **Barge-in** (talking over the app): not safe with laptop speakers without echo testing;
   Alt+S / Stop speaking instead.
 
@@ -440,7 +440,7 @@ the number of interruptions (14 instead of 34 warnings while panning across the 
 
 Phone-emulation profiles of the web app's own work (main thread busy 52.6% → 38.0%, Low Power Mode
 14.9%), the preview and camera rate caps, and the Low Power Mode setting are in
-[IPHONE_TEST_IMPROVEMENTS.md](IPHONE_TEST_IMPROVEMENTS.md) §5. Median server analysis per frame rose from
+IPHONE_TEST_IMPROVEMENTS.md (archived: `git show ffd3a9b:docs/IPHONE_TEST_IMPROVEMENTS.md`) §5. Median server analysis per frame rose from
 103 to 115 ms with the whole-view expansion estimate (§1).
 
 ## 10. Spoken questions from the native iPhone app: why some were slow, and what changed (2026-11-26)
@@ -630,7 +630,7 @@ backend cannot fix are listed in the 2026-11-26 report (hidden 1-px video elemen
 scenarios (`evaluate_hazards`) give exactly the warnings of 2026-11-22. Fast path (YOLO26n + YuNet + pose, 40
 COCO frames at 960 px): 61 ms median alone, 75 ms while Kokoro synthesizes (p90 85 → 90 ms), identical 159 boxes.
 Alert → natural audio 5–7 ms. RF-DETR Nano was already measured 2.5x slower with more false close-up people (§3.1 of
-AI_MODELS_AND_COMPARISONS.md); not re-added.
+AI_MODELS_AND_COMPARISONS.md (archived: `git show d9fafab:docs/AI_MODELS_AND_COMPARISONS.md`)); not re-added.
 
 **Distance.** Not announced in metres: no calibrated camera height/field of view or measured ground truth exists.
 Time to contact (view expansion) is the validated cue: 26 looming warnings in the scenarios measured 10% median

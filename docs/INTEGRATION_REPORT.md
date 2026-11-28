@@ -10,7 +10,7 @@ demo**. Keep the PR open until the acceptance gates below pass. `develop` and
 Work remains uncommitted on `integration/full-system`; no PR/branch/merge changes.
 The existing uncommitted desktop implementation is preserved and extended into
 the normal real Start Live application. Exact latest checks, pending provisioning
-and continuation details are in [LOCAL_INTEGRATION_CHECKPOINT.md](LOCAL_INTEGRATION_CHECKPOINT.md).
+and continuation details are in LOCAL_INTEGRATION_CHECKPOINT.md (archived: `git show a28bb25:docs/LOCAL_INTEGRATION_CHECKPOINT.md`).
 Launch with `.\start-worldoutloud.ps1`; see guide section 8.
 
 Installed Chrome reproduced the original fault: native `fetch` invoked as

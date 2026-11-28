@@ -455,7 +455,7 @@ the view**; speech starts at once when nothing else is speaking.
 The iPhone test showed missed warnings at walls, closed doors and close objects. Causes (measured), the
 changes (automatic camera direction from the back camera, a dense whole-view expansion estimate, warnings
 from bright but low-texture close frames, a flat-view cue, a two-frame looming rule with time to contact
-of 3.0 s or less) and before/after results are in [IPHONE_TEST_IMPROVEMENTS.md](IPHONE_TEST_IMPROVEMENTS.md) §1.
+of 3.0 s or less) and before/after results are in IPHONE_TEST_IMPROVEMENTS.md (archived: `git show ffd3a9b:docs/IPHONE_TEST_IMPROVEMENTS.md`) §1.
 Every frame's acknowledgement now carries `awareness.hazard` (including `why_silent`). Not validated
 on a physical phone.
 

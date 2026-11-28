@@ -8,7 +8,7 @@ milestone descriptions predate this standalone component.
 
 The current readiness work adds a versioned evidence converter, reproducible
 manifest evaluation and explicit missing-data coverage. See
-[INTEGRATION_READINESS.md](INTEGRATION_READINESS.md) and the latest
+INTEGRATION_READINESS.md (archived: `git show 8c48730:ocr/INTEGRATION_READINESS.md`) and the latest
 [evaluation section](EVALUATION.md#manifest-evaluation-and-readiness-november-13-2026).
 
 Use the separate `.venv-ocr` environment: native ARM64 Python 3.12,
@@ -277,7 +277,7 @@ must separately provision the documented packages and approved model exports.
 The public extractor/CLI contracts above are preserved. New additions are the
 pure [`build_evidence`](evidence.py) converter and [`evidence.schema.json`](evidence.schema.json),
 optional explicit `OCRExtractor.initialize()` for warmup/timing, and a manifest-driven
-evaluation runner. Read [INTEGRATION_READINESS.md](INTEGRATION_READINESS.md) for
+evaluation runner. Read INTEGRATION_READINESS.md (archived: `git show 8c48730:ocr/INTEGRATION_READINESS.md`) for
 copyable Python handoff code, coordinate/order/error semantics, worker/privacy rules
 and exact remaining decisions for Mira and Ahmad. This remains standalone PaddleOCR,
 not an Ollama/Qwen component or an integrated backend endpoint.
@@ -414,6 +414,6 @@ TTS also remains somewhat unnatural (a separate iOS voice limitation).
 
 Fresh artifacts are `/tmp/worldoutloud-stabilization/ocr.log`, `ocr-cli-help.log`,
 `ocr-smoke.log` and `ocr-smoke/results.json`. No models were downloaded. The
-[client integration handoff](../mobile/INTEGRATION_HANDOFF.md) lists the pending
+client integration handoff (archived: `git show 8c48730:mobile/INTEGRATION_HANDOFF.md`) lists the pending
 OCR/detection/frame-identity/database agreements with Mira and Ahmad. No CV,
 backend or database integration was performed.

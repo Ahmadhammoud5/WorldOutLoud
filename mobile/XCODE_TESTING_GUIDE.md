@@ -270,7 +270,7 @@ latest final native result will be recorded in `/tmp/worldoutloud-stabilization/
 `Scrolling.xcresult` and `Verified.xcresult` are diagnostic failure/interrupted runs and are **not** final passes.
 Do not interact with Simulator during the full UI run. Diagnostic flags and real
 streaming availability are unchanged. Accepted future API changes must go through
-shared API documentation; see [INTEGRATION_HANDOFF.md](INTEGRATION_HANDOFF.md).
+shared API documentation; see INTEGRATION_HANDOFF.md (archived: `git show 8c48730:mobile/INTEGRATION_HANDOFF.md`).
 
 ## Current independent QA and iPhone 15 Pro acceptance (13 November 2026)
 

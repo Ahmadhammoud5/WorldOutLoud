@@ -96,7 +96,7 @@ time.
    captures at 960×540 and 24 frames/s. Obstacles are checked just as often, and
    questions, text memory and face privacy keep working. Small or distant text may be read
    less well. Measured browser main-thread load in the walking replay (phone emulation):
-   about 57% normally, 22.5% in Low Power Mode (docs/LIVE_STABILITY.md). Phone
+   about 57% normally, 22.5% in Low Power Mode (docs/LIVE_STABILITY.md (archived: `git show 684e6cb:docs/LIVE_STABILITY.md`)). Phone
    temperature itself cannot be measured from Safari.
 9. Settings › Developer tools › Frames shows what happens to the samples:
    - analysed, split into clear, motion-blurred, blurred, plain surface, overexposed (all

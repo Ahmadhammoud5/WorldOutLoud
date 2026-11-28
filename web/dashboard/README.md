@@ -42,7 +42,7 @@ backend transport is documented above.
 `verified-camera` is a capability declaration by the future adapter, not proof of
 backend approval. Before real use, agree contracts, implement/validate the adapter
 and update composition/global demo provenance together. See
-[the integration handoff](../../mobile/INTEGRATION_HANDOFF.md) for exact Ahmad/Mira
+the integration handoff (archived: `git show 8c48730:mobile/INTEGRATION_HANDOFF.md`) for exact Ahmad/Mira
 requirements and the shared API reference. WebSocket/JPEG could be supported if
 approved; no protocol has been selected here.
 

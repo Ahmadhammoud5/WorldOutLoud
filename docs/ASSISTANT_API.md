@@ -611,7 +611,7 @@ It runs on the same bounded worker, so busy frames can drop during initializatio
 The live speech-language selector also sends this update. Automatic speech keeps
 the existing explicit OCR language. Failure is shown separately.
 
-Answer language policy (November 23, iPhone test; docs/IPHONE_TEST_IMPROVEMENTS.md):
+Answer language policy (November 23, iPhone test; docs/IPHONE_TEST_IMPROVEMENTS.md (archived: `git show ffd3a9b:docs/IPHONE_TEST_IMPROVEMENTS.md`)):
 the session language (Whisper's forced `language_hint`) is authoritative unless the
 question explicitly asks for another one ("answer in English", "جاوبني بالفرنسي").
 `/assistant/ask` responses therefore carry `language` = the ANSWER language (the voice
@@ -629,7 +629,7 @@ whole-view `expansion` scale/peak/spread); `awareness.looming` gives the measure
 contact; `awareness.reason` may be `close_surface` (one featureless surface fills the
 view right after approach).
 
-Live stability pass, 2026-11-23 evening ([LIVE_STABILITY.md](LIVE_STABILITY.md)):
+Live stability pass, 2026-11-23 evening (LIVE_STABILITY.md (archived: `git show 684e6cb:docs/LIVE_STABILITY.md`)):
 - **Blurred frames are analysed.** A bright frame that fails the sharpness check is no
   longer skipped for obstacles. It returns `status: active` with `degraded: "blur" |
   "motion_blur"`, its detections go through the same two-frame confirmation, and severe
@@ -649,7 +649,7 @@ Live stability pass, 2026-11-23 evening ([LIVE_STABILITY.md](LIVE_STABILITY.md))
   judged in landscape-equivalent viewing angles. A portrait 16:9 frame sees 16/9 more
   vertically, so the earlier rules made objects seem farther than they were.
 
-Real-device fixes, 2026-11-23 night ([REAL_DEVICE_FIXES.md](REAL_DEVICE_FIXES.md)). All
+Real-device fixes, 2026-11-23 night (REAL_DEVICE_FIXES.md (archived: `git show 1c0250f:docs/REAL_DEVICE_FIXES.md`)). All
 additions are optional and backward compatible:
 - **`POST /sessions/{sid}/frames` optional form fields:**
   - `camera_pitch`: the back camera's elevation in degrees, −90…90 (+ up), from the

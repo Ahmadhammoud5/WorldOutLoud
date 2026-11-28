@@ -378,7 +378,7 @@ Readings now record the object the text was written on (bottle, box, can, door, 
 unknown) and printed quantities and dates exactly as read. Questions such as "what was written on the
 bottle?", "what was its capacity?" and "شو كان مكتوب عالقنينة؟" use them. A view arriving while OCR is
 busy waits for the next slot instead of being skipped. See
-[IPHONE_TEST_IMPROVEMENTS.md](IPHONE_TEST_IMPROVEMENTS.md) §3 and §6.
+IPHONE_TEST_IMPROVEMENTS.md (archived: `git show ffd3a9b:docs/IPHONE_TEST_IMPROVEMENTS.md`) §3 and §6.
 
 ## Update 2026-11-28: spoken historical questions (time, routing, honest misses)
 

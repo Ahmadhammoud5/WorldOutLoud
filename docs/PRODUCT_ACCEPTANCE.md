@@ -639,5 +639,5 @@ Also all native iPhone rows (Xcode required).
 ## Update 2026-11-23: iPhone follow-up
 
 Results for warnings, Arabic answers, text memory, distance questions and phone load, and the
-checklist to repeat on a physical iPhone, are in [IPHONE_TEST_IMPROVEMENTS.md](IPHONE_TEST_IMPROVEMENTS.md).
+checklist to repeat on a physical iPhone, are in IPHONE_TEST_IMPROVEMENTS.md (archived: `git show ffd3a9b:docs/IPHONE_TEST_IMPROVEMENTS.md`).
 Those results come from laptop runs and phone emulation, not from a physical phone.

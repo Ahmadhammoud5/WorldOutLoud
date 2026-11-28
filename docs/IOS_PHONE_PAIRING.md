@@ -202,7 +202,7 @@ phone-to-Mac acceptance evidence.
 The native app now mirrors the web Live Assistant: proactive spoken obstacle warnings with tones and vibration,
 one-voice-at-a-time priorities, sentence-by-sentence answers, limited-view notices, device tilt, camera
 direction, smooth on-device privacy preview, visual memory screen, Help, full Settings, Diagnostics and an
-English/French/Arabic interface. See `docs/IOS_WEB_PARITY.md` for the matrix, verification and remaining limits.
+English/French/Arabic interface. See `docs/IOS_WEB_PARITY.md` (archived: `git show f981559:docs/IOS_WEB_PARITY.md`) for the matrix, verification and remaining limits.
 Additional physical checks:
 
 - [ ] Point the back camera at a chair in your path: tone, vibration and spoken warning; a warning waits while you ask.

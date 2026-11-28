@@ -3,8 +3,8 @@
 This guide describes the combined branch, not a passed physical-device demo.
 The authoritative protocol is [ASSISTANT_API.md](ASSISTANT_API.md); current evidence
 and blockers are in [INTEGRATION_REPORT.md](INTEGRATION_REPORT.md). Keep the original
-[Mira handoff](mira/INTEGRATION_HANDOFF.md), [mobile handoff](../mobile/INTEGRATION_HANDOFF.md)
-and [OCR readiness record](../ocr/INTEGRATION_READINESS.md) for component context.
+Mira handoff (archived: `git show a5b7405:docs/mira/INTEGRATION_HANDOFF.md`), mobile handoff (archived: `git show 8c48730:mobile/INTEGRATION_HANDOFF.md`)
+and OCR readiness record (archived: `git show 8c48730:ocr/INTEGRATION_READINESS.md`) for component context.
 Their earlier statements that adapters do not exist describe their source branches.
 
 **For this laptop's normal Windows application, use [section 8](#8-local-windows-application).**
@@ -68,7 +68,7 @@ plain CPU mode); set it yourself when calling `OCRExtractor` directly on Windows
 macOS ARM never used oneDNN, so Karim's Mac results are unaffected.
 
 Provisioned and actually run on November 14, 2026 (see
-[LOCAL_INTEGRATION_CHECKPOINT.md](LOCAL_INTEGRATION_CHECKPOINT.md)). The bridge reuses
+LOCAL_INTEGRATION_CHECKPOINT.md (archived: `git show a28bb25:docs/LOCAL_INTEGRATION_CHECKPOINT.md`)). The bridge reuses
 Karim's existing extractor in a persistent local process per OCR language; no
 network OCR service or alternate recognizer is introduced. Generated-text smoke
 checks are not accuracy evaluation.
@@ -546,4 +546,4 @@ Focused real verification is deliberately separate from normal startup:
 The optional browser check uses installed Chrome and explicit synthetic camera
 devices, with normal TLS verification. It does not test physical hardware or
 audible TTS. Model/output checks and remaining manual gates are recorded in
-[LOCAL_INTEGRATION_CHECKPOINT.md](LOCAL_INTEGRATION_CHECKPOINT.md).
+LOCAL_INTEGRATION_CHECKPOINT.md (archived: `git show a28bb25:docs/LOCAL_INTEGRATION_CHECKPOINT.md`).
