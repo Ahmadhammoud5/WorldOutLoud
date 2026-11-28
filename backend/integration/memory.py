@@ -56,12 +56,14 @@ def normalized(text):
     return arabic_numbers_to_digits(text) if any('؀'<=c<='ۿ' for c in text) else text
 
 
-PAST=(r'\b(earlier|previous|previously|passed|remember|ago|was|were|did .{0,60}(say|see|read|pass|notice)|(have|had) (i|we) (seen|passed|noticed)|did\b.{0,40}\bsigns?|before (now|this|that|i|we))\b',
-      r'\b(avant|precedent|precedente|souviens|je suis passe|je viens de passer|auparavant|tout a l.heure|etait|avais|avait|disait|indiquait|affichait|montrait|ai vu|as vu|avons vu|avez vu)\b',
+PAST=(r'\b(earlier|previous|previously|passed|remember|ago|was|were|did .{0,60}(say|see|read|pass|notice)|(have|had) (i|we|you) (seen|passed|noticed)|did\b.{0,40}\bsigns?|before (now|this|that|i|we))\b',
+      r'\b(avant|precedent|precedente|souviens|je suis passe|je viens de passer|auparavant|tout a l.heure|etait|avais|avait|disait|indiquait|affichait|montrait|ai vu|as vu|avons vu|avez vu|avez.vous vu|as.tu vu)\b',
       # MSA plus Levantine past forms ("كان مكتوب", "مرقنا" = we passed, "شفنا" = we saw).
       # 2026-11-28: "شفت" (did you/I see) and "مريت" (I passed) for appearance questions ("شفت سيارة بيضاء؟").
       r'(قريت|قرات|قبل قليل|قبل شوي|من قبل|سابق|مررت|مررنا|مرقنا|مرقت|مرينا|مريت|رايت|شفنا|(?<![ء-ي])شفت(?![ء-ي])|تتذكر|مكتوبا|منذ|(?<![ء-ي])[وف]?كان(?:ت|وا)?(?![ء-ي]))')   # كان as a word: never inside المكان (the place)
-TEXT=('sign','label','written','read','text','say','ecrit','panneau','lire','texte','inscrit','لافت','مكتوب','نص','اقرا','كتب')
+TEXT=('sign','label','written','read','text','say','ecrit','panneau','lire','texte','inscrit','لافت','مكتوب','نص','اقرا','كتب',
+      # a written number (2026-11-28: "شو كان رقم الغرفة…" heard as "رقم العرفة" lost the room word)
+      'رقم','نمرة')
 OBJECTS={
     'chair':('chair','chaise','كرسي'), 'couch':('sofa','couch','canape','اريكة'),
     'cup':('cup','tasse','كوب'), 'bottle':('bottle','bouteille','زجاجة'),
@@ -73,7 +75,9 @@ OBJECTS={
 
 def historical_intent(question):
     text=normalized(question)
-    return any(re.search(pattern,text) for pattern in PAST)
+    # A relative time ("two minutes ago", "il y a deux minutes", "قبل دقيقة") is history even when the verb was
+    # misheard (2026-11-28: "مرقت حد كرسي…" heard as "مركة حدك كرسي قبل دقيقة…" was answered from the current view).
+    return any(re.search(pattern,text) for pattern in PAST) or time_window(_folded_question(question),0.0) is not None
 
 
 # A short continuation of the previous answer ("And the room number?", "Et le numéro ?", "والرقم؟",
@@ -106,18 +110,21 @@ def choose(rows,question,now,visual=None):
     ``visual`` (service.visual_similarities): appearance similarity of the question's description to the embedded
     stored views. Then the best-matching view (plus the YOLO-label bonus) is chosen, or None when none reaches the
     acceptance score, never simply the newest view; views not embedded yet fall back to the object/time rules."""
-    text=normalized(question)
+    text=_folded_question(question)   # spoken numbers as digits ("five minutes" -> "5 minutes")
     recent=any(word in text for word in ('just','tout a l','viens','قبل قليل','للتو'))
     window=120 if recent else 900
     candidates=[row for row in rows if now-window<=row['captured_at']<=now+2]
     if not candidates:return None
     labels=[label for label,words in OBJECTS.items() if any(re.search(r'(?<!\w)'+re.escape(word)+r'(?!\w)',text) for word in words)]
     needs_text=any(word in text for word in TEXT)
-    minute=re.search(r'(\d{1,2})\s*(minutes?|min\b|دقائق|دقيقة)',text)
-    if minute and any(term in text for term in ('ago','il y a','منذ','قبل')):
-        target=now-int(minute[1])*60
-        candidates=[row for row in candidates if abs(row['captured_at']-target)<=45]
-        text=text[:minute.start()]+text[minute.end():]
+    # 2026-11-28: "five minutes ago" / "قبل خمس دقايق" had no time filter here (digits only, no Lebanese plural), so
+    # the newest view was chosen. Same parser and tolerance (max(60 s, 30%)) as sign memory.
+    window=time_window(text,now)
+    if window:
+        start,end,consumed=window
+        target=(start+end)/2
+        candidates=[row for row in candidates if start<=row['captured_at']<=end]
+        text=text.replace(consumed,' ')
     else:target=None
     numbers=re.findall(r'\d+',text)
     quoted=re.findall(r'["“«]([^"”»]{2,80})["”»]',text)
@@ -139,6 +146,11 @@ def choose(rows,question,now,visual=None):
             best=max(range(len(embedded)),key=lambda i:(float(ranked[i]),embedded[i]['captured_at']))
             if float(ranked[best])>=visual['accept']:
                 return {**embedded[best],'_via_visual':True}
+            if target is not None:
+                # The user said WHEN ("two minutes ago") and views exist then: Qwen examines the best-looking one of that
+                # moment instead of giving up on a weak score (a misheard word, "extinuteur", scored 0.25). Safe: the
+                # prompt says similarity is not proof, and an absence claim is replaced by the honest reply (intent.guard).
+                return {**embedded[best],'_via_visual':True,'_weak':True}
         # No embedded view looks like the description. Views still waiting for their embedding count only when their
         # stored YOLO labels name the asked object; never the newest view by default (end-to-end check 2026-11-28:
         # an unrelated newest view led to "No, you did not see a horse").
@@ -206,6 +218,7 @@ def _folded_question(question):
                       str(value), text)
     text = re.sub(r'(?<!\w)(?:a|une)\s+(?=minute)', '1 ', text)
     text = re.sub(r'(?<!\w)دقيقتين(?!\w)', '2 دقائق', text)
+    text = re.sub(r'(?<=قبل )(?=(?:دقيقة|دقيقه)(?!\w))', '1 ', text)   # "قبل دقيقة": a minute ago
     return text
 
 
@@ -228,6 +241,9 @@ def time_window(text, now):
         tolerance = max(20.0, 0.5 * offset)
         return now - offset - tolerance, min(now + 2, now - offset + tolerance), ago[0]
     return None
+
+
+NUMBER_REQUEST = ('number', 'numbers', 'numero', 'رقم', 'الرقم', 'رقمها', 'رقمه', 'نمرة', 'النمرة', 'نمرتها')
 
 
 def _has(text, words):
@@ -416,6 +432,16 @@ def rank_events(events, question, now, anchor=None, query_vector=None, horizon=9
                 return result
             result['carrier_unconfirmed'] = True
             reasons.append('object_unconfirmed')
+    # "What was the room number?" with the room word misheard ("رقم العرفة"): a number was asked for, so sightings
+    # that contain digits are preferred, when there are any (2026-11-28; otherwise the three newest texts were listed).
+    number_wanted = not numbers and _has(text, NUMBER_REQUEST)
+    if number_wanted:
+        with_digits = [e for e in candidates if any(re.search(r'\d', normalized(t)) for t in [e['text'], *e.get('others', [])])]
+        if with_digits:
+            candidates = with_digits
+            reasons.append('number_requested')
+        else:
+            number_wanted = False
     order = ordinal(text)
     specific = specific_terms(text)
     # E5 cosines are compressed (~0.75-0.85 for any short text), so they are rescaled to 0..1
@@ -480,7 +506,7 @@ def rank_events(events, question, now, anchor=None, query_vector=None, horizon=9
     ranked = sorted(pool, key=score, reverse=True)
     result['choice'] = ranked[0]
     result['alternatives'] = ranked[1:3]
-    constrained = bool(window or numbers or quoted or result['semantic'])
+    constrained = bool(window or numbers or quoted or result['semantic'] or (number_wanted and len(pool) == 1))
     if (ranged or not constrained) and len(pool) > 1:
         # "What did the door say?" / "between 3 and 5 minutes ago" with several signs:
         # list them (newest first) instead of guessing one.
@@ -494,6 +520,30 @@ def rank_events(events, question, now, anchor=None, query_vector=None, horizon=9
 
 # "I read / you read" in MSA and Levantine (قرأت، قريت، قريته، قريتو), as whole words: never "قريب" (near).
 READ_AR = re.compile(r'(?<![ء-ي])[وف]?(?:قرات|قريت)(?:ه|ها|و|ي|يه|يها)?(?![ء-ي])')   # letters only: "؟" may follow
+
+
+WHERE = re.compile(r"(?<!\w)(where|ou|وين|اين|فين)(?!\w)")
+
+
+def _without_time(question):
+    """The question with its relative-time expression removed ("5 minutes ago" is not a room number)."""
+    folded = _folded_question(question)
+    window = time_window(folded, 0.0)
+    return folded.replace(window[2], ' ') if window else folded
+
+
+def explicit_text(question):
+    """The question is about WRITTEN text itself (written/sign/read/label, a printed fact, a room number or exit)."""
+    text = normalized(question)
+    return (any(word in text for word in TEXT) or READ_AR.search(text) is not None or wanted_fact(text) is not None
+            or re.search(r'\d', _without_time(question)) is not None or _has(text, EXIT_WORDS) or _has(text, ('room', 'salle', 'غرفة', 'غرفه', 'الغرفة')))
+
+
+def object_place_question(question):
+    """'Where did I see the bottle?' / 'Où ai-je vu la bouteille ?' / 'وين شفت القنينة؟': about the object and where
+    it was, not about text written on it (2026-11-28: such questions went to sign memory and, without a label read on
+    the bottle, the answer was "I don't remember reading anything like that")."""
+    return WHERE.search(normalized(question)) is not None and not explicit_text(question)
 
 
 def text_question(question):
@@ -786,21 +836,31 @@ _VISUAL_SCAFFOLD = re.compile(
     r"\b(what|which|where|did|have|had|was|were|is|are|there|any|i|we|you|me|pass(ed)?|see|seen|saw|notice[d]?|earlier|before|"
     r"previously|ago|just|remember|do|does|anywhere|somewhere|show|find|images?|photos?|pictures?|views?|of|similar|to|"
     r"est|ce|que|qu|il|y|avait|a|t|j|ai|as|avons|vu|vue|je|suis|passe|passee|passé|passée|devant|tout|l|heure|avant|deja|déjà|quoi|"
-    r"montre|moi|trouve|images?|photos?|vues?)\b|"
-    r"(?<![ء-ي])(هل|شفت|شفنا|رايت|رأيت|مررت|مررنا|مرقنا|مرقت|مرينا|كان|كانت|في|فيه|من قبل|قبل|شوي|قليل|جنب|بجانب|عند)(?![ء-ي])|[?؟!.,،'’-]")
+    r"montre|moi|trouve|images?|photos?|vues?|avez|vous|tu|où|ou)\b|"
+    r"(?<![ء-ي])(هل|شو|وين|أين|اين|فين|شفت|شفتي|شفنا|رايت|رأيت|مريت|مررت|مررنا|مرقنا|مرقت|مرينا|كان|كانت|في|فيه|من قبل|قبل|شوي|قليل|جنب|بجانب|عند)(?![ء-ي])|[?؟!.,،'’-]")
+
+
+_TIME_SPAN = re.compile(
+    r"(?:(?<!\w)(?:" + '|'.join(sorted((re.escape(w) for w in [*NUMBER_WORDS, *ARABIC_NUMBER_WORDS, 'a', 'an', 'خمسة', 'خمس']),
+                                         key=len, reverse=True)) + r")\s+|\d+\s*)?"
+    + r"(?:minutes?|mins?|secondes?|seconds?|secs?|دقائق|دقايق|دقيقة|دقيقه|ثواني|ثوان|ثانية|ثانيه)(?!\w)"
+    + r"|(?<!\w)(?:دقيقتين|ثانيتين|il y a|tout a l.heure|tout à l.heure|من شوي|شوي|هلق|هلأ)(?!\w)", re.IGNORECASE)
 
 
 def visual_query(question, language=None):
     """The description to embed: the question without its question words ("Did I pass a red chair?" -> "a red
     chair"; "هل مررت بكرسي أحمر؟" -> "كرسي أحمر")."""
-    text = _VISUAL_SCAFFOLD.sub(' ', question.casefold())
+    text = _TIME_SPAN.sub(' ', question.casefold())
+    text = _VISUAL_SCAFFOLD.sub(' ', text)
     text = re.sub(r'(?<![ء-ي])[ب](?=كرسي|سيارة|باب|نبتة|طاولة|دراجة|طفاية|سلة|حصان|مسبح|بيانو)', '', text)
     text = re.sub(r'\s+', ' ', text).strip()
     # Nothing descriptive left ("What did I see 2 minutes ago?", "Was there anything?"): not an appearance query.
-    content = [w for w in re.findall(r'\w+', normalized(text)) if not w.isdigit() and w not in GENERIC and w not in _NOT_VISUAL]
+    content = [w for w in re.findall(r'\w+', normalized(text)) if not w.isdigit() and (w not in GENERIC or w in _VISUAL_KEEP) and w not in _NOT_VISUAL]
     return text if content else ''
 
 
+# Generic for sign questions, but things a view can show (YOLO has no door class: appearance search can find doors).
+_VISUAL_KEEP = {'door', 'doors', 'porte', 'portes', 'باب', 'الباب', 'room', 'salle'}
 _NOT_VISUAL = set('''a an the some any thing things something anything everything else here around left right next near
 minutes minute seconds second ago min mins un une des le la les de du d chose quelque rien ici gauche droite
 شي شيء اشي حاجة هون هنا يمين يسار دقايق دقائق دقيقة ثواني'''.split())

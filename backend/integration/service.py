@@ -1373,10 +1373,16 @@ class SessionWorker:
 
     def recall(self,sid,token,question,anchor=None,language=None):
         """Historical evidence: sign events first (hybrid ranking), else Mira's frame lookup."""
-        from backend.integration.memory import choose, rank_events, specific_terms, text_question, _folded_question
+        from backend.integration.memory import (choose, explicit_text, object_place_question, rank_events,
+                                                specific_terms, text_question, _folded_question)
         now=self.clock()
         from backend.integration.memory import list_intent
-        if text_question(question) or list_intent(question):
+        # Sign memory first for text questions; a question that only names a carrier or a door ("What was next to the
+        # blue door?", "Did I pass a bottle?") falls back to the object/appearance search when no sign matches, and
+        # "where did I see X" goes there directly (2026-11-28).
+        textual = (text_question(question) and not object_place_question(question)) or list_intent(question)
+        event = None
+        if textual:
             events=self.events(sid,token,since=now-900)
             if list_intent(question):
                 # "What signs did we pass?": every recorded sign of the last 15 minutes, newest first.
@@ -1405,8 +1411,9 @@ class SessionWorker:
             else:embed_ms=None
             ranked=rank_events(events,question,now,anchor=anchor,query_vector=vector)
             event=ranked['choice']
-            if event is None:
+            if event is None and explicit_text(question):
                 raise HTTPException(404,'No matching sign was recorded in this session.')
+        if textual and event is not None:
             result=self.select(sid,token,'historical',event['frame_id'])
             public=lambda e:{**{k:e[k] for k in ('id','frame_id','first_seen','last_seen','kind','text','confidence','language','details')},'others':e.get('others',[])}
             result[3]['memory']={'event':public(event),'alternatives':[public(e) for e in ranked['alternatives']],
@@ -1424,14 +1431,14 @@ class SessionWorker:
                 from backend.integration.memory import VISUAL_MISS
                 raise HTTPException(404,VISUAL_MISS+' Views are saved only now and then, so it may still have been there.')
             raise HTTPException(404,'No matching historical evidence in this session. Browse visual memory or ask about a specific saved frame.')
-        via_visual=bool(row.pop('_via_visual',False))
+        via_visual=bool(row.pop('_via_visual',False)); weak=bool(row.pop('_weak',False))
         result=self.select(sid,token,'historical',row['id'])
         if via_visual:
             ranked=sorted(visual['scores'].values(),reverse=True)
             result[3]['visual']={'query':visual['query'],'similarity':round(visual['scores'][row['id']],3),
                                  'rank':ranked.index(visual['scores'][row['id']])+1,'views_compared':len(ranked),
                                  'encoder':visual['encoder'],'accept':visual['accept'],'coverage':visual['coverage'],
-                                 'query_ms':visual['ms']}
+                                 'query_ms':visual['ms'],'weak_match_in_time_window':weak}
             result[3]['retrieval_method']='visual memory: image embeddings + objects + time'
         else:
             result[3]['retrieval_method']='scoped time/text/object lookup'

@@ -416,9 +416,14 @@ class ScopedProvider:
             if exc.status_code == 404:
                 from backend.integration.memory import text_question
                 self.selection_error=exc.detail
-                self.memory_miss = self.mode == 'historical' and text_question(request.question)
                 from backend.integration.memory import VISUAL_MISS
-                self.visual_miss = self.mode == 'historical' and str(exc.detail).startswith(VISUAL_MISS)
+                detail = str(exc.detail)
+                # Which search missed decides the honest reply: no sign read ("I don't remember reading…") or no saved
+                # view that shows it ("I don't have a saved view that clearly shows that… may still have been there").
+                self.memory_miss = (self.mode == 'historical' and text_question(request.question)
+                                    and detail.startswith('No matching sign'))
+                self.visual_miss = self.mode == 'historical' and (detail.startswith(VISUAL_MISS)
+                                                                   or detail.startswith('No matching historical evidence'))
                 return None
             raise
         self.used_image = frame.image if frame is not None else None
