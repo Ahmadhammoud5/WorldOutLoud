@@ -1,10 +1,10 @@
 [CmdletBinding()]
 param([ValidateRange(1,65535)][int]$Port = 8443, [switch]$NoBrowser, [switch]$CheckOnly,
-      # Opt-in phone access on the same private Wi-Fi (see docs/PHONE_ACCESS.md). Off by default.
+      # Opt-in phone access on the same private Wi-Fi (see docs/SETUP.md). Off by default.
       [switch]$Lan, [string]$LanIp)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-if ((git branch --show-current) -notin @('integration/full-system','feature/web-responsive-ui','feature/real-device-fixes','feature/ios-privacy-voice-performance')) { throw 'Run this application on integration/full-system (or feature/web-responsive-ui, feature/real-device-fixes or feature/ios-privacy-voice-performance for testing). No branch was changed.' }
+if ((git branch --show-current) -notin @('develop','integration/full-system','feature/web-responsive-ui','feature/real-device-fixes','feature/ios-privacy-voice-performance')) { throw 'Run this application on develop (the final shared branch). No branch was changed.' }
 if ($Lan) {
     # Phone access needs the Private network profile and an inbound rule scoped to it (never Public).
     $WolProfiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -ne 'Disconnected' })
@@ -23,7 +23,7 @@ if ($Lan) {
     }
 }
 # Free memory (2026-11-29): the 39.6 s answer of the 30-question test happened while free RAM fell below 300 MB and
-# Windows swapped the backend out (docs/PERFORMANCE.md §17). Warn; never close anything automatically.
+# Windows swapped the backend out (docs/evaluation/PERFORMANCE.md §17). Warn; never close anything automatically.
 $WolFreeMb = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
 if ($WolFreeMb -lt 4096) {
     Write-Warning "Only $WolFreeMb MB of memory is free. Answers can stall for 10-40 s when Windows starts swapping; close other large programs (browsers, Teams, games) before a demonstration."

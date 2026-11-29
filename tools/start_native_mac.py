@@ -65,7 +65,10 @@ def main():
         WOL_WHISPER_DEVICE='cpu',WOL_WHISPER_MODEL='base',WOL_ARABIC_WHISPER='base',
         WOL_DETECTOR='yolo26n',WOL_OCR_ENABLED='1',WOL_OCR_PYTHON=str(ocr),
         WOL_API_KEY=secrets.token_urlsafe(32),OLLAMA_HOST='http://127.0.0.1:11434')
-    os.environ['PYTHONPATH']=os.pathsep.join((str(ROOT),str(detection)))
+    # Piper/espeak-ng runtime (French/Arabic voices, Kokoro phonemes, the isolated speech helper): this checkout's
+    # data/runtime/tts, else the installation's. Without it speech falls back to the device voices.
+    tts=next((p for p in (ROOT/'data/runtime/tts',installation/'data/runtime/tts') if p.is_dir()),None)
+    os.environ['PYTHONPATH']=os.pathsep.join([str(ROOT),str(detection)]+([str(tts)] if tts else []))
     os.chdir(ROOT)
     command=[sys.executable,'-m','tools.local_app','--lan','--port',str(args.port)]
     if args.lan_ip:command+=['--lan-ip',args.lan_ip]
