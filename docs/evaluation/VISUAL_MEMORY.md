@@ -113,7 +113,7 @@ CPU. That was not done; it remains a measured limitation.
 
 ## 4. Measured results (synthetic 10-minute walk)
 
-See §4a below and `docs/PRODUCT_ACCEPTANCE.md`.
+See §4a below and `docs/evaluation/PRODUCT_ACCEPTANCE.md`.
 `tools/integration/evaluate_memory.py` runs the real pipeline on an isolated
 PostgreSQL schema, with a simulated clock and real-time pacing around each
 door:

@@ -5,7 +5,7 @@ loaded lazily on first use and never downloaded at runtime. Only short text is
 embedded: OCR text of saved signs ("passage: ...") and questions ("query: ...").
 No images, faces or audio. Used as ONE signal in the hybrid ranking of
 memory.py; exact OCR/room-number matching and time constraints remain hard
-filters (measured: docs/VISUAL_MEMORY.md).
+filters (measured: docs/evaluation/VISUAL_MEMORY.md).
 """
 from pathlib import Path
 from threading import Lock

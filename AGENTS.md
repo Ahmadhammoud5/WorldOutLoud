@@ -3,16 +3,14 @@
 ## Purpose and current architecture
 
 WorldOutLoud is a university visual assistant for blind and visually impaired
-people. Read `README.md` and `docs/ASSISTANT_API.md` first. The legacy backend
+people. Read `README.md` and `docs/API.md` first. The legacy backend
 accepts one image and a text/audio question. Opt-in `backend/integration/` adds
 session-scoped JPEG ingestion, Mira's pipeline/storage, Karim's OCR callback and
-optional local subprocess, retrieval and dashboard adapters. Physical end-to-end
-streaming remains unverified; read `docs/INTEGRATION_GUIDE.md` and
-`docs/INTEGRATION_REPORT.md`. The root README summarizes the professor's supplied
-Fall 2026/2027 assignment text and agreed team split; the PDF file itself is not
-checked in. Required outcomes include at least two languages, live video,
-searchable visual memory, an accessible app/dashboard and evaluated demo results.
-Do not claim those planned components are complete.
+optional local subprocess, retrieval and dashboard adapters. Architecture, setup and
+measured results are in `docs/ARCHITECTURE.md`, `docs/SETUP.md` and
+`docs/TEST_RESULTS.md`; the evaluation evidence is in `docs/evaluation/`. Physical
+end-to-end streaming on an iPhone with the latest native build remains unverified.
+Do not claim untested results.
 
 `backend/main.py` composes FastAPI routes and process-wide services. The combined
 flow is image validation -> `speech/transcriber.py` -> `assistant/frames.py`
@@ -50,7 +48,7 @@ a local development tool, not the final dashboard.
 - Keep image/audio limits, worker-thread CPU execution, lazy local-only Whisper
   loading, retrieval cancellation/timeout, and stateless request behavior.
   Providers must use async I/O or offload blocking work and configure I/O timeouts.
-- Keep the shared safety/language prompt. Update `docs/ASSISTANT_API.md` when
+- Keep the shared safety/language prompt. Update `docs/API.md` when
   agreed interfaces change, rather than creating competing API documentation.
 
 ## Setup and verification
@@ -78,16 +76,12 @@ provisioned as described in the README, not auto-fetched by the backend.
 
 ## Branches and publishing
 
-Base feature branches on the updated existing `develop` branch:
-Ahmad `feature/ahmad-ai-backend`, Mira `feature/mira-vision-db`, Karim
-`feature/karim-ios-ocr-dashboard`. Check `git status` and branches before edits.
-Fetch/pull `develop` with `--ff-only` before creating a new personal branch.
-Do not recreate an existing personal branch or delete one. Submit PRs into
-`develop`; do not push directly to it or modify/merge into `main` without an
-explicit task authorizing that. Commit/push/merge only within the user's scope.
-
-Integration changes belong on `integration/full-system`; preserve teammate merge
-history. Full integration uses one backend process and an authorized PostgreSQL
+`develop` is the final shared branch (29 Nov 2026): it contains the complete
+application. Work from `develop`; fetch and pull it with `--ff-only`. Older
+personal and integration branches are kept as backups; do not merge them back,
+recreate or delete them. Do not modify or merge into `main` without an explicit task
+authorizing that. Commit/push/merge only within the user's scope. Check `git status`
+and branches before edits. Full integration uses one backend process and an authorized PostgreSQL
 database. Never install Karim's conflicting Mac OCR pins over the backend runtime;
 use the optional local `WOL_OCR_PYTHON` bridge with a separately validated environment.
 No automatic AI weight downloads; real-mode failures must never select mock data.

@@ -383,7 +383,7 @@ class SceneCutTests(unittest.TestCase):
 
 
 class HazardRiskTests(unittest.TestCase):
-    """Layer B/C (2026-11-22): seeing an object is not a reason to speak (docs/OBSTACLE_AWARENESS.md §9)."""
+    """Layer B/C (2026-11-22): seeing an object is not a reason to speak (docs/evaluation/OBSTACLE_AWARENESS.md §9)."""
     TABLE = det('dining table', 0.30, 0.50, 0.70, 0.80)
 
     def feed(self, frames, forward=True, motion=None, namer=None, step=0.5, floor=True):

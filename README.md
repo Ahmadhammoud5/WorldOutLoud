@@ -1,124 +1,124 @@
 # WorldOutLoud
 
-**An AI That Describes the World Out Loud.** A voice assistant with eyes for blind and visually impaired people. University project for *Multimedia Database and Image Processing*, Fall 2026/2027, Antonine University, Faculty of Engineering and Technology, Computer and Communication. Team: Ahmad, Mira and Karim.
+**An AI that describes the world out loud.** A voice assistant with eyes for blind and visually impaired people.
 
-- The phone camera sends frames to a laptop on the same Wi-Fi.
-- The user asks questions aloud: "What's in front of me?", "What did that sign say?", "What was written on the door I just passed?".
-- The laptop answers aloud in English, French or Arabic.
-- It remembers recent observations in a multimedia database (images with objects, OCR text, time, and text and image embeddings), and warns about obstacles without being asked.
+University project, *Multimedia Database and Image Processing*, Fall 2026/2027, Antonine University, Faculty of Engineering and Technology. Team: Ahmad, Mira and Karim.
 
-> **Safety.** WorldOutLoud is a helper, not a replacement for a white cane or a guide dog, and not a certified navigation system. It never says that something is safe and says when it is unsure. It does no face recognition: faces are detected only to be blurred before anything is stored or analysed.
+> **Safety.** WorldOutLoud is a helper, **not** a replacement for a white cane or a guide dog, and not a navigation system. It never says that a path or situation is safe, and it says when it is unsure. It does **no face recognition**: faces are detected only to be blurred before anything is stored, shown or analysed.
 
-![Architecture](docs/figures/technology-comparisons/architecture.png)
+![Architecture](docs/figures/architecture.png)
 
-## Documentation
+## Objectives and main features
 
-| Read this | For |
-|---|---|
-| [docs/FINAL_PROJECT_REPORT.docx](docs/FINAL_PROJECT_REPORT.docx) ([Markdown](docs/FINAL_PROJECT_REPORT.md)) | **The project report (start here):** objectives, architecture, technology comparisons, image processing, multimedia database, results (speed, search quality, answer accuracy, feedback), team responsibilities |
-| [docs/evaluation/FINAL_ACCURACY_EVALUATION.md](docs/evaluation/FINAL_ACCURACY_EVALUATION.md) | **Latest independent result:** fresh 30-question test (new scenes and questions), every answer and the scoring rules |
-| [docs/evaluation/MEMORY_DIAGNOSIS.md](docs/evaluation/MEMORY_DIAGNOSIS.md), [ANSWER_ACCURACY_EVALUATION.md](docs/evaluation/ANSWER_ACCURACY_EVALUATION.md) | First 30-question test (historical), diagnosis of its failures and the fixes |
-| [docs/TECHNOLOGY_RESEARCH_AND_COMPARISONS.md](docs/TECHNOLOGY_RESEARCH_AND_COMPARISONS.md) ([Word version](docs/TECHNOLOGY_RESEARCH_AND_COMPARISONS.docx)) | Detailed technical reference: full research journey, every comparison and measurement, chronology, technology inventory |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the system is built and where each part lives in the code |
-| [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md) | Install, provision models, start the laptop backend |
-| [docs/PHONE_ACCESS.md](docs/PHONE_ACCESS.md) | Use a phone on the same Wi-Fi (certificate, pairing, troubleshooting) |
-| [docs/KARIM_IOS_HANDOVER.md](docs/KARIM_IOS_HANDOVER.md) | Update, build and test the native iPhone app |
-| [docs/PRESENTATION_DEFENSE_GUIDE.md](docs/PRESENTATION_DEFENSE_GUIDE.md) | Revision sheet, likely questions, demo sequence |
-| [docs/ASSISTANT_API.md](docs/ASSISTANT_API.md) | Shared API contract (web and native clients) |
-| [AGENTS.md](AGENTS.md) | Contributor rules |
-| [docs/references/](docs/references/) | Reconstructed assignment and research notes; documentation cleanup record |
+- **Ask aloud, hear the answer:** "What is in front of me?", « Qu'est-ce qu'il y a devant moi ? », «شو في قدامي؟». The language is detected for every question: English, French or Arabic.
+- **Live camera from the phone:** about 2.5 images per second go over an encrypted connection to the computer that runs the AI.
+- **Visual memory**, a multimedia database storing images with their time, detected objects, OCR text and vectors:
+  - "What was written on the door I passed?"
+  - "Did I see a red chair?"
+  - "What did I see two minutes ago?"
+- **Search by text and appearance:** E5 text embeddings and CLIP image embeddings.
+- **Obstacle warnings** without being asked: "Careful, there's a chair directly ahead." Ordinary warnings wait while the user speaks.
+- **Image processing:** blur and darkness checks, duplicate removal, CLAHE enhancement, face blurring, OCR.
+- **Two clients:** a web app for phones and the laptop dashboard, and a native SwiftUI iPhone app.
 
-Detailed measurement records (methods and sample counts) are cited by the report:
-- `docs/PERFORMANCE.md`, `PRIVACY.md`, `OBSTACLE_AWARENESS.md`, `VISUAL_MEMORY.md`, `VISUAL_EMBEDDINGS.md`;
-- `docs/PRODUCT_ACCEPTANCE.md`, `LOCAL_SPEECH.md`, `STT_COMPARISON.md`;
-- `ocr/EVALUATION.md`, `docs/mira/`.
-
-## Quick start (Windows laptop)
-
-```powershell
-.\start-worldoutloud.ps1 -CheckOnly   # check every resource
-.\start-worldoutloud.ps1 -Lan         # start; prints the phone address and a pairing code
-```
-
-- On the phone, open the printed `https://<laptop-ip>:8443/dashboard/`, pair with the code, consent and start the camera.
-- First-time installation and model provisioning: [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md). Models are provisioned once, by hand; the backend never downloads them.
-
-## Final technology stack
+## Technology stack
 
 | Component | Technology |
 |---|---|
 | Backend | Python 3.13, FastAPI, Uvicorn (TLS), PostgreSQL |
-| Visual answers | Qwen3-VL 4B Instruct via Ollama (GPU) |
-| Speech recognition | faster-whisper Base (GPU), Small for selected Arabic; automatic en/fr/ar detection (optional: `WOL_SPLIT_WHISPER=1`, Small writes French/Arabic) |
-| Speech output | Kokoro-82M (English, French), Piper and device voices (Arabic, fallback) |
-| Objects and warnings | YOLO26n, YOLO26n-pose, optical flow, looming, plain-surface test (CPU) |
-| Face privacy | OpenCV YuNet + YOLO26n-pose, irreversible feathered blur, fail closed |
+| Visual answers | Qwen3-VL 4B Instruct via Ollama |
+| Speech recognition | faster-whisper Base; Small for selected Arabic |
+| Speech output | Kokoro-82M (English, French), Piper (French, Arabic), device voices as fallback |
+| Objects and warnings | YOLO26n, YOLO26n-pose, optical flow, looming, plain-surface test |
+| Face privacy | OpenCV YuNet + YOLO26n-pose, irreversible blur |
 | Text reading | PaddleOCR PP-OCRv5 mobile (en/fr/ar), separate process |
-| Memory search | Time, YOLO objects, OCR text, multilingual-E5 (signs), CLIP ViT-B/32 int8 (appearance) |
-| Image processing | OpenCV: Laplacian sharpness, CLAHE, dHash + MAE duplicates, JPEG |
-| Clients | React + TypeScript web app (phone and laptop); SwiftUI native iPhone app |
-| Transport | Sampled JPEG frames and audio over HTTPS on a private LAN (not WebRTC/RTSP/HLS: see the report §15.3) |
+| Memory search | Time, YOLO objects, OCR text, multilingual-E5-small, CLIP ViT-B/32 INT8 + multilingual text encoder |
+| Clients | React + TypeScript web app; SwiftUI iPhone app |
+| Transport | Sampled JPEG frames and audio over HTTPS on a private LAN (not WebRTC/RTSP/HLS) |
+
+## Prerequisites (on the computer that runs the backend)
+
+- **Software:** Python 3.13 (plus 3.12 for OCR on macOS), Node.js, PostgreSQL 17, Ollama, mkcert, Git.
+- **Models:** provisioned once with the repository's tools ([docs/SETUP.md](docs/SETUP.md) §2). **Model weights are not in Git**, and the backend never downloads them.
+- **Hardware:**
+  - Windows: an NVIDIA GPU is used when present, otherwise the CPU.
+  - macOS (Apple silicon): Whisper and the other models run on the CPU; Qwen uses Ollama with Metal.
+- **Phones:** run no AI model. They only need a browser or the native app.
+
+## Setup and start
+
+The full guide is [docs/SETUP.md](docs/SETUP.md). In short, on branch **`develop`**:
+
+**Windows**
+
+```powershell
+.\start-worldoutloud.ps1 -CheckOnly    # check every resource
+.\start-worldoutloud.ps1 -Lan          # start; prints the phone address and a pairing code
+```
+
+**macOS**
+
+```bash
+(cd web/dashboard && npm ci && npm run build)
+.venv/bin/python tools/start_native_mac.py --installation "$PWD" --lan-ip "$(ipconfig getifaddr en0)"
+```
+
+## Connect a phone
+
+1. Put the phone on the same private Wi-Fi as the backend computer.
+2. First time only: open `https://<ip>:8443/local/ca.crt` and trust the certificate.
+3. **Web app:** open `https://<ip>:8443/dashboard/`, enter the 6-digit pairing code printed by the launcher, then consent and press Start Camera.
+4. **Native app:** [docs/IOS_SETUP.md](docs/IOS_SETUP.md).
+
+## Tests
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # backend (Windows: .\.venv\Scripts\python.exe)
+cd web/dashboard && npm test && npx tsc --noEmit               # web app
+```
+
+Models and transport are mocked, so no running models are needed. iOS tests run in Xcode ([docs/IOS_SETUP.md](docs/IOS_SETUP.md)). Measured results: [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md).
+
+## Documentation
+
+| File | Content |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System, image pipeline, database, assistant, memory, apps, communication, process isolation |
+| [docs/SETUP.md](docs/SETUP.md) | Windows and macOS installation, models, PostgreSQL, HTTPS, start, phones |
+| [docs/API.md](docs/API.md) | Backend endpoints and contracts used by both apps |
+| [docs/IOS_SETUP.md](docs/IOS_SETUP.md) | Build, install, pair and test the native iPhone app |
+| [docs/TEST_RESULTS.md](docs/TEST_RESULTS.md) | Model comparisons, speed, search quality, accuracy, memory, privacy |
+| [docs/evaluation/](docs/evaluation/) | Complete evaluation evidence |
+| [AGENTS.md](AGENTS.md) | Contributor rules |
 
 ## Team
 
-Agreed split for presentation ownership (about 2 min 20 s each); Git keeps code authorship. AI coding tools (Claude Code, Codex) were used during development; everyone worked on integration.
+All three members integrated, tested and prepared the live demonstration. AI coding tools (Claude Code, Codex) were used during development. The Git history keeps the authorship of each contribution.
 
-| Member | Responsibility |
-|---|---|
-| Ahmad | AI assistant: Qwen3-VL, Ollama, Faster-Whisper, Kokoro/Piper, language switching, conversation, answer accuracy and speed, CPU/GPU management |
-| Mira | Image processing and multimedia database: OpenCV, frame selection, detection, face blurring, obstacle awareness, PostgreSQL, E5/CLIP retrieval, search quality |
-| Karim | Applications, OCR and communication: iOS app (SwiftUI), web app and dashboard (React, TypeScript), PaddleOCR, live streaming, phone-to-server communication, HTTPS and pairing |
+| Member | Contributions | Presentation part |
+|---|---|---|
+| **Ahmad** | FastAPI backend and question API, Whisper, Qwen3-VL orchestration, streaming answers, GPU budget, face privacy, obstacle awareness, sign memory (E5), image embeddings (CLIP), voices, language handling, web live assistant, evaluations, system integration | AI assistant: Qwen, speech recognition and synthesis, languages, conversation, accuracy and speed |
+| **Mira** | Frame selection (Laplacian, dHash + MAE, CLAHE), YOLO26n / RF-DETR detector wrapper, multimedia database (SQLite then PostgreSQL schema), search by time/objects/text, detection and retrieval evaluations | Image processing, detection, face privacy, obstacle awareness, PostgreSQL, E5, CLIP, search quality |
+| **Karim** | Native SwiftUI iPhone app (camera, microphone, voice UI, pairing, Live Assistant), PaddleOCR component (en/fr/ar), React dashboard foundation, native pairing adapter, Mac launcher | iOS and web apps, OCR, live streaming, phone-to-server communication, HTTPS and pairing |
 
-Details: `docs/FINAL_PROJECT_REPORT.md` §10.
+## Privacy and safety rules
+
+- **Faces:** faces are blurred **before** an image is stored, shown or analysed. If blurring fails, the frame is dropped. There is no face recognition.
+- **Stored data:** only useful frames are stored (about 75 per 10 minutes, at most 100 per session). Question audio is never stored.
+- **Deletion:** everything is deleted at Stop, after 15 minutes without activity, or when the server starts.
+- **Local only:** nothing is sent to the internet.
+- **Consent:** test only with people who agree.
+- **Never commit:** `.env`, certificates, recordings, databases or model weights (`.gitignore`).
+- **Safety wording:** answers never say "safe", never invent distances, and say when the system is unsure. Stairs and curbs are not detected.
 
 ## Repository structure
 
 ```text
-backend/
-  main.py                 Legacy single-image API (/ask, /transcribe, /assistant/ask)
-  ai/, speech/, assistant/ Qwen client, Whisper, orchestration
-  mira/                   Mira's frame selection, detection wrapper, PostgreSQL database
-  integration/            Sessions, streaming, privacy, awareness, memory, embeddings, voices
-web/dashboard/            React + TypeScript web app (phone and laptop)
-web/local-test/           Legacy local testing page
-mobile/                   Karim's SwiftUI app and tests
-ocr/                      Karim's PaddleOCR component and evaluation
-tools/                    Launcher helpers, provisioning, evaluations and benchmarks
-tests/                    Backend unit tests (mocked models)
-docs/                     Documentation (see above); figures in docs/figures/
+backend/          FastAPI app; integration/ (sessions, memory, privacy, awareness, speech); mira/ (vision + database)
+web/dashboard/    React + TypeScript web app (phone and laptop)
+mobile/           SwiftUI iPhone app and tests
+ocr/              PaddleOCR component and its evaluation
+tools/            Launchers, provisioning, evaluation tools
+tests/            Backend tests (mocked models)
+docs/             Documentation (above)
 ```
-
-Models, recordings, databases, certificates, `.env` and virtual environments are ignored and never committed.
-
-## Legacy API entry points (unchanged)
-
-| Method / path | Multipart parts | Response |
-|---|---|---|
-| `GET /health` | — | `{"status":"ok"}` (liveness only) |
-| `POST /ask` | `image` file, `question` text | `answer`, `model` |
-| `POST /transcribe` | `audio` file | `text`, nullable `language`, `transcription_seconds` |
-| `POST /assistant/ask` | `audio` file, `image` file | question, language, answer, model names, stage timings |
-
-- Limits: images JPEG/PNG/WebP ≤ 10 MiB and 20 MP; audio ≤ 10 MiB and 60 s; questions ≤ 2,000 characters.
-- Errors: `{"detail":"message"}`; validation errors: `{"detail":[...]}`.
-- The session API used by the apps (frames, streamed answers, memory, pairing) is in [docs/ASSISTANT_API.md](docs/ASSISTANT_API.md).
-
-## Development
-
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py'
-Set-Location web\dashboard; npm test; npx tsc --noEmit
-git diff --check
-```
-
-- Branches: personal feature branches → pull requests into `develop`; integration on `integration/full-system`. Never push directly to `develop` or `main` (see [AGENTS.md](AGENTS.md)).
-- Current work branch: `feature/ios-privacy-voice-performance`.
-
-## Limits to keep in mind
-
-- Not a navigation system: no stairs, curbs or drop-offs, no metric distance; warnings were validated on synthetic sequences, not physical walks.
-- Face blurring covers about 96% of identifiable-size faces on WIDER FACE, not all of them; raw frames travel over TLS to the laptop.
-- Latest independent answer accuracy: 71.4% (fresh 30-question test, synthetic voices). Lebanese speech and Arabic OCR digits are weak.
-- Keep at least 4 GB of RAM free: when Windows swaps, answers can take 10–40 s.
-- No user study with blind or visually impaired people; the latest native build is not yet verified on a device.
-- Sessions are deleted at Stop, after 15 minutes or at server start. Test only with people who agree.

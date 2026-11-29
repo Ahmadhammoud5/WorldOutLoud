@@ -1286,7 +1286,7 @@ struct NativeVoiceActivity {
         utterance += interval
         // Speech resumed: the next pause is reported again (web voiceActivity.ts). Measured 2026-11-26: with only the
         // first pause reported, "Hey, … what is in front of me?" pinned a view that was > 3 s old by the time the
-        // question arrived, so Qwen encoded a new frame (+0.8-1.2 s) — docs/PERFORMANCE.md §10.
+        // question arrived, so Qwen encoded a new frame (+0.8-1.2 s) — docs/evaluation/PERFORMANCE.md §10.
         if level >= continueThreshold { voiced += interval;silence = 0;pauseSent = false } else { silence += interval }
         if silence >= options.endSilence || utterance >= options.maxUtterance {
             let enough = voiced >= options.minSpeech

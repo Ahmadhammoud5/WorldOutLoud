@@ -11,8 +11,8 @@ Stop Live releases devices and deletes that local session. No fixture fallback.
 Other workspaces retains authenticated iPhone/operator pairing and an explicitly
 selected synthetic demo. The advanced desktop testing panel is also preserved.
 
-Use the [Windows launch/test instructions](../../docs/INTEGRATION_GUIDE.md#8-local-windows-application)
-and the [shared API contract](../../docs/ASSISTANT_API.md). Build with the existing
+Use the [Windows launch/test instructions](../../docs/SETUP.md#5-start)
+and the [shared API contract](../../docs/API.md). Build with the existing
 dependencies and serve `/dashboard/` from the trusted HTTPS FastAPI origin; the
 fixture-only Vite dev server is not the desktop backend launch path. Historical
 component milestone notes below describe the source branch before integration.
@@ -166,7 +166,7 @@ as well as service implementations before release.
 ## Verified backend capabilities
 
 Source inspection: `backend/main.py`, `backend/schemas.py` and
-[`docs/ASSISTANT_API.md`](../../docs/ASSISTANT_API.md), 13 November 2026.
+[`docs/API.md`](../../docs/API.md), 13 November 2026.
 The shared API document remains the authoritative contract.
 
 | Existing route | Verified behavior |

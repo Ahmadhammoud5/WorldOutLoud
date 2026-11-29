@@ -127,4 +127,4 @@ returned `What is in front of me? Can you describe the objects around me?`
 through Whisper in 1.231 seconds, then a Qwen3-VL image answer in 7.26 seconds.
 These remain smoke-test timings. Qwen3-ASR is not used by this page; the image
 model remains `qwen3-vl:4b-instruct`. The archived
-[STT comparison and model decision](../../docs/STT_COMPARISON.md) are retained.
+[STT comparison and model decision](../../docs/evaluation/STT_COMPARISON.md) are retained.

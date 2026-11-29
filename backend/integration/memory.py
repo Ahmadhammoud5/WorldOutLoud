@@ -169,7 +169,7 @@ def choose(rows,question,now,visual=None):
 
 
 # ---------------------------------------------------------------------------
-# Event memory (docs/VISUAL_MEMORY.md): hybrid ranking over OCR sign events.
+# Event memory (docs/evaluation/VISUAL_MEMORY.md): hybrid ranking over OCR sign events.
 # Hard filters: time window, exact numbers/quoted text. Soft signals: event type,
 # door relation, semantic similarity (only for specific content), OCR confidence,
 # recency. Ordinals ("last", "before that", "first") are explicit.
@@ -869,7 +869,7 @@ def not_seen(language):
 
 # ---------------------------------------------------------------------------
 # Visual memory by appearance (CLIP image embeddings of stored keyframes; image_embeddings.py,
-# docs/VISUAL_EMBEDDINGS.md). Embedding similarity only proposes candidates: the chosen stored view is
+# docs/evaluation/VISUAL_EMBEDDINGS.md). Embedding similarity only proposes candidates: the chosen stored view is
 # then examined by Qwen with the question, and a score below VISUAL_ACCEPT gives no answer at all.
 # ---------------------------------------------------------------------------
 # COCO labels that a visual question may name (en / fr / ar after normalized()). YOLO stores these with
@@ -895,7 +895,7 @@ COCO_WORDS = {
     'person': ('person', 'personne', 'شخص'),
 }
 # Question scaffolding removed before the text is embedded: CLIP compares DESCRIPTIONS with images, and
-# "Did I pass ... earlier?" only adds noise (measured, docs/VISUAL_EMBEDDINGS.md).
+# "Did I pass ... earlier?" only adds noise (measured, docs/evaluation/VISUAL_EMBEDDINGS.md).
 _VISUAL_SCAFFOLD = re.compile(
     r"\b(what|which|where|did|have|had|was|were|is|are|there|any|i|we|you|me|pass(ed)?|see|seen|saw|notice[d]?|earlier|before|"
     r"previously|ago|just|remember|do|does|anywhere|somewhere|show|find|images?|photos?|pictures?|views?|of|similar|to|"

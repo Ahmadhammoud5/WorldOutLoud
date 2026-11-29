@@ -1,7 +1,7 @@
 """Face privacy: irreversible blur, pose heads, fail-closed ingestion, redacted copies only.
 
 Synthetic detector outputs (no model weights). Real-image coverage is measured by
-tools/integration/evaluate_privacy.py (WIDER FACE) and docs/PRIVACY.md.
+tools/integration/evaluate_privacy.py (WIDER FACE) and docs/evaluation/PRIVACY.md.
 """
 import base64
 import json

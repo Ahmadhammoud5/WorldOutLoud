@@ -2,7 +2,7 @@
 
 Integration-only, per session, executed on the serialized worker for every
 quality-checked live frame (~30 ms YOLO26n CPU at 1280x720 on the target laptop).
-Design, thresholds and measurements: docs/OBSTACLE_AWARENESS.md.
+Design, thresholds and measurements: docs/evaluation/OBSTACLE_AWARENESS.md.
 
 What it can and cannot say:
 * It reports *observed* obstacle-like COCO objects in the central/lower part of
@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 
 # Obstacle-like COCO classes: (English noun, French indefinite, Arabic noun).
 # Arabic is simple Modern Standard Arabic, like the VLM's answers and the interface: one register
-# per conversation, and Piper's MSA diacritizer pronounces it (see docs/PRODUCT_ACCEPTANCE.md).
+# per conversation, and Piper's MSA diacritizer pronounces it (see docs/evaluation/PRODUCT_ACCEPTANCE.md).
 LABELS = {
     'person': ('Person', 'Une personne', 'شخص'),
     'chair': ('Chair', 'Une chaise', 'كرسي'),
@@ -93,7 +93,7 @@ NEAR_COOLDOWN = 8.0       # s: "something very close" is a state; not repeated w
 EDGE = 0.01               # a box this close to the left/right/top border is cut off (growth unreliable)
 KEYPOINT_VISIBLE = 0.5
 
-# --- Risk assessment (Layer B/C, 2026-11-22; docs/OBSTACLE_AWARENESS.md §9) ---------------------------
+# --- Risk assessment (Layer B/C, 2026-11-22; docs/evaluation/OBSTACLE_AWARENESS.md §9) ---------------------------
 # Seeing an object is not a reason to speak. Named warnings need ALL of: the user declared that the camera
 # faces where they walk; the object is in the central forward band; it stands on the floor (not on a
 # table); and proximity evidence. Proximity comes from ground-plane geometry, not box size: for a camera
@@ -805,7 +805,7 @@ class AwarenessTracker:
         a rotation or a frame that does not expand (contrary evidence) restarts it; a frame whose motion
         could not be measured (e.g. tracking lost on a plain door) is skipped without erasing the evidence;
         evidence older than LOOM_WINDOW seconds expires. The latest estimate is used because a median of
-        older frames lagged the true time to contact by about 0.6 s (measured, docs/OBSTACLE_AWARENESS.md §9)."""
+        older frames lagged the true time to contact by about 0.6 s (measured, docs/evaluation/OBSTACLE_AWARENESS.md §9)."""
         import math
         if expansion is not None:
             # Dense whole-view expansion (plain walls and doors; also blurred close-ups). Any declared direction:

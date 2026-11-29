@@ -1,4 +1,4 @@
-"""Charts for docs/VISUAL_EMBEDDINGS.md from the measured result files (SVG, committed; PNG/JPG are git-ignored).
+"""Charts for docs/evaluation/VISUAL_EMBEDDINGS.md from the measured result files (SVG, committed; PNG/JPG are git-ignored).
 
 Inputs (ignored, produced by the evaluation/benchmark tools): data/audit/visual-retrieval-results.json and
 data/audit/latency/<label>.json + resource samples given with --resources DIR. Only measured values are drawn.

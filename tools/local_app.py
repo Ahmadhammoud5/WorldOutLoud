@@ -234,7 +234,7 @@ def main():
     if lan_ip:
         print(f"Phone access ON (same private Wi-Fi only): https://{lan_ip}:{args.port}/dashboard/\n"
               "The pairing code appears below once the backend is ready. Certificate for the phone to trust "
-              f"(see docs/PHONE_ACCESS.md): https://{lan_ip}:{args.port}/local/ca.crt")
+              f"(see docs/SETUP.md): https://{lan_ip}:{args.port}/local/ca.crt")
     if args.lan_hostname:
         print(f"Native iOS hostname: https://{args.lan_hostname}:{args.port}")
     import uvicorn

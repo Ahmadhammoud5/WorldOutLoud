@@ -9,7 +9,7 @@
  * all covered by the same irreversible privacy blur as stored images (blurBox; solid grey if it cannot be made). Fail closed: if the detector is not loaded, throws, or the server
  * regions are older than MAX_SERVER_AGE_MS, nothing new is drawn and the caller falls back to the
  * server-redacted preview. This is a display aid only: stored/served/VLM images keep the server's
- * redaction (docs/PRIVACY.md). Automatic face detection cannot guarantee every face is covered.
+ * redaction (docs/evaluation/PRIVACY.md). Automatic face detection cannot guarantee every face is covered.
  */
 export interface ServerRegions { boxes: number[][]; at: number; masks?: { source: string; score: number | null; reason: string | null }[];
   /** Grey THUMB_W x THUMB_H thumbnail of the frame the server analysed (to follow camera motion). */
@@ -156,7 +156,7 @@ export class SmoothPreview {
   server: ServerRegions = { boxes: [], at: 0 };
   onStats?: (stats: PreviewStats) => void;
   loadTimeoutMs = 15000;
-  // Tunables, measured on the real preview (docs/PRIVACY.md §8, tools/integration/evaluate_preview_masks.py).
+  // Tunables, measured on the real preview (docs/evaluation/PRIVACY.md §8, tools/integration/evaluate_preview_masks.py).
   facePad = 0.35;
   /** BlazeFace short-range: every detection on 65 hard negatives scored <= 0.64; at 0.4 it masked 6% of those views. */
   minConfidence = 0.75;

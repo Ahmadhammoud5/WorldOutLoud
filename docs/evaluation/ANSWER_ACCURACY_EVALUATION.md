@@ -104,4 +104,4 @@
 - **Small test:** 30 questions, one run, public photos and rendered signs, not real walks.
 - **Synthetic voices**, not real speakers. Lebanese Arabic from real people was not tested.
 - **Automatic scoring:** classified by an AI assistant; it needs human review.
-- **Not comparable with the earlier 10-question memory check** (7/10, `docs/VISUAL_MEMORY.md`). That check used different scenes and timing. Historical memory clearly needs more work.
+- **Not comparable with the earlier 10-question memory check** (7/10, `docs/evaluation/VISUAL_MEMORY.md`). That check used different scenes and timing. Historical memory clearly needs more work.

@@ -706,7 +706,7 @@ two places where another language can win are both in `choose_language`, in auto
    the right French one, as found earlier).
 
 **Diagnostics.** Each automatic answer now reports Whisper's own detection, its en/fr/ar probabilities, the chosen
-language and whether the audio was decoded again (`speech_language_detection`, ASSISTANT_API.md).
+language and whether the audio was decoded again (`speech_language_detection`, API.md).
 
 **End to end** (`check_language_voice_e2e --sequences`, real backend and models, one session per interface language,
 no reset or Settings change between questions, a door sign and a chair seen first; answer audio transcribed back by

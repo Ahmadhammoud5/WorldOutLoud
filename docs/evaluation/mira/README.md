@@ -2,7 +2,7 @@
 
 Mira owns frame selection/enhancement, detector evaluation, multimedia storage and
 structured retrieval. This package is not wired into Ahmad's FastAPI backend.
-The shared integration contract remains [ASSISTANT_API.md](../ASSISTANT_API.md).
+The shared integration contract remains [API.md](../../API.md).
 
 ## Environment and dependencies
 

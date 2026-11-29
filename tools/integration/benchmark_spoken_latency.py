@@ -14,7 +14,7 @@ Questions are spoken by local voices only: Piper (French, Arabic) and the Window
 real silences between phrases. Images are public COCO val2017 photos (ignored data/audit/coco). No private
 media; results (timings, heard text, answers) go to ignored data/audit/latency/.
 
-Needs a backend started with a throwaway operator key in WOL_TEST_KEY (see docs/PERFORMANCE.md §10).
+Needs a backend started with a throwaway operator key in WOL_TEST_KEY (see docs/evaluation/PERFORMANCE.md §10).
 """
 import argparse
 import json

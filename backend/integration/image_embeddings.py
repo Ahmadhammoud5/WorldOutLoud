@@ -12,10 +12,10 @@ Models (provisioned separately by ``tools/integration/provision_assistive_models
   multilingual DistilBERT trained to map sentences into the SAME space as CLIP ViT-B/32's text tower; mean pooling
   + its 768 -> 512 dense layer are applied here (NumPy, no new package). Measured: as good as CLIP's own English
   text tower for English (hybrid top-1 0.92 both), far better for French/Arabic, and one encoder instead of two
-  saves 52 MB of RAM (docs/VISUAL_EMBEDDINGS.md).
+  saves 52 MB of RAM (docs/evaluation/VISUAL_EMBEDDINGS.md).
 Never compare these vectors with E5 vectors (different models, different spaces): E5 stays the sign-text search.
 
-Resource rules (docs/VISUAL_EMBEDDINGS.md): CPU only (ONNX Runtime, 1 thread, below-normal thread priority), at most
+Resource rules (docs/evaluation/VISUAL_EMBEDDINGS.md): CPU only (ONNX Runtime, 1 thread, below-normal thread priority), at most
 one image job at a time from a bounded queue, deferred while the user speaks, a question is answered, an urgent
 warning was just raised, frame processing falls behind, the CPU is saturated or free RAM is low. Results are written
 by the session worker thread (single database connection), never by this module. Disabled with
@@ -90,7 +90,7 @@ def views(bgr: np.ndarray) -> np.ndarray:
 
     CLIP's standard centre crop drops 44% of a 16:9 frame (objects at the sides of the view). A landscape or
     portrait frame is therefore covered by two overlapping squares (one at each end); a near-square frame by one.
-    The frame's vector is the normalized mean of its view vectors (docs/VISUAL_EMBEDDINGS.md, measured against the
+    The frame's vector is the normalized mean of its view vectors (docs/evaluation/VISUAL_EMBEDDINGS.md, measured against the
     centre crop and a squashed resize). Area interpolation (anti-aliased shrinking)."""
     import cv2
     height, width = bgr.shape[:2]

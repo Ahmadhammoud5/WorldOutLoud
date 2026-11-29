@@ -7,9 +7,9 @@ OCR or passed to Qwen. The raw decoded array is used in memory only for the
 same frame's obstacle detection and is then discarded. Raw pixels therefore
 still exist in: the camera client, the TLS upload to this local server, and
 the request/decoded buffers in this process for the few milliseconds before
-redaction (docs/PRIVACY.md).
+redaction (docs/evaluation/PRIVACY.md).
 
-Two detectors are combined (measured choice, docs/PRIVACY.md):
+Two detectors are combined (measured choice, docs/evaluation/PRIVACY.md):
 
 * OpenCV YuNet 2023mar (MIT, 0.23 MB) finds frontal and moderately turned faces.
 * YOLO26n-pose (the same family/licence as the existing detector) gives head
@@ -42,7 +42,7 @@ POSE_PATH = ROOT / "models" / "detection" / "yolo26n-pose.pt"
 
 FACE_STRONG = 0.6         # a YuNet score this high is masked on its own; weaker needs a person
 FACE_SMALL = 96            # px (mask height incl. margin): weaker detections smaller than this are always masked
-FACE_SCORE = 0.3          # YuNet threshold: 0.3 + pose masked 96.6% vs 94.9% at 0.5 of >=32 px WIDER faces (docs/PRIVACY.md)
+FACE_SCORE = 0.3          # YuNet threshold: 0.3 + pose masked 96.6% vs 94.9% at 0.5 of >=32 px WIDER faces (docs/evaluation/PRIVACY.md)
 FACE_MARGIN = 0.25        # each side of a YuNet box is widened by this fraction of its size
 YUNET_MAX_SIDE = 960      # analysis size: at webcam scale 94.8% vs 94.9% (1280) of >=32 px faces, ~40% less YuNet time
 POSE_CONFIDENCE = 0.2     # pose person boxes considered for head masking (privacy errs toward masking)
@@ -50,7 +50,7 @@ KEYPOINT_CONFIDENCE = 0.3
 HEAD_SCALE = 2.4          # head box side relative to the spread of visible head keypoints
 SMALL_PERSON = 100        # px: below this height head keypoints are unreliable -> mask the head band
 MASK_COLOUR = (110, 110, 110)   # safe fallback fill when a region cannot be blurred
-# Privacy blur (2026-11-26, replaces solid grey boxes; docs/PRIVACY.md §10). The box is reduced to at most
+# Privacy blur (2026-11-26, replaces solid grey boxes; docs/evaluation/PRIVACY.md §10). The box is reduced to at most
 # BLUR_CELLS colour averages across its longer side, then smoothly upscaled: a face (the inner ~2/3 of a YuNet box
 # after its 25% margins) keeps fewer than 3 averages across, and no deblurring can restore detail that is not in
 # the averages. Measured (tools/integration/evaluate_face_blur.py, 300 WIDER images, 4,398 masked regions): YuNet at
@@ -62,10 +62,10 @@ BLUR_CELLS = 4
 BLUR_FEATHER = 0.05
 PERSON_HINT = 0.2         # a detector "person" at this confidence triggers the pose pass
 # A pose-model person with no detector person overlapping it is kept (head mask, face corroboration) only from this
-# confidence (docs/PRIVACY.md §12). None: every pose person >= POSE_CONFIDENCE, the previous behaviour.
+# confidence (docs/evaluation/PRIVACY.md §12). None: every pose person >= POSE_CONFIDENCE, the previous behaviour.
 POSE_ALONE = 0.4
 # A "face" lying inside a confidently detected face-free object (a clock dial, a pizza, a sink) with no
-# person evidence around it is that object (docs/PRIVACY.md §9). Screens (tv, laptop, cell phone) can show
+# person evidence around it is that object (docs/evaluation/PRIVACY.md §9). Screens (tv, laptop, cell phone) can show
 # real faces and people sit or ride in furniture and vehicles, so those classes never veto a face.
 # Measured 2026-11-22 (1,200 WIDER images, 135 object photos): false regions 58 -> 52, images with a false
 # mask 30 -> 28, no real face lost in any size/pose/occlusion group (0.35 gave identical results).
@@ -81,7 +81,7 @@ OBJECT_VETO_CLASSES = frozenset({
     'dog', 'cat', 'bird', 'teddy bear'})
 ANIMALS = frozenset({'dog', 'cat', 'bird', 'teddy bear'})
 # A weak (< FACE_STRONG), small YuNet "face" with no person evidence: masked only from this score. Below it, on object
-# photos, they were mostly round things, logos and drawings (docs/PRIVACY.md §11). 0.3 = previous behaviour.
+# photos, they were mostly round things, logos and drawings (docs/evaluation/PRIVACY.md §11). 0.3 = previous behaviour.
 SMALL_WEAK_SCORE = 0.3
 
 
@@ -158,7 +158,7 @@ def select_faces(found, poses, person_boxes, width, height, objects=()):
     A score >= FACE_STRONG is masked on its own. A weaker detection (FACE_SCORE..FACE_STRONG),
     which on hard negatives was mostly sockets, plates, pizza, clocks and manholes, is masked
     only when a person corroborates it: its centre lies in the upper part of a pose or detector
-    person box, or near pose head keypoints. Measured: docs/PRIVACY.md (precision section).
+    person box, or near pose head keypoints. Measured: docs/evaluation/PRIVACY.md (precision section).
     ``objects``: (pixel box, label, confidence) of every detector object on this frame. With
     OBJECT_VETO_CONFIDENCE set, an uncorroborated detection inside a face-free object is rejected.
     """
@@ -255,7 +255,7 @@ class FaceRedactor:
         """Return a redacted copy. ``person_boxes``: (pixel box, confidence) from the obstacle detector.
 
         The pose pass runs on EVERY frame: gating it on the obstacle detector's person boxes
-        (>= 0.25) missed a large profile face in the end-to-end run (docs/PRIVACY.md). A pose
+        (>= 0.25) missed a large profile face in the end-to-end run (docs/evaluation/PRIVACY.md). A pose
         head box is skipped when a YuNet face already covers that head (tighter mask, so a sign
         next to the face stays readable). Raises PrivacyError on any failure. ``faces``/``poses``
         may be computed beforehand (in parallel with object detection); that changes nothing

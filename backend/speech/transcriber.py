@@ -202,7 +202,7 @@ def choose_language(detected: str | None, probabilities: dict, text: str, prior:
        audio in each language and keeping the best log-probability was measured too: 1 of 2 residual cases, at two
        extra decodes; not kept.)
 
-    Measured (docs/PERFORMANCE.md §11-12): short Lebanese questions came back as Latin, Spanish or Portuguese, and
+    Measured (docs/evaluation/PERFORMANCE.md §11-12): short Lebanese questions came back as Latin, Spanish or Portuguese, and
     every non-supported pick produced an English answer; the first version of this rule let the selected language
     outweigh a moderately confident French detection, so French could be answered in English."""
     arabic, latin = len(_ARABIC_LETTER.findall(text or "")), len(_LATIN_LETTER.findall(text or ""))
@@ -223,7 +223,7 @@ def choose_language(detected: str | None, probabilities: dict, text: str, prior:
         # English questions were never named another language); French is often heard as Spanish/Italian, Lebanese
         # Arabic as Latin/Portuguese/Spanish. The more likely of French and Arabic, never the selected session
         # language: that turned "شو في قدامي؟" (la 0.13, ar 0.13, fr 0.07, en 0.06 x 3) into an English answer.
-        # Measured (docs/PERFORMANCE.md §13): 345/360 decisions correct vs 315/360 before, French unchanged or better.
+        # Measured (docs/evaluation/PERFORMANCE.md §13): 345/360 decisions correct vs 315/360 before, French unchanged or better.
         return "fr" if "fr" in allowed and known.get("fr", 0.0) > known.get("ar", 0.0) else "ar"
     best = max(known, key=known.get) if known else None
     if best is not None and known[best] >= CONFIDENT:
@@ -510,10 +510,10 @@ class SpeechTranscriber:
         )
 
     # --- Automatic mode on the GPU: Base (CPU) detects the language, Small (GPU) writes the question ------------------
-    # Measured 2026-11-29 (docs/STT_COMPARISON.md, 42 short synthetic questions; RTX 3060 laptop, Qwen resident):
+    # Measured 2026-11-29 (docs/evaluation/STT_COMPARISON.md, 42 short synthetic questions; RTX 3060 laptop, Qwen resident):
     # Small writing in the detected language: French WER 12.4% -> 4.6%, Lebanese Arabic 75% -> 44%, English unchanged.
     # Small cannot DETECT the language (it labelled the user's consented English recording as Arabic, p = 0.82,
-    # docs/LOCAL_SPEECH.md), so Base keeps that job, on the CPU (0.35 s; agreed with Base on the GPU on 41/42 clips)
+    # docs/evaluation/LOCAL_SPEECH.md), so Base keeps that job, on the CPU (0.35 s; agreed with Base on the GPU on 41/42 clips)
     # because Base and Small do not both fit next to Qwen in 6 GB of video memory, and swapping them per question
     # cost ~1.5 s. Requires CUDA; a CPU-only machine (e.g. a Mac) keeps Base alone (Small on a CPU: ~1.4 s more).
     # OPT-IN (WOL_SPLIT_WHISPER=1). In the fresh 30-question evaluation (2026-11-29, laptop under memory pressure) it

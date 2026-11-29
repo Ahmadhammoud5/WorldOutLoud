@@ -10,7 +10,7 @@ Walk: five scenes of about 22 s each (production keyframe interval 20 s), then a
 things never shown (the honest answer is that no saved view shows it; it must never claim it was seen, nor that it was
 not there).
 
-Start a test backend with a throwaway key on port 8453 (docs/PERFORMANCE.md §10), then:
+Start a test backend with a throwaway key on port 8453 (docs/evaluation/PERFORMANCE.md §10), then:
   python -m tools.integration.evaluate_memory_heldout
 Result: data/audit/memory-heldout.json (ignored), with stored-frame and sign-event counts.
 """

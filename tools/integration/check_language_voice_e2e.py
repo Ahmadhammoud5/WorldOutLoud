@@ -6,7 +6,7 @@ with Arabic selected; a multi-sentence Arabic description; an Arabic question ab
 same label remembered after switching EN -> AR -> EN -> AR. For every answer the text, each streamed sentence and the
 returned audio are checked: the audio is transcribed back by Whisper on the CPU and must be in the answer language.
 Questions are spoken by local voices (Piper Arabic, Windows English); images are public COCO photos and a drawn
-bottle. Output: ignored data/audit/language-voice-e2e.json. Needs WOL_TEST_KEY (docs/PERFORMANCE.md §10).
+bottle. Output: ignored data/audit/language-voice-e2e.json. Needs WOL_TEST_KEY (docs/evaluation/PERFORMANCE.md §10).
 """
 import argparse
 import base64

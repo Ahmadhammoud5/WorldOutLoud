@@ -116,7 +116,7 @@ FastAPI package set unchanged before the later Qwen-ASR cleanup.
 
 The cross-model benchmark commands have been retired with the experiment. To
 repeat Whisper evaluation with the retained backend, follow
-[the speech evaluation plan](../backend/speech/EVALUATION.md).
+[the speech evaluation plan](../../backend/speech/EVALUATION.md).
 
 ## 2026-11-29: Whisper Small writes, Base detects (automatic mode on the GPU)
 

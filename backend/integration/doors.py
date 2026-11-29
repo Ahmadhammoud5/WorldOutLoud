@@ -5,7 +5,7 @@ reliable text, to record whether that text was on a detected door. It never
 runs in the live obstacle loop (~180-220 ms per frame on this laptop, measured)
 and never produces warnings. Loaded lazily; when the weights are not
 provisioned, door relations are reported as ``unknown`` instead of guessed.
-Measured precision/recall on real door photos: docs/VISUAL_MEMORY.md.
+Measured precision/recall on real door photos: docs/evaluation/VISUAL_MEMORY.md.
 """
 from pathlib import Path
 from threading import Lock
@@ -69,7 +69,7 @@ class DoorDetector:
 
         A detected door/wall must contain the image centre and cover enough of the view. "doorway" (an
         opening) is deliberately not reported as a door: open and closed doors are not separated reliably,
-        so no door state is ever claimed (docs/OBSTACLE_AWARENESS.md §9)."""
+        so no door state is ever claimed (docs/evaluation/OBSTACLE_AWARENESS.md §9)."""
         result = result if result is not None else self.analyse(bgr)
         height, width = bgr.shape[:2]
         best = None

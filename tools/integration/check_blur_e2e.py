@@ -5,7 +5,7 @@ and small faces) are uploaded as camera frames, then every copy the backend hand
 original: the preview returned with the acknowledgement and, when the frame was stored, the bytes served by
 ``/frames/{id}/image``. A masked region counts as protected when its fine detail is gone (the image minus its own
 sigma-2 smoothing keeps < 25% of the original's spread there) and what is left does not follow the original detail.
-Nothing is written except ignored data/audit/blur-e2e.json. Needs WOL_TEST_KEY (docs/PERFORMANCE.md §10).
+Nothing is written except ignored data/audit/blur-e2e.json. Needs WOL_TEST_KEY (docs/evaluation/PERFORMANCE.md §10).
 """
 import argparse
 import base64

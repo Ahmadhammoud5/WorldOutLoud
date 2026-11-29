@@ -33,7 +33,7 @@ This is the **latest independent result**. None of these scenes or questions was
   - complete answer with audio: median **7.67 s** (5.17–19.91 s);
   - first sentence ready on the laptop: median **4.18 s**;
   - transcription: median **1.62 s**.
-- **Free memory** at the end of each answer: median 804.0 MB (lowest 372 MB). The laptop was under memory pressure, which slows every stage (`docs/PERFORMANCE.md` §17).
+- **Free memory** at the end of each answer: median 804.0 MB (lowest 372 MB). The laptop was under memory pressure, which slows every stage (`docs/evaluation/PERFORMANCE.md` §17).
 
 | Category | Fully correct | | Language | Fully correct |
 |---|---|---|---|---|

@@ -1,7 +1,7 @@
 """Blind-first speech: wording rules, follow-up context, streamed answers (2026-11-22).
 
 Mocked models only. Real-model wording results are in tools/integration/evaluate_answers.py
-(docs/PRODUCT_ACCEPTANCE.md); these tests pin the deterministic parts.
+(docs/evaluation/PRODUCT_ACCEPTANCE.md); these tests pin the deterministic parts.
 """
 import asyncio
 import json

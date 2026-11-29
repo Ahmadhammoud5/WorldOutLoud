@@ -532,7 +532,7 @@ Charts from the measured files (`tools/integration/plot_visual_embeddings.py`):
 | SwiftUI files modified? | **No.** `git diff` of this change touches no file under `mobile/`. |
 | API contract changed? | **Additive only:** four new GET endpoints, two new diagnostic fields in the answer (`visual_evidence`, `retrieval_method`), a new `answer_source` value (`memory_no_matching_view`), and a new spoken reply for "no matching view". No field, route or error format was removed or renamed. |
 | Can the existing app use it? | **Yes, for spoken questions**, with no rebuild. The app sends audio with `mode=auto`. A past-tense appearance question ("Did I pass a red chair?") is answered from the matching stored view, examined by Qwen, and the app speaks the answer as usual. The Memory-screen buttons (search by appearance, similar views) exist only in the web app; the native app has no UI for the new GET endpoints. |
-| Rebuild or reinstall needed? | **No** for this change. (Karim still needs to rebuild for the earlier Swift changes of this branch: [KARIM_IOS_HANDOVER.md](KARIM_IOS_HANDOVER.md).) |
+| Rebuild or reinstall needed? | **No** for this change. (Karim still needs to rebuild for the earlier Swift changes of this branch: [IOS_SETUP.md](../IOS_SETUP.md).) |
 | Models on the Mac/iPhone? | **None.** CLIP runs only on the Windows laptop. |
 | Needs physical iPhone verification | Spoken appearance questions in English/French/Lebanese Arabic from the native app; the honest "no matching view" reply spoken by the iPhone voices. **Not verified:** nothing native was compiled or run here. |
 

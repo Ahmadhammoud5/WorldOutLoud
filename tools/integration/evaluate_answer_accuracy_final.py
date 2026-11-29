@@ -9,7 +9,7 @@ synthetic voices (Windows English, Piper French/Arabic), automatic language (no 
 Categories: 10 current scene, 6 object/attribute, 6 sign reading, 6 historical memory, 2 uncertainty/safety.
 Languages: 11 English, 9 French, 10 Arabic.
 
-Start a test backend with a throwaway key on port 8453 (docs/PERFORMANCE.md §10), then:
+Start a test backend with a throwaway key on port 8453 (docs/evaluation/PERFORMANCE.md §10), then:
   python -m tools.integration.evaluate_answer_accuracy_final
 Result: data/audit/answer-accuracy-final.json (ignored).
 """

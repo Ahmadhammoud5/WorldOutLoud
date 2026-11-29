@@ -36,7 +36,7 @@ session deletion. No manual operator/session/token entry in the local path.
 
 ## Native iPhone acceptance (Mac/device required)
 
-Follow `docs/INTEGRATION_GUIDE.md` for Xcode builds and trusted network HTTPS.
+Follow `docs/IOS_SETUP.md` for Xcode builds and trusted network HTTPS.
 Keep local bootstrap disabled on network deployment; use existing authenticated
 pairing. Recheck snapshot and stream questions, voice languages, device stream in
 dashboard, history/evidence provenance, background/lock/deletion, VoiceOver,
@@ -133,7 +133,7 @@ companion describing their surroundings, not like software reporting image analy
 | B3 | No distances, no "the path is clear", no safety verdicts; absence of detections is never evidence of a clear path. | Unchanged guard (`intent.guard`), now checked sentence by sentence before any streamed sentence is spoken. |
 | B4 | Relevant first, short by default; longer only when asked ("Describe…"). | Prompt priority (asked object, things in the way, people, doors, signs); one sentence by default, up to three for descriptions. |
 | B5 | Short warnings: "Chair ahead.", "Chair getting closer.", "Something very close ahead." | `awareness.PHRASES` (`OBSTACLE_AWARENESS.md` §8). |
-| B6 | Follow-up questions keep context: "What colour is it?", "And the room number?" | Last 3 answers (≤ 3 min) as labelled, possibly outdated context; narrow follow-ups re-read the same stored sign (`ASSISTANT_API.md`, 2026-11-22). |
+| B6 | Follow-up questions keep context: "What colour is it?", "And the room number?" | Last 3 answers (≤ 3 min) as labelled, possibly outdated context; narrow follow-ups re-read the same stored sign (`API.md`, 2026-11-22). |
 | B7 | Everything important is heard, not only shown: start, errors, camera/microphone problems, slow answers on battery. | Spoken notices (`awareness.NOTICES`, mirrored in `i18n.ts`): "I'm listening", "Sorry, I didn't catch that", "It's too dark for me to see right now", "I can't use the microphone", "The camera has stopped", "Your computer is running on battery…". |
 | B8 | Warnings never drown a question, and obsolete warnings never delay an answer. | Speech arbiter (`OBSTACLE_AWARENESS.md` §8). |
 | B9 | Usable with a keyboard and a screen reader without double speech. | See "Accessibility" below. |
@@ -433,7 +433,7 @@ recording of test B, so it is measured with the benchmark tool.
 
 ### Voice-first redesign and real-alert diagnosis (2026-11-15)
 
-Details: `docs/OBSTACLE_AWARENESS.md` §1 (ten diagnosed failure points and their
+Details: `docs/evaluation/OBSTACLE_AWARENESS.md` §1 (ten diagnosed failure points and their
 fixes) and §6 (measurements).
 
 **Real hardware on this laptop**
@@ -511,7 +511,7 @@ already announced).
 ### Assistive awareness: concise answers and obstacle alerts (2026-11-14)
 
 Design, thresholds and the supervised test procedure are in
-`docs/OBSTACLE_AWARENESS.md`. This is not a mobility aid: no "clear"/"safe"
+`docs/evaluation/OBSTACLE_AWARENESS.md`. This is not a mobility aid: no "clear"/"safe"
 claims and no metric distance.
 
 **Answers** (18 questions, COCO photos, real YOLO26n + Qwen3-VL;
@@ -550,7 +550,7 @@ replaces safety/movement verdicts.
 - the speaker/microphone interplay on physical audio
 - iPhone LiDAR depth (investigated, not implemented)
 
-Run the supervised procedure in `docs/OBSTACLE_AWARENESS.md` §5.
+Run the supervised procedure in `docs/evaluation/OBSTACLE_AWARENESS.md` §5.
 
 ### Search quality: spoken memory retrieval (real stack, SYNTHETIC inputs)
 
@@ -585,7 +585,7 @@ real-world relevance score.
 ### Human-speech measurement (public data, not this laptop's microphone)
 
 Whisper Base on 24 FLEURS Arabic MSA clips: WER 44.3%, CER 14.3%. Beam 5:
-42.5% / 12.9%. Whisper Small: WER 22.3%, CER 6.6%, not adopted (see `docs/LOCAL_SPEECH.md`).
+42.5% / 12.9%. Whisper Small: WER 22.3%, CER 6.6%, not adopted (see `docs/evaluation/LOCAL_SPEECH.md`).
 
 ### Performance (this laptop; full real run with webcam, YOLO, OCR, Qwen GPU)
 

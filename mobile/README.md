@@ -333,7 +333,7 @@ Release build. For a physical iPhone, create the ignored
 `mobile/Configuration/Signing.local.xcconfig` once with the single line
 `DEVELOPMENT_TEAM = <your Apple team ID>`; the tracked `Signing.xcconfig`
 includes it. Never add a team ID to `project.pbxproj`. Backend pairing and the
-native Live Assistant are described in `docs/IOS_PHONE_PAIRING.md`.
+native Live Assistant are described in `docs/IOS_SETUP.md`.
 
 From the repository root:
 
@@ -1279,7 +1279,7 @@ backend request has been verified by this milestone's automation.
 ### Verified endpoint and response
 
 Read-only inspection of `backend/main.py`, `backend/schemas.py` and
-[the shared API contract](../docs/ASSISTANT_API.md) confirms:
+[the shared API contract](../docs/API.md) confirms:
 
 - `POST /assistant/ask`, multipart form-data with **only** `audio` and `image` files.
 - `audio`: original mono AAC/M4A bytes, `filename="question.m4a"`, MIME `audio/mp4`.
@@ -1550,7 +1550,7 @@ retrieval, OCR integration or the dashboard. No guessed endpoint receives frames
 ### Verified repository capabilities
 
 Inspected `backend/main.py`, the frame-provider/orchestrator code, root README and
-`docs/ASSISTANT_API.md`. The implemented business routes are `GET /health` and
+`docs/API.md`. The implemented business routes are `GET /health` and
 multipart `POST /ask`, `/transcribe`, `/assistant/ask`, plus the existing `/test`
 page and static assets. They handle individual completed requests. `/health` is
 HTTP liveness, not streaming readiness. `/assistant/ask` takes one image and one
@@ -1564,7 +1564,7 @@ The assignment lists WebRTC, RTSP or HLS as possibilities; transport selection i
 still pending. Backend `FrameProvider.retrieve` selects one supplied/stored frame
 per question and is not an ingestion interface. Existing multipart contracts and
 backend/teammate implementations were left unchanged. Future agreed HTTP/wire
-contracts belong in `docs/ASSISTANT_API.md` with Ahmad; the interface below is only
+contracts belong in `docs/API.md` with Ahmad; the interface below is only
 an internal Swift boundary.
 
 ### Architecture and bounded work

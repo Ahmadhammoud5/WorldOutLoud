@@ -10,8 +10,8 @@ ignored models/ folder; the record goes to ignored data/runtime/.
 * multilingual-E5-small int8 ONNX (intfloat, MIT, pinned revision) - memory search (optional)
 * CLIP ViT-B/32 image tower int8 ONNX (Xenova export of openai/clip-vit-base-patch32, MIT) + the multilingual
   text student clip-ViT-B-32-multilingual-v1 (sentence-transformers, Apache-2.0; quint8 AVX2 ONNX, tokenizer,
-  768->512 dense layer) - visual memory search by appearance (optional; docs/VISUAL_EMBEDDINGS.md)
-RF-DETR Nano was benchmarked and rejected (docs/OBSTACLE_AWARENESS.md); it is not provisioned here.
+  768->512 dense layer) - visual memory search by appearance (optional; docs/evaluation/VISUAL_EMBEDDINGS.md)
+RF-DETR Nano was benchmarked and rejected (docs/evaluation/OBSTACLE_AWARENESS.md); it is not provisioned here.
 """
 import json
 from pathlib import Path

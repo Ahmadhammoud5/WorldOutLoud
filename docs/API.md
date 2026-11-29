@@ -1,10 +1,52 @@
-# WorldOutLoud assistant API
+# WorldOutLoud API
+
+**Transport:**
+- HTTPS on the private LAN. Bodies are **multipart** (not JSON/base64) unless noted.
+- Errors are `{"detail": "message"}`, or `{"detail": [...]}` for validation errors.
+- Both the web app and the native iOS app use these routes. Architecture: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Summary of the routes the applications use
+
+| Method and path | Who | Purpose |
+|---|---|---|
+| `GET /health` | All | Liveness only: `{"status":"ok"}` |
+| `POST /local/bootstrap` | Web app | Exchanges the launch code (laptop) or a 6-digit pairing code (header `X-WOL-Pair`) for a cookie session with a CSRF token |
+| `GET /local/pairing` | Web app (laptop) | Shows the phone address and a fresh pairing code |
+| `GET /local/ca.crt` | Phones | The public local CA certificate to trust |
+| `POST /local/session`, `DELETE /local/session` | Web app | Start a consented session (JSON `{consent, language}`) / stop it and delete its data |
+| `POST /native/pair` | iOS app | Exchange the 6-digit pairing code for a device grant |
+| `POST /native/session`, `DELETE /native/session`, `DELETE /native/grant` | iOS app | Start/stop a consented session; remove the grant |
+| `POST /sessions/{sid}/frames` | Both | One JPEG frame: `image`, `sequence`, `sampled_at`, optional `camera_facing`, `camera_pitch`, `device_moving`. Returns the frame acknowledgement: quality, warnings, privacy, blurred preview |
+| `POST /sessions/{sid}/prepare` | Both | The user started speaking: ordinary warnings wait |
+| `POST /sessions/{sid}/prefetch` | Both | First pause: Qwen pre-reads the current blurred view |
+| `POST /sessions/{sid}/assistant/ask` | Both | The question: `audio` file, `mode` (`auto`), optional `language_hint`, `stream=true` for NDJSON sentences, `speech` (`local`, `piper`, `natural`). The final event carries the full answer (question, language, answer, evidence, timings, `memory`, `visual_evidence`, `visual_checks`) |
+| `POST /sessions/{sid}/speech` | Both | WAV for a stored answer, a recent alert or a fixed phrase (JSON) |
+| `POST /sessions/{sid}/language` | Both | Change the session language |
+| `GET /sessions/{sid}`, `GET /sessions/{sid}/runtime` | Both | Session status; model and runtime diagnostics |
+| `GET /sessions/{sid}/live` | Dashboard | Newest blurred frame (JPEG) |
+| `GET /sessions/{sid}/frames`, `/frames/{id}/image` | Dashboard | Stored views (time, objects, OCR text) and their redacted images |
+| `GET /sessions/{sid}/events` | Dashboard | Remembered signs and text |
+| `GET /sessions/{sid}/memory/visual?q=…` | Dashboard | Appearance search (CLIP text → image) |
+| `GET /sessions/{sid}/frames/{id}/similar`, `GET /sessions/{sid}/memory/similar-to-current` | Dashboard | Similar views (image → image) |
+| `GET /sessions/{sid}/memory/visual/status` | Dashboard | Image-embedding coverage |
+| `GET /sessions/{sid}/questions` | Dashboard | Questions and answers of the session |
+| `DELETE /sessions/{sid}` | Both | Delete the session and everything it stored |
+| `POST /ask`, `POST /transcribe`, `POST /assistant/ask` | Legacy | Single-image API (no database), kept compatible |
+
+**Contract rules:**
+- **Compatibility:** keep `/ask` (`image` + `question`), `/transcribe` (`audio`) and `/assistant/ask` (`audio` + `image`) compatible.
+- **Additions only:** new response fields are additive, and clients ignore unknown fields.
+- **Audit field:** `question_text` on `/sessions/{sid}/assistant/ask` is accepted **only** by a test backend started with `WOL_AUDIT_TEXT_QUESTIONS=1`. A normal backend ignores it.
+
+The detailed contract follows. It was written as the system grew, and dated notes record when each part was added.
+
+---
 
 ## Opt-in team integration protocol 1.0 (November 13, 2026)
 
 This section is the shared contract for `integration/full-system`. The following
 Milestone 4 sections retain the legacy single-image contracts and historical results.
-Operational setup and acceptance gates are in [INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md).
+Operational setup is in [SETUP.md](SETUP.md).
 The phone transport has been edited on Windows and requires Xcode/device verification.
 
 The integration is disabled unless `WOL_INTEGRATION_ENABLED=1`. It requires a
@@ -163,7 +205,7 @@ The separate, explicitly consented **Live Desktop Testing Mode** uses the browse
 webcam/microphone with these same session APIs; see the launch guide below.
 The 100-row cap avoids pagination for this bounded demo; no unbounded history is claimed.
 
-**Image embeddings and spoken answers (2026-11-28, additive; `docs/VISUAL_EMBEDDINGS.md`).**
+**Image embeddings and spoken answers (2026-11-28, additive; `docs/evaluation/VISUAL_EMBEDDINGS.md`).**
 - A past-tense appearance question in `mode=auto` ("Did I pass a red chair?", "Est-ce que j'ai vu…", "شفت…") is
   answered from the stored view that best matches the description. Qwen examines that view.
 - The answer adds diagnostics `visual_evidence` (`query`, `similarity`, `rank`, `views_compared`, `encoder`,
@@ -215,7 +257,7 @@ English/French, Piper for any other language); session status adds `speech_natur
 alerts and fixed phrases come from a pre-generated cache (503 if not ready within 4 s: the client has played the
 warning tone) and phrases `connection_lost`/`connection_restored` exist so a client can keep them for offline use. Without
 `language_hint`, the spoken and answer language is chosen among en/fr/ar only, with the session language as the
-tie-breaker (`docs/PERFORMANCE.md` §11); the legacy `/transcribe` is unchanged.
+tie-breaker (`docs/evaluation/PERFORMANCE.md` §11); the legacy `/transcribe` is unchanged.
 `evidence_pin` says whether the view pinned by `POST /sessions/{id}/prefetch` was answered from —
 `"used"`, `"none"` (no pause reported) or `"expired (N s old)"` (older than the 3 s limit); diagnostics only.
 `/prefetch` sent while an earlier pin is still being encoded now re-pins the newest view once that encode
@@ -277,7 +319,7 @@ The local UI also offers explicit historical-frame voice selection, stored-pixel
 object boxes/OCR polygons, original speech and stage timing. It never overlays
 stored detections on newer webcam pixels.
 Exact Windows launch instructions are in
-[INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md#8-local-windows-application).
+[SETUP.md](SETUP.md#5-start).
 
 ### Local Windows bootstrap (loopback only)
 
@@ -341,7 +383,7 @@ second exact origin with these rules (the loopback origin is unchanged):
 - `GET /local/bootstrap` additionally returns `network: "lan" | "loopback"`.
 
 Session APIs (`/sessions/...`) are unchanged and remain bearer-scoped; nothing is
-exposed without a grant. Setup steps: [docs/PHONE_ACCESS.md](PHONE_ACCESS.md).
+exposed without a grant. Setup steps: [docs/SETUP.md](SETUP.md#6-connect-a-phone-web-app).
 
 ## Product additions: multilingual speech and spoken memory (November14)
 
@@ -371,7 +413,7 @@ not proof of dialect or model-language accuracy.
   `/transcribe` and `/assistant/ask` responses keep their exact shapes.
 
 **Assistive awareness additions (2026-11-14).** All additive and optional;
-design and measurements are in `docs/OBSTACLE_AWARENESS.md`.
+design and measurements are in `docs/evaluation/OBSTACLE_AWARENESS.md`.
 
 - **Frames: input.** `POST /sessions/{id}/frames` accepts optional
   `camera_facing=forward|unknown` (default `unknown`). Send `forward` only when
@@ -407,12 +449,12 @@ design and measurements are in `docs/OBSTACLE_AWARENESS.md`.
   unknown. The legacy route response shapes are unchanged.
 
 **Privacy, smarter awareness and event memory (2026-11-15).** Additive; details in
-`docs/PRIVACY.md`, `docs/OBSTACLE_AWARENESS.md` and `docs/VISUAL_MEMORY.md`.
+`docs/evaluation/PRIVACY.md`, `docs/evaluation/OBSTACLE_AWARENESS.md` and `docs/evaluation/VISUAL_MEMORY.md`.
 
 - **Face privacy (all session frames).** Every `POST /sessions/{id}/frames` image is
   face-redacted (OpenCV YuNet + YOLO26n-pose head keypoints; since 2026-11-26 an irreversible
   privacy blur — each region keeps at most 4 × 4 colour averages, solid grey only as a fallback;
-  `docs/PRIVACY.md` §10) on the
+  `docs/evaluation/PRIVACY.md` §10) on the
   worker before it is stored, kept as the live/current frame, read by OCR, returned
   by `/frames/{fid}/image` or `/live`, or sent to Qwen. Snapshot questions
   (`/sessions/{id}/assistant/ask` with `image`) and, when integration is enabled,
@@ -444,7 +486,7 @@ design and measurements are in `docs/OBSTACLE_AWARENESS.md`.
   is never substituted). Other historical questions keep the previous lookup.
 
 **Responsiveness additions (2026-11-15, evening).** Additive. Measurements are in
-`docs/PERFORMANCE.md`.
+`docs/evaluation/PERFORMANCE.md`.
 
 - **Frames.** The acknowledgement adds `timings_ms`, a per-stage server time for
   that frame: `decode`, `models` (object detection, face detection and pose in
@@ -1235,7 +1277,7 @@ Likely bottlenecks, to verify using real workloads:
 | Retrieval | Driver I/O, database selection and fetching encoded images contribute to `retrieval_seconds`. Mira should bound query/fetch time and avoid shared mutable request state. No database cost has been measured yet. |
 | GPU / VLM | Ollama manages GPU placement, CPU fallback, model loading and queueing. Model weights, image processing, context/KV memory and other GPU workloads can cause memory pressure or CPU offload. `answering_seconds` includes transport/loading/queueing/generation; it is not a GPU kernel timer. Five-minute `keep_alive` may retain model memory. |
 
-The archived [STT comparison](STT_COMPARISON.md) measured a 0.819-second warm
+The archived [STT comparison](evaluation/STT_COMPARISON.md) measured a 0.819-second warm
 Whisper median and about 334.5 MiB peak Python RAM for one English clip on the
 original laptop. The historical Milestone 3 smoke request below measured
 1.433-second STT and 0.561-second answering after warm-up, versus an earlier

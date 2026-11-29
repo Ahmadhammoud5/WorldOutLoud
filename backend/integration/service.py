@@ -184,10 +184,10 @@ class SessionWorker:
         self.ocr_waiting = {}  # sid -> (language, candidate): newest new view waiting for a free OCR slot
         self.ocr_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wol-ocr-background")
         # Fast path: object detection, face detection and pose are independent and release the
-        # GIL, so they run in parallel (measured 87 -> 59 ms median per frame, docs/PERFORMANCE.md).
+        # GIL, so they run in parallel (measured 87 -> 59 ms median per frame, docs/evaluation/PERFORMANCE.md).
         self.fast_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="wol-fast")
         threads = os.environ.get("WOL_TORCH_THREADS")
-        if threads:  # optional: fewer PyTorch threads leave CPU for Whisper/OCR (docs/PERFORMANCE.md)
+        if threads:  # optional: fewer PyTorch threads leave CPU for Whisper/OCR (docs/evaluation/PERFORMANCE.md)
             import torch
             torch.set_num_threads(int(threads))
         self.alerts = {}  # sid -> recent server-generated alert texts for speech, bounded
@@ -459,7 +459,7 @@ class SessionWorker:
         if safe is None:
             refused = self.ingest_unprotected(sid, row, bgr, sequence, captured_at, now, facing, detections, privacy)
             return {**refused, "sampled_at": iso(phone_time)}
-        # Memory path (docs/VISUAL_MEMORY.md "What is saved"): only Mira's selection runs here and
+        # Memory path (docs/evaluation/VISUAL_MEMORY.md "What is saved"): only Mira's selection runs here and
         # nothing is written to PostgreSQL now. A selected NEW scene becomes an in-memory candidate;
         # background OCR reads it and drain_ocr() saves it only if text was read, or as a periodic
         # keyframe for object history. Unchanged scenes are no longer re-saved.
@@ -1274,7 +1274,7 @@ class SessionWorker:
         if not rows:raise HTTPException(404,'No camera or visual memory evidence is available.')
         return self.select(sid,token,'historical',rows[0]['id'])
 
-    # --- Image embeddings (image_embeddings.py, docs/VISUAL_EMBEDDINGS.md) ---------------------------------------
+    # --- Image embeddings (image_embeddings.py, docs/evaluation/VISUAL_EMBEDDINGS.md) ---------------------------------------
     def visual_wait(self):
         """Why background image embeddings must wait now (None = may run): live work always comes first."""
         from backend.integration import image_embeddings as ie

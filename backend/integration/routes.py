@@ -990,7 +990,7 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
                 self.last=original.transcribe(data,language=language_hint)
             else:
                 # Automatic mode: only a language WorldOutLoud answers in, the selected one as the prior (Lebanese
-                # "شو في قدامي؟" was detected as Latin and answered in English; docs/PERFORMANCE.md §11).
+                # "شو في قدامي؟" was detected as Latin and answered in English; docs/evaluation/PERFORMANCE.md §11).
                 import inspect
                 if 'allowed' in inspect.signature(original.transcribe).parameters:
                     self.last=original.transcribe(data,allowed=('en','fr','ar'),prior=provider.session_language)
@@ -1074,7 +1074,7 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
     # Why an explicitly selected Arabic model did not run (e.g. low memory); null otherwise.
     response['speech_model_note']=getattr(transcriber.last,'model_note',None)
     response['speech_device']=getattr(transcriber.last,'device',None)  # "gpu" or "cpu" (Whisper)
-    try:   # free RAM when the answer finished: a stall with a low value points to swapping (docs/PERFORMANCE.md §17)
+    try:   # free RAM when the answer finished: a stall with a low value points to swapping (docs/evaluation/PERFORMANCE.md §17)
         import psutil
         response['memory_free_mb']=round(psutil.virtual_memory().available/2**20)
     except Exception:

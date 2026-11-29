@@ -1,6 +1,6 @@
 """Automatic mode on the GPU: Base on the CPU detects the language, Whisper Small on the GPU writes the question.
 
-No model files are loaded; fixture models only. Measurements: docs/STT_COMPARISON.md (2026-11-29)."""
+No model files are loaded; fixture models only. Measurements: docs/evaluation/STT_COMPARISON.md (2026-11-29)."""
 import os
 import unittest
 from pathlib import Path

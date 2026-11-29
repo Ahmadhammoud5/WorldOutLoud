@@ -1,6 +1,6 @@
 """Spatial evidence for explicit distance questions ("How far is the door?"), shared with the warning logic.
 
-Decision (2026-11-23, docs/OBSTACLE_AWARENESS.md "Distance questions"): NO metric distance is given.
+Decision (2026-11-23, docs/evaluation/OBSTACLE_AWARENESS.md "Distance questions"): NO metric distance is given.
 A browser camera exposes no focal length or depth (Safari gives JavaScript no LiDAR/ARKit depth), so
 known-size geometry and monocular depth models could not be calibrated or validated here. Answers are
 therefore:

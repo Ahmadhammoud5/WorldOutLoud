@@ -7,7 +7,7 @@ is measured to be steady (or moving smoothly forward) and the estimate is
 reliable. Features inside detected objects are excluded so that the estimate
 describes the background, not the object being judged.
 
-Cost: ~2-4 ms per frame at 320 px analysis width (measured, docs/OBSTACLE_AWARENESS.md).
+Cost: ~2-4 ms per frame at 320 px analysis width (measured, docs/evaluation/OBSTACLE_AWARENESS.md).
 It does not estimate depth or the object's own movement: a monocular image
 cannot separate "the user walked forward" from "the object came closer" for an
 object nearer than the background, so wording never claims who moved.

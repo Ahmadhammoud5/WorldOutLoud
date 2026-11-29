@@ -13,7 +13,7 @@ Scoring is NOT automatic: the expected answer and the key facts below are the ru
 classified by a reviewer as correct / partially correct / incorrect / appropriate uncertainty
 (docs/evaluation/ANSWER_ACCURACY_EVALUATION.md).
 
-Start a test backend with a throwaway key on port 8453 (docs/PERFORMANCE.md §10), then:
+Start a test backend with a throwaway key on port 8453 (docs/evaluation/PERFORMANCE.md §10), then:
   python -m tools.integration.evaluate_answer_accuracy
 Result: data/audit/answer-accuracy.json (ignored).
 """

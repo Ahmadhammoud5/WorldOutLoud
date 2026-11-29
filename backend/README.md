@@ -3,7 +3,7 @@
 For current team ownership, fresh-clone setup and branching, start with the
 [root README](../README.md) and [AGENTS.md](../AGENTS.md). This file retains the
 backend milestone history; the current shared interface reference is
-[ASSISTANT_API.md](../docs/ASSISTANT_API.md), including Milestone 4 preparation.
+[API.md](../docs/API.md), including Milestone 4 preparation.
 Local recordings/images referenced in historical examples are not in a fresh
 clone. Use your own consented files for manual inference; automated tests generate
 their fixtures and need none of those files.
@@ -15,7 +15,7 @@ with the existing local faster-whisper Base model on CPU. Milestone 3 adds
 -> one JSON response. The standalone `/ask` and `/transcribe` APIs remain
 independent. No database, object detector or streaming is implemented.
 
-See the [Milestone 3 request/response and integration contracts](../docs/ASSISTANT_API.md)
+See the [Milestone 3 request/response and integration contracts](../docs/API.md)
 for Karim's client and Mira's future frame provider.
 
 For a combined browser workflow, open **http://127.0.0.1:8000/test** after starting
@@ -207,7 +207,7 @@ this milestone.
 
 **Selected model: faster-whisper Base on CPU.** The Qwen3-ASR experiment was
 removed after evaluation; its separate environment and checkpoint are not part
-of this backend. The [archived comparison](../docs/STT_COMPARISON.md) preserves
+of this backend. The [archived comparison](../docs/evaluation/STT_COMPARISON.md) preserves
 both transcripts, load/inference timings, CPU/RAM measurements and the decision.
 The local image + microphone testing page at `/test` remains available and uses
 the existing Qwen3-VL image model through Ollama.
@@ -349,7 +349,7 @@ execution, preservation of language and safety instructions, shared model-servic
 reuse, frame-provider replacement/no-result/failure, and legacy routes.
 All 68 tests passed on November 5, 2026. The existing Chrome smoke suite also
 passed against the real standalone services after adding the unified endpoint.
-The [Milestone 3 API documentation](../docs/ASSISTANT_API.md) records the real
+The [Milestone 3 API documentation](../docs/API.md) records the real
 unified HTTP result and integration details.
 
 Verification on November 4, 2026: all 20 automated tests passed. A real HTTP
