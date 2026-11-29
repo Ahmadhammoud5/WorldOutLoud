@@ -14,6 +14,7 @@ This file describes how the system is put together and where each part lives in 
 | Ollama | Windows laptop (GPU) | Serves Qwen3-VL 4B |
 | PostgreSQL | Windows laptop | Multimedia database |
 | PaddleOCR subprocess | Windows laptop (CPU, own Python environment) | OCR of stored frames |
+| Speech helper subprocess | Laptop (CPU, same Python environment) | Piper voices and the espeak-ng pronunciation used by Kokoro |
 
 Phone ↔ laptop traffic uses HTTPS on the same private Wi-Fi network. The phone sends sampled JPEG frames and audio questions. The laptop answers with frame acknowledgements (privacy-blurred preview, warnings, status) and NDJSON answer sentences, optionally with WAV audio. This is not WebRTC, RTSP or HLS (research report §15.3).
 
@@ -44,6 +45,13 @@ Phone ↔ laptop traffic uses HTTPS on the same private Wi-Fi network. The phone
 - Queues are bounded: one frame upload in flight (429 when busy); OCR re-reads skipped while a job is pending; the CLIP queue holds 24.
 - Models are provisioned once and never downloaded at runtime. Nothing leaves the laptop.
 
+**Fault isolation (2026-11-29).**
+- **Why a separate process:** espeak-ng, the native pronunciation library used by Piper (French and Arabic) and by Kokoro, crashed the whole backend once during a session. It now runs in a separate helper process (`speech.SpeechProcess` → `speech_process.py`), the same design as the OCR subprocess.
+- **What a crash costs:** a crash or a hang loses only that one sentence. Each call has a time limit (Piper 20 s, pronunciation 5 s), the backend returns 503 for that audio, and the web and iPhone apps say the sentence with the device's own voice. The next request starts a new helper.
+- **No restart loop:** three failures within 60 s pause the helper for 60 s, and requests during the pause fail immediately.
+- **Verified:** with the helper killed during a live session, frames were still accepted, the server stayed healthy, and the next Arabic, English and French answers all had audio.
+- **Platforms:** works the same on Windows and macOS. `WOL_SPEECH_PROCESS=0` runs speech in the backend process, as before.
+
 ## 4. Data lifecycle
 
 | Data | Kept? | Lifetime |
@@ -71,7 +79,7 @@ Schema and ER diagram: research report §10 ([figure](figures/technology-compari
 | Sign memory and retrieval | `backend/integration/events.py`, `memory.py`, `embeddings.py` (E5), `doors.py` (YOLOE) |
 | Image embeddings (CLIP) | `backend/integration/image_embeddings.py` |
 | OCR bridge | `backend/integration/ocr_bridge.py`, `ocr_process.py`; Karim's library in `ocr/` |
-| Speech in and out | `backend/speech/transcriber.py`, `backend/integration/speech.py`, `kokoro.py`, `voice_cache.py` |
+| Speech in and out | `backend/speech/transcriber.py`, `backend/integration/speech.py` (helper client), `speech_process.py` (helper), `kokoro.py`, `voice_cache.py` |
 | Language and intent | `backend/integration/language.py`, `intent.py` |
 | GPU placement | `backend/integration/gpu_budget.py` |
 | Pairing, grants, LAN | `backend/integration/local.py`, `native.py`, `start-worldoutloud.ps1`, `tools/local_app.py` |

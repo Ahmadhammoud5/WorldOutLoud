@@ -61,19 +61,20 @@ class KokoroVoice:
         self.inputs = {i.name: i for i in self.session.get_inputs()}
         self.voices = np.load(VOICES_FILE)
         self.vocab = json.loads(CONFIG.read_text(encoding='utf-8'))['vocab']
-        from piper.phonemize_espeak import ESPEAK_DATA_DIR
-        from piper import espeakbridge
-        espeakbridge.initialize(str(ESPEAK_DATA_DIR))
-        self.espeak = espeakbridge
+        self.espeak = None   # espeak-ng runs in the speech helper process (speech.SpeechProcess), never here
 
     def phonemes(self, text, language):
-        """Kokoro phoneme string; punctuation kept for prosody (pauses, questions)."""
-        self.espeak.set_voice(VOICES[language][1])
-        parts = []
-        for clause, terminator, _ in self.espeak.get_phonemes(text):
-            clause = re.sub(r'\([^)]+\)', '', clause)          # language-switch flags around foreign words
-            parts.append(to_kokoro(clause, language) + terminator)
-        return ''.join(p if p.endswith(' ') else p + ' ' for p in parts).strip()
+        """Kokoro phoneme string; punctuation kept for prosody (pauses, questions). espeak-ng (native code that once
+        crashed the backend) runs in the isolated speech helper; WOL_SPEECH_PROCESS=0 keeps it in this process."""
+        from backend.integration.speech import isolated, speech_process
+        if isolated():
+            return speech_process().phonemes(text, language)
+        if self.espeak is None:
+            from piper.phonemize_espeak import ESPEAK_DATA_DIR
+            from piper import espeakbridge
+            espeakbridge.initialize(str(ESPEAK_DATA_DIR))
+            self.espeak = espeakbridge
+        return espeak_phonemes(self.espeak, text, language)
 
     def tokens(self, phonemes):
         return [self.vocab[p] for p in phonemes if p in self.vocab]
@@ -101,6 +102,16 @@ class KokoroVoice:
             target.setnchannels(1); target.setsampwidth(2); target.setframerate(SAMPLE_RATE)
             target.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
         return output.getvalue(), f'kokoro-{voice_name}'
+
+
+def espeak_phonemes(espeak, text, language):
+    """Kokoro phonemes from an initialized espeak-ng bridge (in the speech helper process, or here when not isolated)."""
+    espeak.set_voice(VOICES[language][1])
+    parts = []
+    for clause, terminator, _ in espeak.get_phonemes(text):
+        clause = re.sub(r'\([^)]+\)', '', clause)          # language-switch flags around foreign words
+        parts.append(to_kokoro(clause, language) + terminator)
+    return ''.join(p if p.endswith(' ') else p + ' ' for p in parts).strip()
 
 
 def _batches(tokens, vocab):
