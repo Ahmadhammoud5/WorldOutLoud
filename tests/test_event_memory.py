@@ -83,7 +83,8 @@ class RankingTests(unittest.TestCase):
         self.assertEqual(self.choose('What did the exit sign say earlier?')['choice']['id'], 3)
         generic = self.choose('What was written on the door we passed earlier?')
         self.assertTrue(generic['ambiguous'])
-        self.assertEqual([generic['choice']['id']] + [e['id'] for e in generic['alternatives']], [5, 4, 3])
+        # Room plates read on doors outrank an EXIT sign merely seen near a door (2026-11-29: strongest door evidence).
+        self.assertEqual([generic['choice']['id']] + [e['id'] for e in generic['alternatives']], [5, 4, 2])
         single = self.choose('What was written on the door we passed earlier?', events=[SIGNS[0]])
         self.assertFalse(single['ambiguous'])
 

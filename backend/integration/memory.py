@@ -61,7 +61,7 @@ PAST=(r'\b(earlier|previous|previously|passed|remember|ago|was|were|(walk|walked
       r'\b(avant|precedent|precedente|souviens|je suis passe|je viens de passer|auparavant|tout a l.heure|etait|etais|etaient|avais|avait|disait|indiquait|affichait|montrait|ai vu|as vu|avons vu|avez vu|avez.vous vu|as.tu vu|ai.je (vu|croise|apercu)|suis.je passe|y avait.il)\b',
       # MSA plus Levantine past forms ("كان مكتوب", "مرقنا" = we passed, "شفنا" = we saw).
       # 2026-11-28: "شفت" (did you/I see) and "مريت" (I passed) for appearance questions ("شفت سيارة بيضاء؟").
-      r'(قريت|قرات|قبل قليل|قبل شوي|من قبل|سابق|مررت|مررنا|مرقنا|مرقت|مرينا|مريت|رايت|شفنا|(?<![ء-ي])شفت(?![ء-ي])|تتذكر|مكتوبا|منذ|(?<![ء-ي])[وفش]?كان(?:ت|وا)?(?![ء-ي]))')   # كان as a word, or Lebanese "شكان" (شو كان); never inside المكان
+      r'(قريت|قرات|قبل قليل|قبل شوي|من قبل|سابق|مررت|مررنا|مرقنا|مرقت|مرينا|مريت|رايت|شفنا|(?<![ء-ي])شفت(?:ها|ه|و|هن|هم|ن|ي)?(?![ء-ي])|تتذكر|مكتوبا|منذ|(?<![ء-ي])[وفش]?كان(?:ت|وا)?(?![ء-ي]))')   # كان as a word, or Lebanese "شكان" (شو كان); never inside المكان
 TEXT=('sign','label','written','read','text','say','ecrit','panneau','lire','texte','inscrit','لافت','مكتوب','نص','اقرا','كتب',
       # a written number (2026-11-28: "شو كان رقم الغرفة…" heard as "رقم العرفة" lost the room word)
       'رقم','نمرة')
@@ -379,7 +379,13 @@ def door_likeness(event):
         value += 0.5  # short plaque-like text ("STAFF ONLY", "LIBRARY")
     if words > 4 or length > 30:
         value -= 1.5  # long notices and wall signage are rarely door plates
+    if ROOM_WORD.search(normalized(event['text'])):
+        value += 1.0  # "ROOM 409", "SALLE 07", "غرفة ٣٠٥": a room word, not only a code ("NEX-4110" on a wheel)
     return value
+
+
+ROOM_WORD = re.compile(r"(?<!\w)(room|rm|salle|bureau|office|lab|labo|laboratory|laboratoire|classroom|classe|hall|toilets?|toilettes|"
+                       r"wc|library|bibliotheque)(?!\w)|غرفة|غرفه|قاعة|قاعه|مكتب|مختبر|صف")
 
 
 STRONG_DOOR = 1.5   # door_likeness of a room sign, or of text read on a detected door
@@ -505,7 +511,11 @@ def rank_events(events, question, now, anchor=None, query_vector=None, horizon=9
         # with no door relation (2026-11-29 diagnosis: "What was written on the door I passed?" listed "IBB F/O", read on
         # a manhole cover, beside the "ROOM 310 PHYSICS LAB" plate read on a door).
         # An explicit order ("the last door") still follows time over all door-like text.
-        strong = [e for e in doorish if door_likeness(e) >= STRONG_DOOR] if not specific and order is None else []
+        best = max((door_likeness(e) for e in doorish), default=0.0)
+        # The strongest door evidence decides; a candidate far weaker than the best (2+ points) is not a rival
+        # (2026-11-29: "NEX-4110" read on a bicycle wheel, a code with digits, was listed beside "ROOM 409 CHEMISTRY LAB").
+        strong = ([e for e in doorish if door_likeness(e) >= max(STRONG_DOOR, best - 2.0)]
+                  if not specific and order is None else [])
         pool = strong or doorish or candidates
         reasons.append('door_likeness' if doorish else 'door_likeness_unavailable')
     elif exit_question:
@@ -583,10 +593,12 @@ NEXT_TO = re.compile(r"\b(next to|beside|near|behind|on top of|under|underneath)
 
 
 def object_memory_question(question):
-    """Whether something was seen, or what was next to it; never a question about writing, a door or an exit."""
+    """Whether something was seen, or what was next to it; never a question about writing, a room or an exit.
+    A door itself is a seen object ("Did I see an open door?" listed texts read nearby, final memory test 2026-11-29);
+    room numbers and signs stay with sign memory (explicit_text)."""
     text = normalized(question)
     return ((SEEN.search(text) is not None or NEXT_TO.search(text) is not None) and not explicit_text(question)
-            and not _has(text, DOOR_WORDS) and not list_intent(question))
+            and not list_intent(question))
 
 
 def earlier_view_question(question):

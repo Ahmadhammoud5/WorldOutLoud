@@ -41,11 +41,15 @@ class HistoricalQuestionTests(unittest.TestCase):
                          "Qu'est-ce qu'il y avait à côté de la bouteille ?", 'شفت قنينة؟', 'هل رأيت زجاجة؟',
                          'شو كان جنب القنينة؟'):
             self.assertTrue(object_memory_question(question), question)
-        for question in ('What was written on the bottle?', 'What did the label say?', 'Did I pass a door?',
+        for question in ('What was written on the bottle?', 'What did the label say?', 'Which room did I pass?',
                          'What was the room number I passed?', 'شو كان مكتوب عالقنينة؟', 'What signs did we pass?',
                          "Qu'est-ce qui était écrit sur la bouteille ?"):
             self.assertFalse(object_memory_question(question), question)
         self.assertTrue(text_question('What was written on the bottle?'))
+        # Post-test fixes (final memory test, 2026-11-29; not independently validated): a door is a seen object, and
+        # Lebanese "شفتها" (I saw it) is past tense.
+        self.assertTrue(object_memory_question("Est-ce que j'ai vu une porte ouverte ?"))
+        self.assertTrue(historical_intent('شو لون السيارة اللي شفتها؟'))
 
     def test_in_front_of_me_is_not_an_appearance_description(self):
         self.assertEqual(visual_query('What was in front of me earlier?'), '')
@@ -323,3 +327,35 @@ class PostEvaluationFixTests(unittest.TestCase):
                                  current={'s': {'captured_at': now - 0.5, 'objects': []}},
                                  events=lambda sid, token: [unknown])
         self.assertFalse(SessionWorker.memory_first(worker, 's', 't', 'What is written on the paper on the table?'))
+
+
+class FinalMemoryFixTests(unittest.TestCase):
+    """2026-11-29 memory diagnosis of the fresh evaluation: door evidence tiers, distinct candidate scenes, prompt
+    storage of new scenes."""
+
+    def test_a_code_with_digits_is_not_a_rival_for_a_room_plate_on_a_door(self):
+        plate = event(1, 'ROOM 409 CHEMISTRY LAB', 150, 'room_sign', door='text_on_door')
+        code = event(2, 'NEX-4110', 20, 'room_sign')
+        result = rank_events([plate, code], 'Which room did I walk past?', NOW)
+        self.assertEqual((result['choice']['id'], result['ambiguous']), (1, False))
+
+    def test_checked_candidates_show_different_scenes(self):
+        import numpy as np
+        wheel, wheel2, ferris = np.array([1, 0, 0], np.float32), np.array([0.99, 0.14, 0], np.float32), np.array([0, 1, 0], np.float32)
+        worker = SimpleNamespace(visual_vectors=lambda sid: ([4956, 4960, 4951], np.stack([wheel, wheel2, ferris])))
+        self.assertEqual(SessionWorker.distinct_scenes(worker, 's', [4956, 4960, 4951]), [4956, 4951])
+
+    def test_a_new_kind_of_object_is_stored_without_waiting_20_seconds(self):
+        import numpy as np
+        from backend.mira.detectors import Detection
+        image = np.tile(np.linspace(0, 255, 64, dtype=np.uint8), (48, 1))[:, :, None].repeat(3, axis=2)
+        food = {'image': image, 'objects': [Detection('dining table', 0.7, [0, 0, 10, 10])]}
+        plant = {'image': image, 'objects': [Detection('potted plant', 0.7, [0, 0, 10, 10])]}
+        worker = SimpleNamespace(memory_stats={'s': {'last_keyframe': NOW, 'last_view': SessionWorker.view_signature(food)}})
+        worker.view_signature = SessionWorker.view_signature
+        worker.new_observation = lambda sid, candidate: SessionWorker.new_observation(worker, sid, candidate)
+        due = lambda candidate, after: SessionWorker.keyframe_due(worker, 's', NOW + after, candidate)
+        self.assertFalse(due(food, 8))      # same scene, same objects: waits for the 20 s interval
+        self.assertTrue(due(plant, 8))      # a new kind of object: stored now
+        self.assertFalse(due(plant, 3))     # but never closer than NEW_SCENE_GAP to the last view
+        self.assertTrue(due(food, 21))

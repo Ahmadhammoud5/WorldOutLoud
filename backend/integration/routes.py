@@ -824,8 +824,13 @@ async def ask(request: Request, sid: str, audio: Annotated[UploadFile, File()],
               frame_id: Annotated[int | None, Form(ge=1)] = None,
               stream: Annotated[bool, Form()] = False,
               speech: Annotated[Literal['local', 'piper', 'natural'], Form()] = 'local',
+              question_text: Annotated[str | None, Form(max_length=2000)] = None,
               token=Depends(authorized)):
     integration = service(request)
+    # Audit only (WOL_AUDIT_TEXT_QUESTIONS=1, test backends): a WRITTEN question replaces the transcript, so memory and
+    # retrieval can be measured separately from speech recognition. Ignored by a normal backend.
+    import os
+    request.state.audit_text = (question_text.strip() or None) if (question_text and os.environ.get("WOL_AUDIT_TEXT_QUESTIONS") == "1") else None
     if integration.question_busy:
         await audio.close()
         if image:
@@ -973,6 +978,14 @@ async def run_question(request, sid, audio, image, mode, frame_id, token,languag
         model_name=original.model_name
         last=None
         def transcribe(self,data):
+            audit=getattr(getattr(request,'state',None),'audit_text',None)
+            if audit:
+                # Written audit question: no Whisper; the language from the text itself (script / function words).
+                from backend.integration.language import script_language, written_language
+                from backend.schemas import TranscriptionResponse
+                language=language_hint or ('ar' if script_language(audit)=='ar' else written_language(audit)) or 'en'
+                self.last=TranscriptionResponse(text=audit,language=language,transcription_seconds=0.0,model='audit-text')
+                return self.last
             if language_hint:
                 self.last=original.transcribe(data,language=language_hint)
             else:

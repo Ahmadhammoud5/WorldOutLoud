@@ -107,6 +107,7 @@ MEMORY_HEARTBEAT = 10.0
 MEMORY_FRAMES = 100
 # Text-free scenes are saved at most this often (object history such as "where was the chair?").
 KEYFRAME_INTERVAL = float(os.environ.get("WOL_KEYFRAME_INTERVAL", "20"))  # audits may lower it
+NEW_SCENE_GAP = 6.0  # s: a view with new objects or a new scene is stored this soon after the last view (not 20 s)
 MEMORY_OBJECT_CONFIDENCE = 0.5  # objects saved with memory frames (Mira's detector threshold)
 OCR_MIN_CONFIDENCE = 0.7  # Summary/search policy, not a calibrated accuracy claim.
 # Targeted reading of objects that carry text (2026-11-23 iPhone test: a bottle label shown to the camera was never
@@ -610,7 +611,7 @@ class SessionWorker:
                 return {"stored": False, "reason": "not_saved_object_read_waiting"}
             waiting[sid] = (row["language"], candidate)
             return {"stored": False, "reason": "candidate_waiting_for_ocr"}
-        frame_id = self.save_candidate(sid, candidate) if self.keyframe_due(sid, captured_at) else None
+        frame_id = self.save_candidate(sid, candidate) if self.keyframe_due(sid, captured_at, candidate) else None
         if frame_id is None:
             stats["not_saved"] += 1
             return {"stored": False, "reason": "not_saved_no_new_information"}
@@ -641,9 +642,39 @@ class SessionWorker:
         previous, views[sid] = views.get(sid), tiny
         return previous is not None and previous.shape == tiny.shape and float(np.abs(tiny - previous).mean()) < STEADY_DIFF
 
-    def keyframe_due(self, sid, captured_at):
+    def keyframe_due(self, sid, captured_at, candidate=None):
+        """A view without text is stored every KEYFRAME_INTERVAL, and sooner (after NEW_SCENE_GAP) when it shows a new
+        kind of object or a different scene than the last stored view. 2026-11-29 diagnosis: a plant shown for 22 s was
+        stored only 20 s after the previous view, at the end of its 22 s; a shorter look would have been lost."""
         last = self.memory_stats.get(sid, {}).get("last_keyframe")
-        return last is None or captured_at - last >= KEYFRAME_INTERVAL
+        if last is None or captured_at - last >= KEYFRAME_INTERVAL:
+            return True
+        if candidate is None or captured_at - last < NEW_SCENE_GAP:
+            return False
+        return self.new_observation(sid, candidate)
+
+    @staticmethod
+    def view_signature(candidate):
+        """(object labels, 9x8 gradient hash) of a candidate view, as the frame selector compares scenes."""
+        import cv2
+        labels = {getattr(o, "label", None) or (o.get("label") if isinstance(o, dict) else None)
+                  for o in candidate.get("objects") or ()} - {None}
+        image = candidate.get("image")
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image is not None and image.ndim == 3 else image
+        tiny = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA).astype(np.int16) if gray is not None else None
+        return labels, (tiny[:, 1:] > tiny[:, :-1]) if tiny is not None else None
+
+    def new_observation(self, sid, candidate):
+        """New object kinds, or a scene change (selection.SCENE_CHANGE_BITS), compared with the last stored view."""
+        from backend.integration.selection import SCENE_CHANGE_BITS
+        previous = self.memory_stats.get(sid, {}).get("last_view")
+        if previous is None:
+            return True
+        labels, scene = self.view_signature(candidate)
+        old_labels, old_scene = previous
+        if labels - old_labels:
+            return True
+        return scene is not None and old_scene is not None and int(np.count_nonzero(scene != old_scene)) > SCENE_CHANGE_BITS
 
     def save_candidate(self, sid, candidate, text="", evidence=None, extras=None):
         """Persist one redacted candidate (+ OCR evidence and sign event) and keep memory bounded."""
@@ -665,6 +696,8 @@ class SessionWorker:
                 self.visual.enqueue(sid, frame_id, candidate["image"])
         stats["write_ms"] = (stats["write_ms"] + [round((time.perf_counter() - started) * 1000, 1)])[-200:]
         stats["bytes_written"] += getattr(self.db, "last_bytes", 0)
+        if frame_id not in deleted:
+            stats["last_view"] = self.view_signature(candidate)   # what the newest stored view shows (new_observation)
         if text:
             stats["saved_with_text"] += 1
         else:
@@ -1032,7 +1065,7 @@ class SessionWorker:
                     stats["repeat_readings"] = stats.get("repeat_readings", 0) + 1
             elif readable:
                 self.save_candidate(sid, candidate, text, evidence, extras[0] if extras else None)
-            elif self.keyframe_due(sid, candidate["captured_at"]):
+            elif self.keyframe_due(sid, candidate["captured_at"], candidate):
                 self.save_candidate(sid, candidate)
             elif stats is not None:
                 stats["not_saved"] += 1
@@ -1407,6 +1440,26 @@ class SessionWorker:
                 "indexer": self.visual.report() if self.visual is not None else None,
                 "text_languages": [l for l in ("en", "fr", "ar") if ie.text_available(l)]}
 
+    def distinct_scenes(self, sid, ids, limit=3, same=0.9):
+        """The first ``limit`` candidate views that show DIFFERENT scenes: a view whose stored CLIP image vector is
+        closer than ``same`` (cosine) to an already chosen one is the same scene and is skipped. 2026-11-29 diagnosis: all
+        three Qwen checks for « une grande roue » went to views of one bicycle-wheel scene, so the ferris wheel stored
+        earlier was never examined. Views without a vector keep their place."""
+        try:
+            frame_ids, matrix = self.visual_vectors(sid)
+        except Exception:
+            return ids[:limit]
+        vectors = {} if matrix is None else dict(zip(frame_ids, matrix))
+        chosen = []
+        for frame_id in ids:
+            vector = vectors.get(frame_id)
+            if vector is not None and any(vectors.get(c) is not None and float(vector @ vectors[c]) >= same for c in chosen):
+                continue
+            chosen.append(frame_id)
+            if len(chosen) == limit:
+                break
+        return chosen
+
     def before_current_scene(self, sid, rows):
         """``rows`` without the newest stored views that show the scene still in front of the camera.
 
@@ -1500,7 +1553,7 @@ class SessionWorker:
         if row is None and visual is not None:
             # No view reaches the acceptance score: the best few candidates go to a yes/no check by Qwen
             # (routes.ScopedProvider.verify_candidates) instead of an immediate "no saved view".
-            ids=visual_candidates(rows,question,self.clock(),visual)
+            ids=self.distinct_scenes(sid,visual_candidates(rows,question,self.clock(),visual,limit=12))
             if ids:
                 ranked=sorted(visual['scores'].values(),reverse=True)
                 return {'verify':ids,'visual':{'query':visual['query'],'encoder':visual['encoder'],'accept':visual['accept'],
