@@ -50,33 +50,26 @@ Phone camera + microphone → HTTPS on a private LAN → FastAPI backend on the 
 
 See `docs/figures/technology-comparisons/architecture.png`.
 
-## 5. Team responsibilities (agreed split for ownership and the presentation)
+## 5. Team responsibilities (presentation ownership)
 
-We used AI coding tools (Claude Code, Codex) during development. The split below is who understands and presents each area, not who wrote every line. Everyone worked on integration.
+This is who **presents and answers questions** on each area, not who wrote each line; Git keeps the authorship. All three share integration, architecture, testing and the live demo. AI coding tools (Claude Code, Codex) were used.
 
-- **Ahmad: AI assistant and performance.**
-  - Covers: Qwen3-VL and VLMs, Ollama, Faster-Whisper, Kokoro/Piper, language detection, multilingual answers, the conversation loop, evidence-based answers, CPU/GPU management, answer accuracy and speed.
-  - Explains how a spoken question becomes a spoken answer.
-- **Mira: image processing and multimedia database.**
-  - Covers: OpenCV, grayscale, Laplacian, brightness, CLAHE, dHash, Hamming, MAE, keyframes, resizing, YOLO26n vs RF-DETR, face blurring, obstacle awareness, optical flow and tracking, PostgreSQL, SQLite vs PostgreSQL, E5, CLIP, cosine similarity, CBIR, search quality.
-  - Explains how we process, store and retrieve multimedia.
-- **Karim: mobile, web, OCR and communication.**
-  - Covers: the SwiftUI app, camera and microphone, accessibility, the React/TypeScript web app and dashboard (preview, timeline, Q&A, memory and search screens), PaddleOCR (preprocessing, en/fr/ar, Arabic digits), streaming, FastAPI communication, HTTPS and pairing, physical iPhone tests, user feedback.
-  - Explains how the user and the phone use the system.
-- **All three:** objectives, architecture, workflow, privacy and safety, main results, limitations, Git, live demo.
+- **Ahmad: AI assistant.** Qwen3-VL and Ollama, Faster-Whisper (Base and Small), Kokoro/Piper, language switching, the conversation loop, answer accuracy and response speed, CPU/GPU management.
+- **Mira: image processing and multimedia database.** OpenCV algorithms (grayscale, Laplacian, CLAHE, dHash/Hamming/MAE, keyframes), YOLO26n vs RF-DETR, face blurring, obstacle awareness, PostgreSQL, E5, CLIP, cosine similarity, search quality.
+- **Karim: applications, OCR and communication.** The SwiftUI iOS app, the React/TypeScript web app and dashboard, PaddleOCR (why PP-OCRv5, the Arabic digit problem), live image streaming, phone-to-server communication (FastAPI), HTTPS and pairing.
 
 ## 6. Final stack and the main competitors
 
 | Component | Final | Main competitors | Deciding evidence |
 |---|---|---|---|
 | VLM | Qwen3-VL 4B (Ollama, Q4_K_M) | Qwen3.5 4B, Gemini, OpenAI | Fits 6 GB; local; en/fr/ar (alternatives not benchmarked; cloud rejected for privacy) |
-| STT | faster-whisper Base (+ Small for Arabic) | Qwen3-ASR 0.6B | 0.82 vs 2.52 s; 334 MiB vs 5.77 GiB |
+| STT | faster-whisper Base (+ Small for selected Arabic; split mode opt-in) | Qwen3-ASR 0.6B | 0.82 vs 2.52 s; 334 MiB vs 5.77 GiB; Small: fr WER 12.4→4.6%, Lebanese 75→44% (dev set) |
 | Detection | YOLO26n | RF-DETR Nano, YOLO11n | 34–37 vs 89–92 ms; false person 3/12 vs 11/12 |
 | Faces | YuNet + YOLO26n-pose | SCRFD, RetinaFace, BlazeFace | 96.2% of faces ≥ 32 px; SCRFD non-commercial |
-| OCR | PaddleOCR PP-OCRv5 mobile | PP-OCRv6, EasyOCR | Arabic words 29/30; no other engine benchmarked |
+| OCR | PaddleOCR PP-OCRv5 mobile | PP-OCRv6, EasyOCR | Official PP-OCRv6 has no Arabic model; v5 mobile is 28 MB, CPU, tested on Mac and Windows; Arabic words 29/30, numbers 0/16 (Qwen 15/16) |
 | TTS | Kokoro (en/fr), Piper/Apple (ar) | XTTS, F5, Chatterbox, ElevenLabs | CPU only; Kokoro has no Arabic; cloud rejected |
 | Text embeddings | multilingual-E5-small | lexical only | 33/39 → 37/39 (18/23 held out) |
-| Image embeddings | CLIP B/32 int8 + multilingual text | MobileCLIP-S0, SigLIP 2, OpenCLIP | Top-1 en/fr 0.92, ar 0.62; MobileCLIP Arabic 0.23 |
+| Image embeddings | CLIP B/32 int8 + multilingual text | MobileCLIP-S0, SigLIP 2, OpenCLIP | Top-1 en/fr 0.92, ar 0.62 → 0.85 with Lebanese→MSA words (not independent); MobileCLIP Arabic 0.23 |
 | Database | PostgreSQL | SQLite | Concurrency, cascades, JSONB; BYTEA read 1.0 vs 5.6 ms |
 
 ## 7. Numbers to remember
@@ -89,11 +82,10 @@ We used AI coding tools (Claude Code, Codex) during development. The split below
 - Stored frames per 10 min: **567 → 71–77**.
 - Sign memory 37/39 (tuned), **18/23 held out**; appearance top-1 en/fr **0.92**, ar **0.62**; image → image **0.70** vs 0.25.
 - Language: 315 → **345/360** decisions; **48/48** switching sequences (synthetic voices).
-- **Answer accuracy (30 spoken questions, full assistant):** **20/28 = 71.4%** fully correct, plus 1 partial and 2/2 appropriate uncertainty/safety answers.
-  - By type: current scene 10/10, objects 5/6, signs 4/6, historical memory 1/6.
-  - Main causes of failure: mishearing of synthetic French/Arabic, and memory routing.
-  - Median 4.0 s to the complete answer; scored by the AI assistant, so it needs team review (`docs/evaluation/ANSWER_ACCURACY_EVALUATION.md`).
-- GPU 5.0–5.4 of 6 GB; free RAM down to 0.34 GB; CPU ≈ 95%.
+- **First 30-question evaluation (28 Nov):** 20/28 = 71.4%; historical memory 1/6 → diagnosed (routing, ranking, storage) and fixed; a held-out memory check with new questions then gave 9/10 (different test, not directly comparable).
+- **Fresh independent evaluation (29 Nov, 30 new questions):** **20/28 = 71.4%** fully correct; safety/uncertainty **0/2** appropriate; current 7/10, objects 6/6, signs 5/6, memory 2/6; English 9/10, French 8/9, Arabic 3/9. Median 7.7 s complete answer (laptop short of memory). Two same-day changes caused 4 failures and were undone afterwards; four small fixes followed, not re-tested independently (`docs/evaluation/FINAL_ACCURACY_EVALUATION.md`).
+- Stored views in a 3-minute replay: 45 → 18 after skipping repeated sign readings; all stored views indexed in later tests.
+- The 39.6 s answer: free RAM < 300 MB and 1.7 GB swapped (memory pressure, not one slow model).
 
 ## 8. Image-processing algorithms (course)
 
@@ -154,30 +146,28 @@ We used AI coding tools (Claude Code, Codex) during development. The split below
 | Why not a replacement for a white cane? | No stairs, curbs or drop-offs; no metric distance; a camera can miss things; prompts are not proof. It only adds information. |
 | Measured performance limitations? | ~1.8–2.1 s to the first spoken sentence; CPU ≈ 95%; free RAM down to 0.34 GB; isolated multi-second frame stalls not explained; on battery answers are ~10× slower. |
 | Why JPEG over HTTPS and not WebRTC? | We analyse ~2.5 frames/s anyway; each frame carries its time; the privacy blur runs per frame; one HTTPS stack serves Safari and iOS. It is a deviation we declare. |
-| Is the Lebanese dialect supported? | The language is detected and answered in Arabic, but Whisper Base transcribes Lebanese loosely; tested with synthetic voices only. |
+| Is the Lebanese dialect supported? | The language is detected and answered in Arabic, but Whisper Base transcribes Lebanese loosely (Arabic 3/9 in the fresh test). Whisper Small writes it better but, combined with Base on our 6 GB GPU, it slowed answers and confused the language, so it is optional. Tested with synthetic voices only. |
+| Why PP-OCRv5 and not PP-OCRv6? (Karim) | We must read Arabic, and the official PP-OCRv6 recognizes Chinese, English, Japanese and Latin-script languages, not Arabic. PP-OCRv5 mobile has official English, Latin and Arabic models, is 28 MB, runs on the CPU and was tested on the Mac and on Windows. We never benchmarked v6 or EasyOCR, so we claim no accuracy difference. The original reason for the choice was not written down. |
+| Why are Arabic room numbers wrong? (Karim) | PaddleOCR's Arabic model drops digits (0/16 rendered numbers exact). Qwen read 15/16 from the same images, so remembered Arabic signs are now read by Qwen from the stored image, with OCR only as a hint. |
 
 ## 12. Limitations to admit
 
-1. No metric distance; no stairs, curbs or drop-offs.
-2. About 4% of hard faces not fully covered; some false blurs (fans, round objects).
-3. Lebanese speech and Arabic OCR digits are weak; tested with synthetic voices, not real speakers.
-4. Qwen can hallucinate; prompts are not a verified safety filter.
-5. Transport is not one of the listed protocols.
-6. Native iPhone build of the latest branch and iPhone audio fixes not verified on a device.
-7. No user study and no formal feedback yet. Answer accuracy (71.4%) was measured only on public photos with synthetic voices; historical memory scored 1/6 in that test.
-8. The laptop is at its RAM and CPU limit.
+1. Latest independent answer accuracy 71.4% (below our 90% target); the two safety/uncertainty answers in that test were not appropriate (a caveat rule was added afterwards, not re-tested).
+2. Lebanese Arabic speech is often misheard; tests used synthetic voices, not real speakers.
+3. Arabic OCR drops digits; Qwen reads remembered Arabic signs instead, but digits can still be lost.
+4. Historical memory is still the weakest question type (2/6 in the fresh test).
+5. Memory pressure on the 16 GB laptop causes 10–40 s delays; close other programs before a demo.
+6. No metric distance; no stairs, curbs or drop-offs. About 4% of hard faces not fully covered.
+7. Transport is not one of the listed protocols (JPEG over HTTPS).
+8. No user study; the latest iPhone build not verified on a device; nothing measured on the Mac.
 
-## 13. Proposed presentation structure (about 12–15 minutes)
+## 13. Presentation structure (7 minutes, about 2 min 20 s each)
 
-Balanced so that each member speaks for about the same time.
+1. **Ahmad (2:20):** problem and safety rule (20 s), then the assistant: Whisper and language switching, Qwen and why local, text-to-speech, GPU budget, and the accuracy and speed results with their honest limits.
+2. **Mira (2:20):** image processing (Laplacian, CLAHE, dHash/Hamming/MAE, keyframes 567 → ~75, face blur), detection (YOLO26n vs RF-DETR) and the multimedia database (PostgreSQL, E5 vs CLIP, cosine, search results).
+3. **Karim (2:20):** the iOS and web apps, live streaming and pairing (HTTPS, JPEG instead of WebRTC), PaddleOCR and why PP-OCRv5, the Arabic digit problem and how it is handled; then the transition to the live demo.
 
-1. **All:** problem, safety rule and requirements (1–2 min).
-2. **Karim:** how the user uses the system: the iOS app and web app, communication and pairing, the JPEG vs WebRTC deviation, OCR (3–4 min).
-3. **Mira:** image processing (Laplacian, CLAHE, dHash/Hamming/MAE, keyframes, face blur, motion) and the multimedia database (PostgreSQL, E5, CLIP, cosine, search results) (3–4 min).
-4. **Ahmad:** the assistant: Whisper, language detection, Qwen, speech output, GPU management, speed and the 30-question accuracy test (3–4 min).
-5. **All:** limitations, lessons learned (1 min), then the live demo (3–4 min) and questions for each member.
-
-Source for the slides: `docs/FINAL_PROJECT_REPORT.docx`.
+All three: the live demo and questions. Source for the slides: `docs/FINAL_PROJECT_REPORT.docx`.
 
 ## 14. Safe demonstration sequence
 

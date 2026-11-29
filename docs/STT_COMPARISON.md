@@ -117,3 +117,58 @@ FastAPI package set unchanged before the later Qwen-ASR cleanup.
 The cross-model benchmark commands have been retired with the experiment. To
 repeat Whisper evaluation with the retained backend, follow
 [the speech evaluation plan](../backend/speech/EVALUATION.md).
+
+## 2026-11-29: Whisper Small writes, Base detects (automatic mode on the GPU)
+
+**Why.** After the memory fixes, misheard questions were the main cause of wrong answers in the 30-question test
+(`docs/evaluation/MEMORY_DIAGNOSIS.md`).
+
+**Was Whisper inconsistent?** No. The same audio bytes gave the same text every time: decoding is greedy at
+temperature 0. The differences between runs came from the test voice. Piper samples randomly, so each synthesis of
+the same sentence is different audio (3 of 3 different MD5 hashes in French and in Arabic). Whisper Base is sensitive
+to these small differences: "était" / "t'étais" / "t'es".
+
+**Development set.** 42 short synthetic questions: 16 French, 16 Lebanese Arabic, 10 English. They are not the
+evaluation questions. Laptop: i7-12650H, RTX 3060 Laptop 6 GB, Qwen resident. Word error rate after normalisation:
+
+| Decoder (language from Base's detection) | English | French | Lebanese Arabic | Time per question |
+|---|---|---|---|---|
+| Base, greedy (before) | 2.0% | 12.4% (9/16 exact) | 74.7% (1/16 exact) | 0.27–0.38 s |
+| Base, beam 5 | 2.0% | 14.4% | 57.7% | +0.4 s |
+| **Small, beam 5** | 2.0% | **4.6% (14/16 exact)** | **43.8% (5/16 exact)** | see below |
+
+Small cannot replace Base for **detection**: it labelled the user's consented English recording as Arabic (p = 0.82,
+`LOCAL_SPEECH.md`). Base and Small do not both fit next to Qwen in 6 GB of video memory: 160 MB would be left.
+Swapping them for every question took about 1.5 s.
+
+**Implemented as an opt-in mode** (`WOL_SPLIT_WHISPER=1`; `backend/speech/transcriber.py`, `_split_transcribe`):
+
+- Base runs on the **CPU** for language detection only. It agreed with Base on the GPU on 41/42 clips.
+- Small on the **GPU** writes the question in that language, with beam 5.
+- The existing language rules (`choose_language`) are applied unchanged.
+- While the CPU detects the language, Small already writes in the session's current language. When the guess is right, the two run at the same time.
+
+**Measured cost:**
+- transcription 0.6 s median when the language stays the same, 0.83 s when it changes on every question (Base alone: 0.27–0.38 s);
+- about 230 MB more RAM for the CPU detector.
+
+**Language decisions:** 168/168 correct, with and without the change (56 clips × 3 session languages: Lebanese, French,
+FLEURS Arabic and English).
+
+**When it does not apply:**
+- a CPU-only machine (e.g. a Mac): Base alone, as before, because Small on a CPU adds about 1.4 s;
+- an explicit language hint;
+- Small not fitting in video memory (the existing memory guard);
+- `WOL_SPLIT_WHISPER=0`.
+
+A failure falls back to Base alone and is reported in `speech_language_detection`.
+
+**Why it is off by default.** In the fresh 30-question evaluation (`docs/evaluation/FINAL_ACCURACY_EVALUATION.md`):
+- **Slower under load:** with the laptop short of memory, transcription took 1.6 s median.
+- **Wrong language:** Base on the CPU (int8) named three short Lebanese questions as Italian, while Base on the GPU, the default path, heard them as Arabic. Small then wrote them in French.
+
+Automatic mode therefore uses Base on the GPU, as before, and Small only when Arabic is selected explicitly. Afterwards, the default path heard a fresh synthesis of "شو في قدامي؟" as Arabic 5/5 times.
+
+**Limits:**
+- synthetic voices, not real speakers;
+- Lebanese Arabic is still often misheard (44% word error rate on this set).

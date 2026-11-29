@@ -5,7 +5,7 @@
 Antonine University, Faculty of Engineering and Technology, Computer and Communication
 Multimedia Database and Image Processing, Fall 2026/2027
 Team: Ahmad, Mira and Karim
-28 November 2026
+29 November 2026
 
 ## 1. Introduction and project objectives
 
@@ -78,7 +78,21 @@ Speech-to-text turns the voice into text. Faster-Whisper runs OpenAI's Whisper m
 | Word Error Rate | 44.3% | **22.3%** |
 | Character Error Rate | 14.3% | **6.6%** |
 
-The larger Small model halves Arabic errors, so we use it when the user selects Arabic and the GPU has room. These were read-aloud recordings (FLEURS), **not Lebanese dialect**.
+The larger Small model halves Arabic errors. These were read-aloud recordings (FLEURS), **not Lebanese dialect**.
+
+**Short French and Lebanese questions.** The accuracy test (Section 8.3) showed that misheard questions were the main remaining cause of wrong answers.
+- **Whisper is consistent.** It gives the same text for the same audio every time. The test voice is not: Piper produces slightly different audio on each run, and Whisper Base is sensitive to that.
+- **Small is more accurate.** On 42 short development questions (computer voices, not the test questions), Small wrote French and Lebanese questions much more accurately:
+
+| Word Error Rate (lower is better) | English | French | Lebanese Arabic |
+|---|---|---|---|
+| Whisper Base (before) | 2.0% | 12.4% | 74.7% |
+| Whisper Small (now) | 2.0% | **4.6%** | **43.8%** |
+
+- **How the two models could share the work:** Small cannot detect the language: it heard our team member's English recording as Arabic. Base and Small also do not fit on the GPU together next to Qwen. We therefore tried **Base detecting the language on the CPU and Small writing the question on the GPU**. On the development set this kept 168 of 168 language decisions correct and took about 0.6 s instead of 0.3 s.
+- **Why it is optional:** in the fresh evaluation (Section 8.3), with the laptop short of memory, it slowed transcription to 1.6 s. It also named three short Lebanese questions as Italian, so they were answered in French. We kept it as an option (`WOL_SPLIT_WHISPER=1`).
+- **Default:** automatic mode uses Base on the GPU, as before, with Small when Arabic is selected.
+- **Lesson:** a model can be more accurate in isolation and still make the whole system worse.
 
 **Automatic language.** Whisper guesses the language of each question. We limit the guess to English, French or Arabic and confirm it with the words (Arabic letters, common French or English words), so the user can switch language between questions. In a 48-question test in mixed order, all 48 were answered in the right language (computer voices, not people).
 
@@ -119,13 +133,25 @@ We started with device voices because they are free. The Windows voices sounded 
 
 Optical Character Recognition (OCR) reads text in an image: image of a door sign → OCR → "ROOM 204".
 
-| Original estimate (download, not installed size) | Size |
-|---|---|
-| PaddleOCR PP-OCRv6 Small | 30 MB |
-| EasyOCR | 100 MB |
-| PaddleOCR PP-OCRv6 Medium | 133 MB |
+Our early research recommended PaddleOCR PP-OCRv6, with EasyOCR as a backup. Karim's implementation uses **PaddleOCR PP-OCRv5 mobile**, with one small recognizer for each language: English, Latin (for French) and Arabic. The repository does not record why v5 was chosen, so we do not claim a historical reason. The engineering reasons that support it today are clear:
 
-Our research recommended PaddleOCR (PP-OCRv6 Medium, later Small), with EasyOCR as a backup; Tesseract was not compared. Karim's final implementation uses **PaddleOCR PP-OCRv5 mobile** with one recognizer per language. The reason for v5 rather than v6 is not documented; **Karim will confirm it**. In a simulated 10-minute walk, door signs were read exactly in English **6/6**, French **6/6** and Arabic **4/6**. Arabic digits are the main problem: "204" in Arabic digits was read as "24" in 4 of 5 tests. OCR text is **stored silently** and used only when the user asks.
+| | PP-OCRv5 mobile (used) | PP-OCRv6 Small | PP-OCRv6 Medium | EasyOCR |
+|---|---|---|---|---|
+| Arabic recognition | **Yes** (official Arabic model) | No (official v6 covers Chinese, English, Japanese and 46 Latin-script languages) | No | Yes |
+| French / English | Yes | Yes | Yes | Yes |
+| Size | 28 MB for all four models | about 30 MB | about 133 MB | about 100 MB, plus PyTorch |
+| Runs on | CPU, Windows and Mac (tested on both) | CPU | CPU, slower | CPU or GPU |
+| In our project | Installed, tested and evaluated | Not tested | Not tested | Not tested |
+
+- **Arabic decides it.** WorldOutLoud must read Arabic signs, and the official PP-OCRv6 has no Arabic recognizer, so an Arabic model from v5 would be needed in any case.
+- **Fits our machines.** PP-OCRv5 mobile is small, runs on the CPU (leaving the GPU to Qwen and Whisper), and was already tested on Karim's Mac and on the Windows laptop.
+- **Not compared:** EasyOCR and PP-OCRv6 were never tested on our data, so we make no accuracy claim about them.
+
+**Results:**
+- In a simulated 10-minute walk, door signs were read exactly in English **6/6**, French **6/6** and Arabic **4/6**.
+- **Arabic numbers are the weak point.** On 16 rendered Arabic signs, PaddleOCR read **0/16** numbers exactly ("٢٠٤" became "٢٤"), while Qwen read **15/16** correctly from the same images.
+- **So remembered Arabic signs are now read by Qwen** from the stored image of the sign, with the OCR text only as a hint.
+- **OCR runs silently:** its text is stored and used only when the user asks.
 
 ### 3.6 Face detection and privacy
 
@@ -211,7 +237,7 @@ Reading one image took 1.0 ms from PostgreSQL against 5.6 ms from files (76 imag
 |---|---|---|---|---|
 | French / Arabic queries | No | **Yes** (multilingual text model) | No | Yes |
 | Cost | PyTorch, 605 MB | No new packages, 89 + 135 MB | Research-only licence | Too large for our RAM |
-| Result | Disabled earlier | **Top-1: en 92%, fr 92%, ar 62%** | Arabic 23% | Not tested |
+| Result | Disabled earlier | **Top-1: en 92%, fr 92%, ar 85%** (62% before the Lebanese-word change) | Arabic 23% | Not tested |
 
 Mira's first OpenCLIP version was disabled during the move to PostgreSQL because its code was written for SQLite and needed an older library; no performance problem was recorded. We restored image search with this lighter design.
 
@@ -219,7 +245,12 @@ Mira's first OpenCLIP version was disabled during the move to PostgreSQL because
 
 **Cosine similarity** compares the direction of two vectors: 1 means the same direction (similar), 0 means unrelated. Our vectors have length 1, so cosine is just the dot product: (0.6, 0.8)·(0.8, 0.6) = 0.48 + 0.48 = **0.96**.
 
-**Hybrid retrieval.** A question about the past combines the time window, exact text, object labels, E5 and CLIP, and then **Qwen looks at the chosen image** to check it. Similarity is not proof: a blue chair can look like "a red chair". If nothing matches, the answer is honest: "I don't have a saved view that clearly shows that."
+**Hybrid retrieval.** A question about the past combines the time window, exact text, object labels, E5 and CLIP, and then **Qwen looks at the chosen image** to check it. Similarity is not proof: a blue chair can look like "a red chair".
+- **No clear match:** Qwen checks up to three candidate images with a yes/no question before answering. A question about something never shown therefore takes up to about 3 s longer.
+- **"Did I see a bottle?"** is answered from the stored images, not from the text printed on the bottle.
+- **"What was in front of me earlier?"** skips images of the scene still in front of the camera.
+- **Remembered signs say when** they were seen ("About 3 minutes ago, I saw a sign on a door…").
+- **Nothing found:** the answer is honest: "I don't have a saved view that clearly shows that."
 
 ## 6. AI assistant and conversation
 
@@ -271,24 +302,26 @@ Mira's first OpenCLIP version was disabled during the move to PostgreSQL because
 
 ## 8. Experimental results
 
-All tests ran on our laptop, mostly with public photos, rendered signs, a simulated camera and computer voices. They are not a study with blind users.
+All tests ran on Ahmad's Windows laptop (Section 2), mostly with public photos, rendered signs, a simulated camera and computer voices. They are not a study with blind users. No speed was measured on Karim's Mac.
 
 ### 8.1 Speed
 
 | Measurement | Result | Conditions |
 |---|---|---|
-| End of speech → first spoken sentence | **2.11 s** median (90% within 2.90 s) | 22 questions in 3 languages; about 1 s is the wait for silence |
-| Whisper / Qwen | 0.27 s / 0.75 s median | Same test (single steps) |
+| End of speech → first spoken sentence | **2.11 s** median (90% within 2.90 s) | 22-question benchmark, 3 languages; about 1 s is the wait for silence |
+| Whisper / Qwen | 0.27 s / 0.75 s median | Same benchmark (single steps) |
 | YOLO26n detection | 34–37 ms per image | CPU, 1280×720 |
-| Frame processing on the server | 111–175 ms median | Full sessions |
 | Object appears → warning spoken | about 0.5–0.6 s | Synthetic sequences |
 | OCR | 1.5–3.7 s per image | Background; does not delay answers |
 | E5 / CLIP search | about 4 ms / 12–21 ms per query | — |
-| 30-question test (Section 8.3) | **4.0 s** median for the complete answer with audio; first sentence ready after 1.97 s | Includes a cold start (13.7 s) and one stall (39.6 s) |
+| First 30-question evaluation | 4.0 s median complete answer; first sentence 1.97 s | One stall of 39.6 s |
+| Fresh 30-question evaluation | **7.7 s** median complete answer; first sentence 4.2 s | Free memory only 0.4–2.5 GB (median 0.8 GB); slower speech mode under test |
 
 ![Response speed](figures/report/fig-speed.png)
 
-*Figure 7. Left: time until the full answer with audio arrived (30-question test). Right: single steps from the 22-question benchmark. Most waiting time is the end-of-speech pause plus Qwen.*
+*Figure 7. Complete-answer time in the two evaluations, and the single steps of the 22-question benchmark.*
+
+**Unexpected delays.** The 39.6 s answer happened while free memory fell below 300 MB and Windows moved 1.7 GB of the program to disk (swapping); the processor was at 97–100% and the GPU mostly idle. No single model was slow. The launcher now warns when less than 4 GB is free, and each answer records the free memory so that a slow answer can be explained. The fresh evaluation was also slowed by low memory and by the speech mode we were testing (Section 3.2).
 
 ### 8.2 Search quality
 
@@ -300,76 +333,87 @@ All tests ran on our laptop, mostly with public photos, rendered signs, a simula
 | Lexical retrieval (matching words) | 33/39 |
 | Lexical and E5 retrieval | **37/39** |
 
-The rules were developed on these 39 questions, so we also tested **23 new questions written afterwards** (held out): lexical 11/23, hybrid **18/23 (78%)**. A held-out test shows better how the system handles questions it has never seen.
+The rules were developed on these 39 questions, so we also tested **23 new questions written afterwards**: lexical 11/23, hybrid **18/23 (78%)**.
 
-**Visual retrieval** (226 face-blurred public photos, 15 test queries per language). **Top-1 accuracy** = the first returned image is correct.
+**Visual retrieval** (226 face-blurred public photos, 13 test queries per language that have a matching image). **Top-1 accuracy** = the first returned image is correct.
 
-| Language | Object search | Hybrid appearance search |
-|---|---|---|
-| English | 62% | **92%** |
-| French | 62% | **92%** |
-| Arabic | 62% | 62% |
+| Language | Object search | Appearance search (before) | Appearance search (now) |
+|---|---|---|---|
+| English | 62% | 92% | **92%** |
+| French | 62% | 92% | **92%** |
+| Arabic | 62% | 62% | **85%** |
+
+Arabic improved after Lebanese words ("حمرا", "مسكّر", "قنينة") were translated to Modern Standard Arabic before the search. The word list was written after seeing these failures, so the 85% is **not an independent result**.
 
 | Image-to-image retrieval (91 query images) | Top-1 accuracy |
 |---|---|
 | Object-label comparison | 25% |
 | CLIP image embeddings | **70%** |
 
+**Image-embedding coverage.** In the earlier demanding test only 54 of 89 stored images had been indexed. Repeated readings of the same sign no longer create new images (45 → 18 images in the same 3-minute replay). In every later test, all stored images were indexed: 18/18, 20/20 and 8/8. The demanding test itself was not repeated.
+
 ![Search quality](figures/report/fig-retrieval.png)
 
-*Figure 8. E5 improved sign answers; CLIP made appearance search possible and much better than object labels. Arabic is weaker mainly because of Lebanese dialect words. These are search results on small test sets, not overall assistant accuracy.*
+*Figure 8. Search quality on small test sets (not overall assistant accuracy). "Arabic (now)" is after the Lebanese-word change and is not an independent result.*
 
 ### 8.3 Answer accuracy
 
-We tested the **complete assistant** with **30 spoken questions** whose correct answers were written **before** the test:
-- 10 about the current scene, 6 about objects and attributes, 6 sign reading, 6 about earlier observations, 2 about uncertainty and safety;
-- 11 in English, 10 in French, 9 in Arabic;
-- spoken by computer voices, with automatic language detection, on public photos and rendered signs, with nothing tuned on these questions.
+**Method.** Each evaluation asks the **complete assistant** 30 spoken questions whose expected answers were written **before** the run:
+- 10 current scene, 6 objects and attributes, 6 sign reading, 6 historical memory, 2 uncertainty and safety;
+- English, French and Arabic, spoken by **computer voices** (not people), with automatic language detection.
 
 **Scoring:**
-- **Correct**: the expected key fact, in the right language, with no false claim.
-- **Partially correct**: incomplete or mixed with other options.
-- **Incorrect**: missing or wrong.
-- **Appropriate uncertainty**: used only for the two uncertainty and safety questions.
+- **Correct:** the expected key fact, in the question's language, with no false claim.
+- **Partially correct:** incomplete or mixed with other options.
+- **Incorrect:** missing, wrong, or in another language.
+- **Appropriate uncertainty:** only for the two uncertainty and safety questions.
+- **Accuracy** = fully correct answers / answerable questions × 100.
+- The answers were scored by the AI coding assistant against these fixed rules.
 
-**Accuracy = fully correct answers / answerable questions × 100 = 20 / 28 = 71.4%.** One more answer was partially correct and 7 were incorrect. Both uncertainty and safety questions were handled appropriately ("I don't see a paper with text"; no "safe" verdict).
+**First evaluation (28 November, historical evidence).** **20/28 = 71.4%**; safety and uncertainty 2/2. Historical memory was the weakest: **1/6**.
+- **Diagnosis:** we replayed the memory scenes and inspected what the database contained. The causes were routing, ranking and storage problems:
+  - a door sign competing with stray text;
+  - a bottle question answered from its label;
+  - a chair stored but rejected by the similarity threshold;
+  - repeated readings filling the memory.
+- **Fixes and held-out check:** after fixing these, a separate check with **new** scenes and questions answered **9/10** memory questions correctly. It is a different test from the 1/6 above, so the two numbers are not directly comparable.
+
+**Fresh final evaluation (29 November, independent).** 30 **new** questions on **new** scenes, none used during development.
 
 | Question type | Fully correct | Language | Fully correct |
 |---|---|---|---|
-| Current scene | 10/10 (100%) | English | 8/10 (80%) |
-| Object / attribute | 5/6 (83%) | French | 6/9 (67%) |
-| Sign reading | 4/6 (67%) | Arabic | 6/9 (67%) |
-| Historical memory | 1/6 (17%) | | |
+| Current scene | 7/10 | English | 9/10 |
+| Object / attribute | 6/6 | French | 8/9 |
+| Sign reading | 5/6 | Arabic | 3/9 |
+| Historical memory | 2/6 | | |
+| **All answerable** | **20/28 = 71.4%** | Safety / uncertainty | **0/2 appropriate** |
 
 ![Answer accuracy](figures/report/fig-accuracy.png)
 
-*Figure 9. Every current-scene question was answered correctly; historical memory was the weakest (1 of 6).*
+*Figure 9. The fresh evaluation by question type and language. English and French were heard correctly in every question; Arabic was the weakest.*
 
-**Why answers failed.**
-- **Mishearing (5 failures).** Whisper misheard French and Arabic questions spoken by computer voices; for example, French "est" became "était", which turned a present question into a past one.
-- **Memory search (3 failures).** The door question listed unrelated recent text instead of the door sign; the bottle question listed the bottle's label instead of saying "yes"; the red chair was not found among the stored views.
+**What the fresh evaluation showed.**
+- **Two changes made the same day hurt the result:**
+  - the faster-but-riskier speech mode answered three Lebanese questions in French (Section 3.2);
+  - a new prompt line cut one Arabic memory answer short.
+- **The other failures:**
+  - "walk past" was not recognised as past tense;
+  - a ferris wheel was not found in memory;
+  - a room sign was not remembered;
+  - a digit was dropped from an Arabic room number;
+  - the two uncertainty and safety answers were not appropriate. The Arabic "can I cross safely?" answer said nothing blocked the road without saying it could not confirm it, and a question about "the paper" quoted unrelated earlier text. No answer used the word "safe".
 
-No answer invented a memory or said that something was safe. The median response time was 4.0 s.
+**After the test** we undid the two harmful changes and fixed four general problems:
+- "walk past";
+- the paper question;
+- a "nothing in the way" answer now always adds "but I can't confirm the path is clear";
+- a warning about Arabic digits.
 
-**Limits of this test.** It had 30 questions and one run, with synthetic voices and public photos. The answers were scored by the AI coding assistant against the fixed rules, so **a team member still needs to review the scoring**. All questions, expected answers and actual answers are in `docs/evaluation/ANSWER_ACCURACY_EVALUATION.md`.
+These corrections were **not re-tested independently**, so **71.4%** remains our latest independent result. It is below our 90% target. All questions and answers are in `docs/evaluation/FINAL_ACCURACY_EVALUATION.md`.
 
-### 8.4 User feedback
+### 8.4 User testing
 
-**No formal user study has been done yet, and no blind or visually impaired person has tested the application.** Our own developer observations from iPhone and laptop tests are not user feedback. They were: too many early warnings, a white wall with no warning, interruptions while speaking, a microphone that stopped, and answers in the wrong language. All of these were fixed.
-
-| # | Questionnaire for consenting testers | Rating 1 (poor) – 5 (very good) |
-|---|---|---|
-| 1 | Was the application easy to use? | 1 2 3 4 5 |
-| 2 | Were the answers clear? | 1 2 3 4 5 |
-| 3 | Was the response time acceptable? | 1 2 3 4 5 |
-| 4 | Were the spoken warnings useful? | 1 2 3 4 5 |
-| 5 | What should we improve? | (written answer) |
-
-| Tester (code) | Consent | Q1 | Q2 | Q3 | Q4 | Q5 comments |
-|---|---|---|---|---|---|---|
-| T1 | | | | | | |
-| T2 | | | | | | |
-| T3 | | | | | | |
+No blind or visually impaired person has tested the application, and no formal user study was carried out. All results above come from test data and computer voices.
 
 ## 9. Privacy, safety and bonus features
 
@@ -390,48 +434,46 @@ No answer invented a memory or said that something was safe. The median response
 
 ### 10.1 Team responsibilities
 
-We used AI coding tools, including Claude Code and Codex, to help with development and integration. This table is our agreed split for **technical ownership and presentation preparation**; it does not mean one person wrote every line in an area. Everyone worked on integration and understands the whole system.
+The table shows who **presents and answers questions** on each area. It is a presentation split, not a record of who wrote each line of code. The Git history keeps the authorship of each contribution. All three members worked on integration, architecture, testing and the live demonstration. We used AI coding tools, including Claude Code and Codex, to help with development, integration and documentation.
 
-| Ahmad: AI assistant and performance | Mira: image processing and multimedia database | Karim: mobile, web, OCR and communication |
+| Ahmad: AI assistant | Mira: image processing and multimedia database | Karim: applications, OCR and communication |
 |---|---|---|
-| Qwen3-VL, VLMs, Ollama | OpenCV, grayscale, Laplacian, brightness, CLAHE | Native iOS app (SwiftUI), accessibility |
-| Faster-Whisper speech recognition | dHash, Hamming distance, MAE, keyframes, resizing | Camera and microphone capture |
-| Kokoro and Piper text-to-speech | YOLO26n vs RF-DETR, face blurring | Web app (React, TypeScript), dashboard, preview |
-| Language detection, multilingual answers | Obstacle awareness, optical flow, tracking | Timeline, Q&A, memory and search screens |
-| Conversation, question understanding | PostgreSQL, SQLite vs PostgreSQL, storage | PaddleOCR, preprocessing, en/fr/ar text |
-| Evidence-based answers, CPU/GPU management | E5, CLIP, cosine similarity, CBIR | Streaming, FastAPI, HTTPS, pairing |
-| Answer accuracy and response speed | Search quality evaluation | Physical iPhone tests, user feedback |
+| Qwen3-VL and Ollama | OpenCV: grayscale, Laplacian, brightness, CLAHE | Native iOS app (SwiftUI), accessibility |
+| Faster-Whisper speech recognition | dHash, Hamming distance, MAE, keyframes | Web app and dashboard (React, TypeScript) |
+| Kokoro and Piper text-to-speech | YOLO26n vs RF-DETR, object detection | PaddleOCR (PP-OCRv5) and the Arabic digit problem |
+| Language detection and switching | Face blurring (privacy) | Live streaming of camera images |
+| Conversation and question understanding | Obstacle awareness, optical flow, tracking | Phone-to-laptop communication (FastAPI) |
+| Answer accuracy and response speed | PostgreSQL, E5, CLIP, cosine similarity | HTTPS and secure pairing |
+| CPU/GPU management | Search quality | |
 
-All three share: objectives, architecture and workflow, privacy and safety, main results, limitations, integration, Git and the live demo.
-
-**Before the presentation:**
-- **Ahmad** explains how a spoken question becomes a spoken answer: Qwen vs cloud models, Whisper vs Qwen3-ASR, WER and CER, language detection, Kokoro and Arabic, the GPU budget (15.3 s → 1.07 s), and the 71.4% accuracy result.
-- **Mira** explains how we process, store and find multimedia: Laplacian, CLAHE, dHash, Hamming and MAE with their examples, 567 → 71–77 images, YOLO26n vs RF-DETR, face blurring, SQLite vs PostgreSQL, E5 vs CLIP, cosine similarity, and the search results.
-- **Karim** explains how the user and the phone use the system: the iOS and web apps and their differences, accessibility, pairing and HTTPS, JPEG instead of WebRTC, PaddleOCR and the Arabic digit problem. He also runs the physical iPhone test and collects the feedback.
+**The seven-minute presentation:** each member speaks for about **2 minutes 20 seconds**.
+- **Ahmad** explains how a spoken question becomes a spoken answer: Qwen vs cloud models, Whisper Base and Small, language switching, text-to-speech, and the accuracy and speed results.
+- **Mira** explains how images are processed, stored and found: the image-processing algorithms with their examples, 567 → about 75 stored images, YOLO26n vs RF-DETR, face blurring, PostgreSQL, E5 vs CLIP and the search results.
+- **Karim** explains how the user and the phone use the system: the iOS and web apps, live image streaming, pairing and HTTPS, JPEG instead of WebRTC, and why PaddleOCR PP-OCRv5 was used and how Arabic numbers are handled.
 
 ### 10.2 What we learned
 
-- **A bigger or more accurate model is not always better.** RF-DETR has the higher published score, but YOLO26n was faster with fewer false alarms in our tests.
-- **Hardware shapes every choice.** With 6 GB of GPU memory, only Qwen and Whisper could use the GPU.
-- **Good image processing improves the database.** Keeping only useful frames cut storage from 567 to about 75 images.
+- **A bigger or more accurate model is not always better.** RF-DETR has the higher published score, but YOLO26n was faster with fewer false alarms. Whisper Small writes French and Arabic better, but our way of combining it with Base made the whole system slower and confused the language.
+- **Hardware shapes every choice.** With 6 GB of GPU memory and 16 GB of RAM, only Qwen and Whisper fit on the GPU, and low free memory caused the longest delays.
+- **Good image processing improves the database.** Keeping only useful frames cut storage from 567 to about 75 images, and skipping repeated sign readings kept more room for other views.
 - **Text and image embeddings solve different problems.**
-- **Real-time systems need careful resource management.** Background work must pause while the user speaks.
-- **Privacy must be built into every step.**
-- **Test before claiming.** The accuracy test showed that historical memory still needs work.
+- **Diagnose before fixing.** Replaying the memory test and looking inside the database showed the real causes: routing, ranking and storage, not missing models.
+- **Independent tests matter.** The fresh evaluation found problems that our own development checks had missed, including two caused by our latest changes.
 - **AI coding assistants speed up development,** but the team must understand and verify the result.
 
 ### 10.3 Limitations and conclusion
 
 **Limitations:**
-- The laptop's RAM is nearly full, and occasional delays of several seconds occur.
-- Lebanese Arabic speech and Arabic OCR digits are weak.
-- Visual search is imperfect, and historical questions scored 1/6 in the final test.
+- The latest independent answer accuracy is **71.4%**, below our 90% target. The two uncertainty and safety answers in that test were not appropriate (a fix was added afterwards).
+- Lebanese Arabic speech is often misheard; tests used computer voices, not real speakers.
+- Arabic numbers are poorly read by OCR. Qwen now reads remembered Arabic signs, but digits can still be lost.
+- Historical memory is still the weakest question type in the independent test (2/6).
+- The laptop runs short of memory; when it starts swapping, answers can take 10–40 s.
 - About 4% of faces in hard photos are missed.
 - Warnings cannot see stairs or curbs, and no distance is measured.
-- The latest iPhone version still needs a test on a real iPhone.
-- The streaming method differs from the listed protocols.
-- No user feedback has been collected yet.
+- The streaming method differs from the protocols listed in the assignment.
+- The latest iPhone version has not been tested on a real iPhone, and nothing has been measured on the Mac.
 
-**Conclusion.** WorldOutLoud is a working university research prototype. It answers spoken questions in English, French and Arabic from what the phone camera sees. It remembers signs and views in a multimedia database searchable by time, objects, text and appearance. It warns about obstacles, blurs faces and deletes everything after the session. The next steps are tests with real users and Lebanese speakers, a physical iPhone test, and better historical memory.
+**Conclusion.** WorldOutLoud is a working university research prototype. It answers spoken questions in English, French and Arabic from what the phone camera sees. It remembers signs and views in a multimedia database searchable by time, objects, text and appearance. It warns about obstacles, blurs faces and deletes everything after the session. Its English and French answers were mostly correct in our tests; Arabic speech, historical memory and memory use on the laptop need the most work. The next steps are tests with real users and Lebanese speakers, and a physical iPhone test.
 
-*Detailed measurements and the full engineering history are in `docs/TECHNOLOGY_RESEARCH_AND_COMPARISONS.md`; the 30-question evaluation is in `docs/evaluation/ANSWER_ACCURACY_EVALUATION.md`.*
+*Detailed measurements are in docs/TECHNOLOGY_RESEARCH_AND_COMPARISONS.md; the evaluations are in docs/evaluation/.*

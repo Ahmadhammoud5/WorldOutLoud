@@ -719,3 +719,23 @@ Synthetic voices only, not real speakers; Whisper was ≥ 0.83 sure on every que
 **Setting.** *Detect my spoken language automatically* is off by default (web and iPhone). Off, every question is
 transcribed in the selected language: a French question with English selected is heard and answered as English.
 Switching languages between questions needs it on.
+
+## 17. The 39.6 s answer and frame stalls: memory pressure (2026-11-29)
+
+**What happened.** The resource sampler (one row every 0.5–1 s) during the 30-question test recorded the 39.6 s answer, question 10. During questions 9–11:
+
+- free RAM fell to **280–900 MB**;
+- swap use grew by about **1.7 GB**;
+- the backend's resident memory dropped from 1.9 to 1.1 GB, meaning Windows paged it out;
+- the CPU stayed at **97–100%** and the GPU was mostly idle.
+
+Only 2.3 GB was free when the run started, with other desktop programs open. The evaluation client itself was also synthesising voices and encoding frames on the same laptop. No single model was slow: the time went to paging. The earlier 11–13 s frame stalls (`VISUAL_EMBEDDINGS.md`) were also measured under low free memory. They were not reproduced in isolation.
+
+**Changes:**
+- **Launcher warning:** the launcher now warns when less than 4 GB is free.
+- **New diagnostic field:** every answer reports `memory_free_mb`, so a slow answer can be matched with memory pressure.
+- **Less storage work:** repeated OCR readings no longer store new frames (45 → 18 views in a 3-minute replay), so OCR, embedding and database work per walk is lower.
+
+**Not changed:** the models and their placement.
+
+**Recommendation for demonstrations:** close large programs and keep at least 4 GB free.

@@ -124,3 +124,23 @@ Stored views for the same 3-minute session: **45 before, 18 after** (15 with tex
 - **"What was in front of me earlier?" with no time uses the newest stored view.** That view can be the scene still in front of the user.
 - **No locations:** the system says when something was seen, never where in a building.
 - **OCR variants of one text are not always merged** ("IBB", "iBB F/", "O F/O"). They are grouped at answer time, but each variant can still store one view.
+
+## 6. Follow-up fixes (29 November, later)
+
+**"What was in front of me earlier?"**
+- **Before:** it was answered from the newest stored view, which could be the scene still in front of the camera.
+- **Now:** the stored views are compared with the live view, newest first, using the frame selector's own scene test (a 9×8 gradient hash). Views of the current scene are skipped, so the answer comes from the last *different* scene.
+- **Timing (reverted):** a prompt line asking Qwen to begin each stored-view answer with the time was tried. In the fresh evaluation it made one Arabic answer consist of the time alone, so it was removed. Sign-memory answers still state when the sign was seen.
+- **Code:** `service.before_current_scene`, `memory.earlier_view_question`.
+
+**Arabic numbers on remembered signs**
+- **The problem:** PaddleOCR's Arabic recogniser drops digits. On 16 rendered signs (8 texts × 2 sizes) it read **0/16** numbers exactly: "٢٠٤" → "٢٤", "٣١٠" → "٣", "١٢٠" and Western "204" lost. Enlarging the line 2× or 3× did not help.
+- **Qwen does better:** on the same images, Qwen read **15/16** numbers exactly.
+- **The fix:** a remembered sign with Arabic writing is now read by Qwen from the sign's **stored image**. The OCR text is given only as an untrusted hint, with the instruction never to add a digit that is not visible.
+- **Unchanged:** English and French signs keep the exact OCR quote, which is reliable for them.
+
+**Lebanese words in appearance search**
+- **The problem:** the multilingual CLIP text encoder matches Modern Standard Arabic better than Lebanese words.
+- **The fix:** 40 common Lebanese words for colours, states and objects are mapped to MSA before encoding (`memory.lebanese_to_msa`): حمرا → حمراء, مسكّر → مغلق, قنينة → زجاجة, فاضية → فارغة, لابتوب → حاسوب محمول. Negation such as "مش" is kept.
+- **Result:** Arabic question-form test queries, first result correct, rose from 61.5% to **84.6%** (8 → 11/13), and the correct view was in the top 3 for 100%. English and French are unchanged (92.3%).
+- **Caveat:** the word list was written after seeing that split's failures, so this result is **not independent**. The fresh 30-question evaluation is the independent check.
