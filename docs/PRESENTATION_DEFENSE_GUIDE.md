@@ -85,6 +85,11 @@ This is who **presents and answers questions** on each area, not who wrote each 
 - **First 30-question evaluation (28 Nov):** 20/28 = 71.4%; historical memory 1/6 → diagnosed (routing, ranking, storage) and fixed; a held-out memory check with new questions then gave 9/10 (different test, not directly comparable).
 - **Fresh independent evaluation (29 Nov, 30 new questions):** **20/28 = 71.4%** fully correct; safety/uncertainty **0/2** appropriate; current 7/10, objects 6/6, signs 5/6, memory 2/6; English 9/10, French 8/9, Arabic 3/9. Median 7.7 s complete answer (laptop short of memory). Two same-day changes caused 4 failures and were undone afterwards; four small fixes followed, not re-tested independently (`docs/evaluation/FINAL_ACCURACY_EVALUATION.md`).
 - Stored views in a 3-minute replay: 45 → 18 after skipping repeated sign readings; all stored views indexed in later tests.
+- **Final independent memory test (29 Nov, 18 questions + 3 never shown):** written (memory only) **13/18 = 72%**, spoken **12/18 = 67%**. English 6/6 in both; Arabic weakest. Never-shown objects: 3/3 and 2/3 appropriate, with no false sightings. Below our 85% target (`docs/evaluation/MEMORY_FINAL_EVALUATION.md`).
+- **How memory answers (one sentence each):**
+  - **Mira:** each stored image keeps its time, YOLO objects, OCR text and a CLIP vector. A new scene or a new object is stored after 6 s instead of 20 s, and repeated views are skipped.
+  - **Ahmad:** the question is classified (past or present; object, colour, sign, time). The right search runs, and Qwen checks up to 3 candidates from different scenes before answering.
+  - **Karim:** signs come from PaddleOCR. OCR reads one language per session, so an Arabic sign seen in an English session is stored as an image but its text is not read.
 - The 39.6 s answer: free RAM < 300 MB and 1.7 GB swapped (memory pressure, not one slow model).
 
 ## 8. Image-processing algorithms (course)

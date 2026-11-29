@@ -187,7 +187,12 @@ At 30 frames per second a camera produces **1,800 frames per minute**, mostly ne
 
 **Duplicate detection.** A **difference hash (dHash)** shrinks the frame to 9×8 gray pixels and writes 1 where a pixel is brighter than its right neighbour, giving a 64-bit fingerprint. The **Hamming distance** counts the bits that differ: 1011 and 1001 differ in 1 bit. The **Mean Absolute Error (MAE)** is the average pixel difference of two 32×32 thumbnails; it catches lighting changes that dHash ignores. A frame is a duplicate when Hamming ≤ 4 and MAE ≤ 8.
 
-**Keyframe selection.** A frame is stored only if it is sharp, bright enough and not a duplicate, **and** useful: OCR found text, or 20 seconds have passed since the last stored view.
+**Keyframe selection.** A frame is stored only if it is sharp, bright enough and not a duplicate, **and** useful. It is useful in three cases:
+- OCR found new text;
+- it shows a new kind of object or a clearly different scene (at least 6 s after the last stored view);
+- 20 seconds have passed since the last stored view.
+
+A sign read again while the camera stays on it updates the time of that sign but stores no new image.
 
 ![Storage before and after](figures/report/fig-storage.png)
 
@@ -245,8 +250,17 @@ Mira's first OpenCLIP version was disabled during the move to PostgreSQL because
 
 **Cosine similarity** compares the direction of two vectors: 1 means the same direction (similar), 0 means unrelated. Our vectors have length 1, so cosine is just the dot product: (0.6, 0.8)·(0.8, 0.6) = 0.48 + 0.48 = **0.96**.
 
-**Hybrid retrieval.** A question about the past combines the time window, exact text, object labels, E5 and CLIP, and then **Qwen looks at the chosen image** to check it. Similarity is not proof: a blue chair can look like "a red chair".
-- **No clear match:** Qwen checks up to three candidate images with a yes/no question before answering. A question about something never shown therefore takes up to about 3 s longer.
+**How a question about the past is answered.**
+1. The question is recognised as being about the past ("did I see", "was", « j'ai vu », «شفت»…).
+2. The search method is chosen to fit the question:
+   - "What was written…?" uses OCR text and E5;
+   - "Did I see / what colour / what was next to…?" uses YOLO labels and CLIP;
+   - "two minutes ago" uses capture times.
+3. The candidates are ranked. For signs, a room sign on a door outranks stray text.
+4. Qwen looks at the chosen stored image and answers.
+
+Similarity is not proof: a blue chair can look like "a red chair".
+- **No clear match:** Qwen checks up to three candidate images **from different scenes** with a yes/no question before answering. A question about something never shown therefore takes up to about 3 s longer.
 - **"Did I see a bottle?"** is answered from the stored images, not from the text printed on the bottle.
 - **"What was in front of me earlier?"** skips images of the scene still in front of the camera.
 - **Remembered signs say when** they were seen ("About 3 minutes ago, I saw a sign on a door…").
@@ -411,7 +425,34 @@ Arabic improved after Lebanese words ("حمرا", "مسكّر", "قنينة") we
 
 These corrections were **not re-tested independently**, so **71.4%** remains our latest independent result. It is below our 90% target. All questions and answers are in `docs/evaluation/FINAL_ACCURACY_EVALUATION.md`.
 
-### 8.4 User testing
+### 8.4 Historical memory
+
+Historical memory was measured several times. The tests differ, so their numbers must not be compared as if they used the same questions:
+
+| Test | Type | Questions | Historical memory |
+|---|---|---|---|
+| First evaluation (28 Nov) | Independent, spoken | 6 | 1/6 |
+| Check after the first fixes | Development check, new scenes | 10 | 9/10 |
+| Fresh evaluation (29 Nov) | Independent, spoken | 6 | 2/6 |
+| **Final memory evaluation (29 Nov)**, written questions | **Independent, memory only** | 18 | **13/18 = 72%** |
+| **Final memory evaluation (29 Nov)**, spoken questions | **Independent, full assistant** | 18 | **12/18 = 67%** |
+
+**The final memory evaluation:**
+- **The walk:** eight new observations of 12–15 s each (two signs, a car, a bicycle, a bin, a chair, a laptop with a cup, open doors), then 40 s of another view.
+- **The questions:** 6 English, 6 French and 6 Arabic, plus 3 about things never shown.
+- **Two ways of asking:** each question was asked once in writing, without speech recognition, and once spoken.
+
+**What it shows:**
+- **English:** correct in every question (6/6 written and spoken).
+- **French:** 4/6 written, 5/6 spoken.
+- **Arabic:** 3/6 written and 1/6 spoken. Causes: a Lebanese past form, an Arabic sign that OCR did not read because OCR reads one language per session, and speech recognition.
+- **Things never shown:** handled honestly; no answer claimed to have seen them.
+- **Speed:** a median of 1.8 s per written question.
+- **Storage:** 18–19 stored images for the whole walk, every one with an image embedding.
+
+Our 85% target was **not reached**. Two small problems found in this test were fixed afterwards and were not re-tested. Details: `docs/evaluation/MEMORY_FINAL_EVALUATION.md`.
+
+### 8.5 User testing
 
 No blind or visually impaired person has tested the application, and no formal user study was carried out. All results above come from test data and computer voices.
 
@@ -467,7 +508,7 @@ The table shows who **presents and answers questions** on each area. It is a pre
 - The latest independent answer accuracy is **71.4%**, below our 90% target. The two uncertainty and safety answers in that test were not appropriate (a fix was added afterwards).
 - Lebanese Arabic speech is often misheard; tests used computer voices, not real speakers.
 - Arabic numbers are poorly read by OCR. Qwen now reads remembered Arabic signs, but digits can still be lost.
-- Historical memory is still the weakest question type in the independent test (2/6).
+- Historical memory: 72% with written questions and 67% spoken in the final independent memory test, below our 85% target; Arabic is the weakest language.
 - The laptop runs short of memory; when it starts swapping, answers can take 10–40 s.
 - About 4% of faces in hard photos are missed.
 - Warnings cannot see stairs or curbs, and no distance is measured.

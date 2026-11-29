@@ -144,3 +144,36 @@ Stored views for the same 3-minute session: **45 before, 18 after** (15 with tex
 - **The fix:** 40 common Lebanese words for colours, states and objects are mapped to MSA before encoding (`memory.lebanese_to_msa`): حمرا → حمراء, مسكّر → مغلق, قنينة → زجاجة, فاضية → فارغة, لابتوب → حاسوب محمول. Negation such as "مش" is kept.
 - **Result:** Arabic question-form test queries, first result correct, rose from 61.5% to **84.6%** (8 → 11/13), and the correct view was in the top 3 for 100%. English and French are unchanged (92.3%).
 - **Caveat:** the word list was written after seeing that split's failures, so this result is **not independent**. The fresh 30-question evaluation is the independent check.
+
+## 7. Why 9/10 in one check and 2/6 in the fresh evaluation (29 November, final)
+
+The six memory questions of the fresh evaluation were replayed: same scenes and timing, with each question asked once **written** (no Whisper) and once **spoken**.
+
+| # | Question | Written | Spoken | Cause |
+|---|---|---|---|---|
+| 23 | Which room did I walk past? | Listed two "signs" | Same | **Ranking:** "NEX-4110", read on a bicycle wheel, counted as a room sign. (In the fresh run, "walk past" was also not recognised as past tense; fixed earlier.) |
+| 24 | Est-ce que j'ai vu une grande roue ? | "Yes", but confirmed on the bicycle-wheel view | No saved view | **Retrieval:** all three checked candidates were views of the same scene, so the ferris wheel was never examined |
+| 25 | شفت صحن أكل؟ | Correct | Heard «كفت…», treated as a current question | **Speech recognition** (in the fresh run, also the reverted prompt line) |
+| 26 | Did I see a plant? | Correct | Correct | — |
+| 27 | Est-ce que j'ai vu des gens assis ? | Correct | Correct | — |
+| 28 | شو كان مكتوب عاللافتة؟ | Correct | Correct | In the fresh run the ROOM 409 sign had not been recorded |
+
+**Storage gap.** A new scene waited for the 20 s keyframe interval: the plant, shown for 22 s, was stored only at its 21st second.
+
+**Why the two numbers differ:**
+- **The 9/10 check** asked mostly "did I see X?" about COCO objects that YOLO and CLIP recognise well, in a session without competing text.
+- **The fresh evaluation** combined several weaknesses:
+  - a phrasing not yet supported ("walk past");
+  - a same-day prompt bug;
+  - Lebanese speech recognition;
+  - stray text competing with a door sign;
+  - candidate checks that did not cover different scenes;
+  - an OCR miss.
+- Both tests are small, so a few causes change the score a lot.
+
+**Fixes:**
+- **Door evidence:** a sign with a room word on a detected door outranks a short code read elsewhere (a candidate 2 points weaker is no rival).
+- **Different scenes:** Qwen's checks go to different scenes. A candidate whose stored CLIP image vector is very similar (cosine ≥ 0.9) to an already chosen one is skipped.
+- **Prompt storage:** a view with a new kind of object, or a different scene, is stored 6 s after the last view instead of 20 s. Repeated views of one scene are still skipped, and the 100-view limit, privacy and deletion are unchanged.
+
+The final independent check of these fixes is `MEMORY_FINAL_EVALUATION.md`.
