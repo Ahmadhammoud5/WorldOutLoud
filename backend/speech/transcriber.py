@@ -434,7 +434,17 @@ class SpeechTranscriber:
             language = None
             used = note = None
             detection = {}
-            if np.any(audio):
+            split = self._split_models() if np.any(audio) and allowed and not hint else None
+            if split is not None:
+                try:
+                    text, language, used = self._split_transcribe(audio, split, allowed, prior, detection)
+                except Exception as exc:   # e.g. a GPU runtime error: Base alone below (which can retry on the CPU)
+                    logger.warning("Split Whisper transcription failed (%s); using %s", type(exc).__name__, self.model_name)
+                    detection.clear(); detection["split_failed"] = type(exc).__name__
+                    split, text, language, used = None, "", None, None
+            if split is None and np.any(audio):
+                if allowed and not hint and self._split_wanted():
+                    detection["split_skipped"] = getattr(self, "_split_note", None)
                 if hint == "ar" and self.arabic is not None:
                     model, used, note = self._get_arabic_model()
                 else:
@@ -499,6 +509,81 @@ class SpeechTranscriber:
             detection=detection or None,
         )
 
+    # --- Automatic mode on the GPU: Base (CPU) detects the language, Small (GPU) writes the question ------------------
+    # Measured 2026-11-29 (docs/STT_COMPARISON.md, 42 short synthetic questions; RTX 3060 laptop, Qwen resident):
+    # Small writing in the detected language: French WER 12.4% -> 4.6%, Lebanese Arabic 75% -> 44%, English unchanged.
+    # Small cannot DETECT the language (it labelled the user's consented English recording as Arabic, p = 0.82,
+    # docs/LOCAL_SPEECH.md), so Base keeps that job, on the CPU (0.35 s; agreed with Base on the GPU on 41/42 clips)
+    # because Base and Small do not both fit next to Qwen in 6 GB of video memory, and swapping them per question
+    # cost ~1.5 s. Requires CUDA; a CPU-only machine (e.g. a Mac) keeps Base alone (Small on a CPU: ~1.4 s more).
+    # OPT-IN (WOL_SPLIT_WHISPER=1). In the fresh 30-question evaluation (2026-11-29, laptop under memory pressure) it
+    # made transcription 1.6 s median instead of ~0.3 s, and Base on the CPU (int8) named three short Lebanese questions
+    # Italian where Base on the GPU heard Arabic, so they were written and answered in French.
+    def _split_wanted(self) -> bool:
+        return (self.arabic is not None and os.environ.get("WOL_SPLIT_WHISPER", "0") == "1"
+                and whisper_device()[0] == "cuda" and _GPU_STATE["usable"])
+
+    def _get_detector(self) -> WhisperModel:
+        """Base on the CPU (int8), used only for language detection; kept loaded (~230 MB of RAM)."""
+        detector = getattr(self, "_detector", None)
+        if detector is None:
+            if not self._files_ready(self.model_path):
+                raise TranscriptionError(503, f"Local Whisper files are missing or incomplete in models/{self.model_name.removeprefix('faster-')}/.")
+            detector = self._detector = WhisperModel(str(self.model_path), device="cpu", compute_type="int8",
+                                                     cpu_threads=4, num_workers=1, local_files_only=True)
+        return detector
+
+    def _split_models(self):
+        """(detector, Small on the GPU, Small's name) or None (then Base alone; the reason is kept in _split_note)."""
+        self._split_note = None
+        if not self._split_wanted():
+            return None
+        small, name, note = self._get_arabic_model()
+        if note is not None or _device(small) != "cuda":
+            self._split_note = note or "small_not_on_gpu"
+            return None
+        try:
+            return self._get_detector(), small, name
+        except TranscriptionError:
+            raise
+        except Exception as exc:   # detector unavailable: Base alone, as before (reported)
+            logger.warning("Whisper language detector failed to load (%s)", type(exc).__name__)
+            self._split_note = "detector_failed"
+            return None
+
+    def _split_transcribe(self, audio, models, allowed, prior, detection):
+        detector, small, name = models
+
+        def write(language):
+            segments, _ = small.transcribe(audio, task="transcribe", language=language, beam_size=5, best_of=1,
+                                           temperature=0.0, condition_on_previous_text=False, vad_filter=False)
+            return " ".join(segment.text.strip() for segment in segments).strip()
+        # Detection (CPU) runs WHILE Small (GPU) writes in the session's current language, which follows the last clearly
+        # spoken question: usually the same language, so the two overlap (detection ~0.35 s, writing ~0.15 s).
+        guess = prior if prior in allowed else None
+        pool = getattr(self, "_detect_pool", None)
+        if pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            pool = self._detect_pool = ThreadPoolExecutor(1, thread_name_prefix="whisper-detect")
+        pending = pool.submit(detector.detect_language, audio)
+        try:
+            speculative = write(guess) if guess else None
+        finally:
+            detected, probability, probabilities = pending.result()
+        probabilities = dict(probabilities or [])
+        # The same rules as Base alone (choose_language): first without a transcript, then checked with Small's text.
+        first = choose_language(detected, probabilities, "", prior, allowed) or guess or allowed[0]
+        text = speculative if first == guess else write(first)
+        detection["speculative"] = first == guess
+        chosen = choose_language(detected, probabilities, text, prior, allowed) if text else first
+        detection.update(whisper=detected, whisper_probability=round(float(probability or 0), 3),
+                         supported={code: round(float(probabilities.get(code, 0.0)), 3) for code in allowed},
+                         prior=prior, chosen=chosen, redecoded=False, detector="base-cpu", writer=name)
+        if chosen and chosen != first:
+            text = write(chosen) or text
+            detection["redecoded"] = True
+        return text, (chosen if text else None), name
+
     def on_gpu(self) -> bool:
         return self._model is not None and _device(self._model) == "cuda"
 
@@ -546,8 +631,13 @@ class SpeechTranscriber:
         with self._lock:
             language = getattr(self, "wanted", language)
             try:
-                model = (self._get_arabic_model()[0] if language == "ar" and self.arabic is not None
-                         else self._get_model())
+                split = self._split_models()   # automatic mode on the GPU: Small writes, Base (CPU) detects
+                if split is not None:
+                    split[0].detect_language(silence)
+                    model = split[1]
+                else:
+                    model = (self._get_arabic_model()[0] if language == "ar" and self.arabic is not None
+                             else self._get_model())
                 list(model.transcribe(silence, beam_size=1, best_of=1, temperature=0.0,
                                       condition_on_previous_text=False, vad_filter=False)[0])
             except Exception as exc:  # the first real question reports any error itself

@@ -56,7 +56,7 @@ def normalized(text):
     return arabic_numbers_to_digits(text) if any('؀'<=c<='ۿ' for c in text) else text
 
 
-PAST=(r'\b(earlier|previous|previously|passed|remember|ago|was|were|did .{0,60}(say|see|read|pass|notice)|(have|had) (i|we|you) (seen|passed|noticed)|did\b.{0,40}\bsigns?|before (now|this|that|i|we))\b',
+PAST=(r'\b(earlier|previous|previously|passed|remember|ago|was|were|(walk|walked|went|go|gone|drove) past|did .{0,60}(say|see|read|pass|notice)|(have|had) (i|we|you) (seen|passed|noticed)|did\b.{0,40}\bsigns?|before (now|this|that|i|we))\b',
       # 2026-11-29: imperfect "étais/étaient" and inverted "ai-je vu", "suis-je passé", "y avait-il" were current questions.
       r'\b(avant|precedent|precedente|souviens|je suis passe|je viens de passer|auparavant|tout a l.heure|etait|etais|etaient|avais|avait|disait|indiquait|affichait|montrait|ai vu|as vu|avons vu|avez vu|avez.vous vu|as.tu vu|ai.je (vu|croise|apercu)|suis.je passe|y avait.il)\b',
       # MSA plus Levantine past forms ("كان مكتوب", "مرقنا" = we passed, "شفنا" = we saw).
@@ -589,6 +589,15 @@ def object_memory_question(question):
             and not _has(text, DOOR_WORDS) and not list_intent(question))
 
 
+def earlier_view_question(question):
+    """'What was in front of me earlier?' / 'Qu'est-ce qu'il y avait devant moi tout à l'heure ?' / 'شو كان قدامي من شوي؟':
+    a past question with no object, description, writing or time. It must be answered from an EARLIER scene, never from
+    the view still in front of the camera (service.recall skips stored views of the current scene)."""
+    return (historical_intent(question) and not visual_query(question) and not explicit_text(question)
+            and not query_labels(question) and time_window(_folded_question(question), 0.0) is None
+            and not list_intent(question))
+
+
 def text_question(question):
     text = normalized(question)
     return (any(word in text for word in TEXT) or READ_AR.search(text) is not None
@@ -899,7 +908,32 @@ def visual_query(question, language=None):
     text = re.sub(r'\s+', ' ', text).strip()
     # Nothing descriptive left ("What did I see 2 minutes ago?", "Was there anything?"): not an appearance query.
     content = [w for w in re.findall(r'\w+', normalized(text)) if not w.isdigit() and (w not in GENERIC or w in _VISUAL_KEEP) and w not in _NOT_VISUAL]
-    return text if content else ''
+    return lebanese_to_msa(text) if content else ''
+
+
+# Lebanese everyday words -> Modern Standard Arabic for the multilingual CLIP text encoder, which was trained on MSA-like
+# text (2026-11-29: "شفت سيارة حمرا؟", "كان في باب مسكّر؟", "شفت قنينة…" ranked the wrong view first, while the MSA
+# phrases ranked them right). Colours, states and objects keep their meaning; negation ("مش", "ما") is untouched.
+LEBANESE_MSA = {
+    'حمرا': 'حمراء', 'زرقا': 'زرقاء', 'خضرا': 'خضراء', 'صفرا': 'صفراء', 'سودا': 'سوداء', 'بيضا': 'بيضاء',
+    'رمادي': 'رمادي', 'بني': 'بني', 'ليموني': 'أصفر', 'كحلي': 'أزرق داكن',
+    'مسكر': 'مغلق', 'مسكرة': 'مغلقة', 'مسكّر': 'مغلق', 'مسكّرة': 'مغلقة', 'مفتوحة': 'مفتوحة',
+    'فاضي': 'فارغ', 'فاضية': 'فارغة', 'مليان': 'ممتلئ', 'مليانة': 'ممتلئة', 'كبيرة': 'كبيرة', 'زغير': 'صغير', 'زغيرة': 'صغيرة',
+    'قنينة': 'زجاجة', 'قنينه': 'زجاجة', 'قناني': 'زجاجات', 'قزازة': 'زجاجة', 'كباية': 'كوب', 'كاسة': 'كأس', 'فنجان': 'فنجان',
+    'لابتوب': 'حاسوب محمول', 'كمبيوتر': 'حاسوب', 'تلفون': 'هاتف', 'موبايل': 'هاتف',
+    'بسكليت': 'دراجة', 'بسكليتات': 'دراجات', 'زبالة': 'قمامة', 'شباك': 'نافذة', 'كنباية': 'أريكة', 'كنبة': 'أريكة',
+    'تخت': 'سرير', 'برّاد': 'ثلاجة', 'براد': 'ثلاجة', 'درج': 'درج', 'بوابة': 'بوابة', 'شجرة': 'شجرة', 'زريعة': 'نبتة',
+    'طرابيزة': 'طاولة', 'كرسي': 'كرسي', 'كراسي': 'كراسي', 'سيارة': 'سيارة', 'سيارات': 'سيارات', 'بوسطة': 'حافلة',
+}
+_LEBANESE_WORD = re.compile(r'(?<![؀-ۿ])(و|ب|بال|ال|عال|لل)?(' + '|'.join(sorted(map(re.escape, LEBANESE_MSA), key=len, reverse=True))
+                            + r')(?![؀-ۿ])')
+
+
+def lebanese_to_msa(text):
+    """The appearance description with Lebanese words in MSA (Arabic text only; other languages unchanged)."""
+    if not re.search(r'[؀-ۿ]', text):
+        return text
+    return _LEBANESE_WORD.sub(lambda m: (m.group(1) or '') + LEBANESE_MSA[m.group(2)], text)
 
 
 # Generic for sign questions, but things a view can show (YOLO has no door class: appearance search can find doors).

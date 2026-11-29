@@ -67,7 +67,7 @@ class HistoricalQuestionTests(unittest.TestCase):
         self.assertEqual(visual_query('What did I see two minutes ago?'), '')          # a time lookup, not an image search
         self.assertEqual(visual_query("Qu'est-ce que j'ai vu il y a deux minutes ?"), '')
         self.assertEqual(visual_query('Avez-vous vu une voiture rouge ?'), 'une voiture rouge')
-        self.assertEqual(visual_query('وين شفت القنينة؟'), 'القنينة')
+        self.assertEqual(visual_query('وين شفت القنينة؟'), 'الزجاجة')   # Lebanese word in MSA for CLIP (2026-11-29)
         self.assertEqual(visual_query('مرقت حد كرسي قبل خمس دقايق؟'), 'حد كرسي')
         self.assertEqual(visual_query('Did I pass a door 5 minutes ago?'), 'door')
 

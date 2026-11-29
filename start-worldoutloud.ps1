@@ -22,6 +22,12 @@ if ($Lan) {
         Write-Warning "Inbound 'Block' firewall rules for Python exist ($(($WolBlocks | ForEach-Object DisplayName | Select-Object -Unique) -join ', ')). Block rules override allow rules; tools\lan-firewall.ps1 -ShowBlocks lists them."
     }
 }
+# Free memory (2026-11-29): the 39.6 s answer of the 30-question test happened while free RAM fell below 300 MB and
+# Windows swapped the backend out (docs/PERFORMANCE.md §17). Warn; never close anything automatically.
+$WolFreeMb = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
+if ($WolFreeMb -lt 4096) {
+    Write-Warning "Only $WolFreeMb MB of memory is free. Answers can stall for 10-40 s when Windows starts swapping; close other large programs (browsers, Teams, games) before a demonstration."
+}
 $WolPython = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 if (!(Test-Path -LiteralPath $WolPython)) { throw 'Existing .venv Python is missing. Restore the existing environment before launching.' }
 & $WolPython --version

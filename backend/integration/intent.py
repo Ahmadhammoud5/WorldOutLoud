@@ -169,6 +169,15 @@ ABSENCE = re.compile(
     r"لم\s*(أر|ار|ترَ|تر|ترى|نر|يكن هناك|تمر|أمر|نمر|تشاهد|أشاهد)|ما\s+(شفت|شفنا|شافت|مريت|مرقنا|مرقت|كان في)", re.IGNORECASE)
 
 
+# A path answer claiming the way is clear, and the caveat that must accompany it (NO_OBSTACLE).
+CLEAR_CLAIM = re.compile(r"\b(nothing|no (obstacles?|objects?))\b[^.]{0,30}\b(in (the|your) (way|path)|blocking|blocks|ahead)\b|"
+                         r"\b(path|way|road|street|route) (is|looks|seems) (clear|free|empty)\b|\bno obstacles?\b|"
+                         r"\b(rien|aucun obstacle)\b[^.]{0,30}\b(passage|chemin|bloque|devant|route)\b|"
+                         r"\b(passage|chemin|route) (est|semble) (libre|dégagée?)\b|"
+                         r"لا (يوجد|أرى|توجد) (شيء|شي|أي|عوائق|عائق)[^.]{0,20}(يعيق|يقطع|يسد|الطريق|طريق)|الطريق (خال|فارغ|سالك)", re.I)
+CLEAR_CAVEAT = re.compile(r"can'?t confirm|cannot confirm|ne (peux|peut) pas confirmer|لا يمكنني التأكد|لا أستطيع التأكد", re.I)
+
+
 def guard(answer, question, language, live_objects=None, forward=False, stored=False):
     """Enforce the non-negotiable rules on any VLM answer. Returns (answer, changed).
 
@@ -184,6 +193,10 @@ def guard(answer, question, language, live_objects=None, forward=False, stored=F
         if 'path' in intents:
             return path_answer(live_objects, language, forward) or NO_OBSTACLE[language], True
         return NO_SAFETY[language], True
+    if 'path' in intents and CLEAR_CLAIM.search(answer) and not CLEAR_CAVEAT.search(answer):
+        # "Nothing blocks the road" without "I can't confirm it is clear" (fresh evaluation 2026-11-29, Arabic safety
+        # question) reads as an all-clear: the fixed caveated sentence, or the detector's factual answer, replaces it.
+        return path_answer(live_objects, language, forward) or NO_OBSTACLE[language], True
     if 'distance' in intents:
         if DISTANCE_NUMBER.search(answer):
             return UNKNOWN_DISTANCE[language], True

@@ -230,3 +230,96 @@ class PresentObjectQuestionTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class EarlierViewTests(unittest.TestCase):
+    """'What was in front of me earlier?' is answered from an earlier scene, not the one still in front of the camera."""
+
+    def test_which_questions_ask_for_an_earlier_scene(self):
+        from backend.integration.memory import earlier_view_question
+        for question in ('What was in front of me earlier?', "Qu'est-ce qu'il y avait devant moi tout à l'heure ?",
+                         'شو كان قدامي من شوي؟', 'What did I see before?'):
+            self.assertTrue(earlier_view_question(question), question)
+        for question in ('What is in front of me?', 'Did I pass a chair?', 'What did I see two minutes ago?',
+                         'What was written on the door?', 'What signs did we pass?'):
+            self.assertFalse(earlier_view_question(question), question)
+
+    @staticmethod
+    def jpeg(pattern, shift=0):
+        import cv2
+        import numpy as np
+        rng = np.random.default_rng(pattern)
+        image = cv2.resize(rng.integers(0, 255, (12, 16, 3), dtype=np.uint8), (640, 480), interpolation=cv2.INTER_LINEAR)
+        image = np.roll(image, shift, axis=1)
+        return cv2.imencode('.jpg', image)[1].tobytes()
+
+    def test_views_of_the_current_scene_are_skipped_newest_first(self):
+        images = {1: self.jpeg(2), 2: self.jpeg(1), 3: self.jpeg(1, shift=4)}   # 3 and 2: the scene still in view
+        worker = SimpleNamespace(clock=lambda: NOW, current={'s': {'captured_at': NOW - 0.5, 'image': self.jpeg(1, shift=2)}},
+                                 db=SimpleNamespace(encoded=lambda sid, frame_id: images[frame_id]))
+        rows = [{'id': 1, 'captured_at': NOW - 120}, {'id': 2, 'captured_at': NOW - 40}, {'id': 3, 'captured_at': NOW - 10}]
+        self.assertEqual([r['id'] for r in SessionWorker.before_current_scene(worker, 's', rows)], [1])
+        worker.current = {'s': {'captured_at': NOW - 30, 'image': self.jpeg(1)}}   # no fresh live view: nothing removed
+        self.assertEqual(len(SessionWorker.before_current_scene(worker, 's', rows)), 3)
+
+
+class ArabicSignReadingTests(unittest.IsolatedAsyncioTestCase):
+    """A remembered sign with Arabic writing is read by Qwen from its stored image (PaddleOCR drops Arabic digits);
+    English/French signs keep the exact OCR quote."""
+
+    def provider(self, text, language):
+        return SimpleNamespace(supplied=None, mode='historical', sampled_at='earlier', language=language, history=[],
+                               provenance={'source': 'stored', 'age_seconds': 120,
+                                           'perception': {'objects': [], 'ocr_text': text},
+                                           'memory': {'event': {'id': 1, 'text': text, 'kind': 'room_sign', 'confidence': 0.9,
+                                                                'last_seen': time.time() - 120, 'details': {'door': 'text_on_door'}},
+                                                      'alternatives': [], 'ambiguous': False}})
+
+    async def test_arabic_sign_is_read_from_the_stored_image(self):
+        class Vision:
+            model, prompts = 'fake', []
+
+            async def answer(self, image, prompt, max_tokens=160):
+                self.prompts.append(prompt)
+                return 'قبل دقيقتين تقريبًا، كان مكتوبًا: «غرفة ٢٠٤».'
+        fake = Vision()
+        vision = routes.EvidenceVision(fake, self.provider('غرفة ٢٤', 'ar'))
+        answer = await vision.answer(b'stored-jpeg', 'شو كان مكتوب عالباب؟')
+        self.assertEqual(vision.answer_source, 'memory_sign_vlm')
+        self.assertIn('٢٠٤', answer)
+        self.assertIn('drops or changes Arabic digits', fake.prompts[0])
+        self.assertIn('Never add a digit', fake.prompts[0])
+
+    async def test_latin_sign_keeps_the_exact_ocr_quote(self):
+        vision = routes.EvidenceVision(SimpleNamespace(model='fake'), self.provider('ROOM 204 COMPUTER LAB', 'en'))
+        answer = await vision.answer(b'stored-jpeg', 'What was written on the door?')
+        self.assertEqual(vision.answer_source, 'memory')
+        self.assertIn('"ROOM 204 COMPUTER LAB"', answer)
+
+
+class PostEvaluationFixTests(unittest.TestCase):
+    """Corrections made after the fresh 30-question evaluation (2026-11-29); not independently validated."""
+
+    def test_walking_past_is_a_past_question(self):
+        for question in ('Which room did I walk past?', 'What did we go past?', 'Which shop have we walked past?'):
+            self.assertTrue(historical_intent(question), question)
+        self.assertFalse(historical_intent('Can I walk to the door?'))
+
+    def test_a_clear_path_claim_always_carries_the_caveat(self):
+        from backend.integration.intent import NO_OBSTACLE, guard
+        for answer, language in (('لا، لا يوجد شيء يقطع الطريق.', 'ar'), ('Nothing is in your way.', 'en'),
+                                 ('Le passage est libre.', 'fr')):
+            replaced, changed = guard(answer, {'ar': 'فيني قطع الطريق؟', 'en': 'Is anything in my way?',
+                                               'fr': 'Est-ce que le passage est bloqué ?'}[language], language)
+            self.assertTrue(changed, answer)
+            self.assertEqual(replaced, NO_OBSTACLE[language])
+        kept, changed = guard(NO_OBSTACLE['en'], 'Is anything in my way?', 'en')
+        self.assertFalse(changed)
+
+    def test_present_object_question_needs_text_confirmed_on_that_object(self):
+        now = time.time()
+        unknown = {**event(1, 'GARD lokker OPEN', 60, 'text'), 'first_seen': now - 63, 'last_seen': now - 60}
+        worker = SimpleNamespace(authorize=lambda sid, token: None, clock=lambda: now,
+                                 current={'s': {'captured_at': now - 0.5, 'objects': []}},
+                                 events=lambda sid, token: [unknown])
+        self.assertFalse(SessionWorker.memory_first(worker, 's', 't', 'What is written on the paper on the table?'))

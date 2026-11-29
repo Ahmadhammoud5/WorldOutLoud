@@ -926,7 +926,12 @@ class SessionWorker:
         if carrier in visible or (carrier in ("product", "label") and visible & PRODUCTS):
             return False
         events = self.events(sid, token)
-        return bool(events) and rank_events(events, question, self.clock()).get("choice") is not None
+        if not events:
+            return False
+        ranked = rank_events(events, question, self.clock())
+        # Only text actually read ON that object: "What is written on the paper on the table?" with no paper in view was
+        # answered from unrelated earlier text of unknown origin (fresh evaluation, 2026-11-29).
+        return ranked.get("choice") is not None and not ranked.get("carrier_unconfirmed")
 
     def _remember_alerts(self, sid, result, captured_at):
         """Server-owned alert texts the client may ask /speech to synthesize (by id only)."""
@@ -1402,6 +1407,36 @@ class SessionWorker:
                 "indexer": self.visual.report() if self.visual is not None else None,
                 "text_languages": [l for l in ("en", "fr", "ar") if ie.text_available(l)]}
 
+    def before_current_scene(self, sid, rows):
+        """``rows`` without the newest stored views that show the scene still in front of the camera.
+
+        Same scene test as the frame selector's (selection.SCENE_CHANGE_BITS on a 9x8 gradient hash: the same scene
+        shifted or re-encoded <= 16 bits apart, different COCO scenes >= 18, measured). Walks newest first and stops at
+        the first different scene, so only a few stored JPEGs are decoded. No fresh live view: rows unchanged."""
+        import cv2
+        from backend.integration.selection import SCENE_CHANGE_BITS
+        item = self.current.get(sid)
+        if item is None or self.clock() - item["captured_at"] > CURRENT_MAX_AGE:
+            return rows
+
+        def gradient_hash(data):
+            gray = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_4)
+            if gray is None:
+                return None
+            tiny = cv2.resize(gray, (9, 8), interpolation=cv2.INTER_AREA).astype(np.int16)
+            return tiny[:, 1:] > tiny[:, :-1]
+        live = gradient_hash(item["image"])
+        if live is None:
+            return rows
+        same = set()
+        for row in sorted(rows, key=lambda r: -r["captured_at"]):
+            encoded = self.db.encoded(sid, row["id"])
+            stored = gradient_hash(encoded) if encoded is not None else None
+            if stored is None or np.count_nonzero(stored != live) > SCENE_CHANGE_BITS:
+                break
+            same.add(row["id"])
+        return [row for row in rows if row["id"] not in same]
+
     def recall(self,sid,token,question,anchor=None,language=None):
         """Historical evidence: sign events first (hybrid ranking), else Mira's frame lookup."""
         from backend.integration.memory import (choose, explicit_text, object_memory_question, object_place_question,
@@ -1456,6 +1491,10 @@ class SessionWorker:
             result[3]['retrieval_method']='event memory: time/exact text/type/semantic/sequence'
             return result
         rows=self.frames(sid,token,start=self.clock()-900,end=self.clock()+2,limit=100)
+        from backend.integration.memory import earlier_view_question
+        if earlier_view_question(question):
+            # "What was in front of me earlier?": stored views of the scene still in front of the camera are not "earlier".
+            rows=self.before_current_scene(sid,rows)
         visual=self.visual_similarities(sid,question,language)
         row=choose(rows,question,self.clock(),visual=visual)
         if row is None and visual is not None:
