@@ -1,5 +1,6 @@
 # Python environment
 .venv/
+.venv-*/
 __pycache__/
 *.pyc
 
@@ -20,8 +21,52 @@ tests/video/
 # Environment variables and secrets
 .env
 .env.*
+!.env.example
 
 # IDE and operating system
 .vscode/
 .idea/
 .DS_Store
+
+# Mira generated runtime data, model weights and temporary outputs
+/data/
+/results/
+/docs/mira/SYNTHETIC_DEMO_RESULTS.json
+*.sqlite
+*.sqlite-*
+*.sqlite3-*
+*.db-journal
+*.db-wal
+*.db-shm
+*.pt
+/yolo26n.pt.download
+*.pth
+*.onnx
+*.engine
+*.ckpt
+*.tmp
+*.log
+*.key
+*.pem
+*.pfx
+*.p12
+.pytest_cache/
+.ruff_cache/
+
+# Local photographs, rendered detections and recordings.
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.avif
+*.mp4
+*.mov
+*.wav
+*.m4a
+# Optional report outputs; Markdown guides remain source documentation.
+/docs/mira/*.docx
+/docs/mira/*RESULTS*.json
+
+# Local resource symlinks used by the Mac native-integration launcher.
+/models
+/.venv

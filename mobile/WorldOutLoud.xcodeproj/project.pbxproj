@@ -1,0 +1,919 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		8F5434CDADACF1BB8A5D8B78 /* WorldOutLoudTests/Live/LiveParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA9C0F7B67EDD9DB8F3E1AB4 /* WorldOutLoudTests/Live/LiveParityTests.swift */; };
+		57B1E599D07722C972FDE5D0 /* WorldOutLoud/Live/LiveScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DED06F0CB456C4B292DAF6E /* WorldOutLoud/Live/LiveScreens.swift */; };
+		8247D48151F273EBE904B770 /* WorldOutLoud/Live/SmoothPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF037E43E0CFDE665293DF03 /* WorldOutLoud/Live/SmoothPreview.swift */; };
+		2968805481D10E6C1F69C96C /* WorldOutLoud/Live/LiveMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13B21BE26C55A7F7C10B6DA /* WorldOutLoud/Live/LiveMotion.swift */; };
+		D11CADC2766093CE58ED539A /* WorldOutLoud/Live/LiveAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3DACC3755ED37EE281757E3 /* WorldOutLoud/Live/LiveAudio.swift */; };
+		750642238DDF415E7093C8B9 /* WorldOutLoud/Live/LivePreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67307838931E21B739506A0B /* WorldOutLoud/Live/LivePreferences.swift */; };
+		44AED667B63ACF88D0280F0B /* WorldOutLoud/Live/LiveSpeechArbiter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5FE9DD9D11A06E95B3F1D93 /* WorldOutLoud/Live/LiveSpeechArbiter.swift */; };
+		B30F4AC9C684FCCE3950C455 /* WorldOutLoud/Live/LiveStrings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78D8479CA1E02F9DF075D260 /* WorldOutLoud/Live/LiveStrings.swift */; };
+		06BE6251E924E3E1582442F6 /* VoiceState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28B25FD608B98477D7349DE7 /* VoiceState.swift */; };
+		0A82A8C3D991C2CAE69ED363 /* AudioRecordingValidation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 724C1558F8FF11FBCDA964E1 /* AudioRecordingValidation.swift */; };
+		0BFB6198E930404299CDEB0B /* CameraStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40AAB007D5B4D056C370668F /* CameraStatus.swift */; };
+		13A174B1F049621F04110B44 /* WorldOutLoud/App/NativeAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33058AB5A5FB2B30AFBDC564 /* WorldOutLoud/App/NativeAPI.swift */; };
+		196CB0A4FF8A88120EAB5FD0 /* HealthStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70766857886AA9B6B841C78A /* HealthStatus.swift */; };
+		1AA80401040AB6B48C3D745B /* WorldOutLoud/App/NativeLiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B711DFA02086E17B17F508A0 /* WorldOutLoud/App/NativeLiveView.swift */; };
+		2C2239EBF42BC7C53B0D1926 /* ServerSettingsViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8079ED20CBBCDD041B8ED740 /* ServerSettingsViewModelTests.swift */; };
+		2FAE1875826763C780C89F23 /* HealthClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 376B2935949B8D2D41D51BA3 /* HealthClient.swift */; };
+		428416EB6CA7B263BCF6A78D /* CameraSessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60B15A1C8204450E1FE7ED24 /* CameraSessionController.swift */; };
+		5131FEE4CFDF4D56172D3952 /* AudioRecordingLimits.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3AE80E965606773B2D1EB0C4 /* AudioRecordingLimits.swift */; };
+		5913D565F75BD27BEBD55192 /* VoiceRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8244441FD2B6DCA478137CED /* VoiceRecording.swift */; };
+		5E2DB58C51A78A0046C942FF /* MicrophoneAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14D058DA69FBA811689ABE7A /* MicrophoneAccess.swift */; };
+		5E3CB2485AFF635EEA65A804 /* SnapshotValidation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02F5467BFE96DA066246B5D8 /* SnapshotValidation.swift */; };
+		666AB30BB11BD3BEFB09D25A /* BackendURLValidation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C853440B01B4B2A741750D13 /* BackendURLValidation.swift */; };
+		7457F1776AC8AF9C996EF772 /* WorldOutLoudTests/NativeFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 577BF252C8F6AE3E74E4DB96 /* WorldOutLoudTests/NativeFlowTests.swift */; };
+		7B4F83596E558D1CA1EFABAE /* AskReply.swift in Sources */ = {isa = PBXBuildFile; fileRef = D604757BADA29401B9DA85B1 /* AskReply.swift */; };
+		7B69F98CB483074C40D34411 /* MicrophonePermission.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45174D63B1DEEFC38B0A13C4 /* MicrophonePermission.swift */; };
+		7D6E206D007C1BDEB7D2CE01 /* AccessibleActionStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37E24F39DD227AB306059DD8 /* AccessibleActionStyle.swift */; };
+		8D02FA5EA904EC6FC2039FDD /* CameraAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C7A701CA6E481CFFCAA7D65 /* CameraAccess.swift */; };
+		A00000000000000000000001 /* WorldOutLoudApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000011 /* WorldOutLoudApp.swift */; };
+		A00000000000000000000002 /* OpeningScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000012 /* OpeningScreen.swift */; };
+		A00000000000000000000003 /* OpeningScreenUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000013 /* OpeningScreenUITests.swift */; };
+		A00000000000000000000004 /* CameraManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000016 /* CameraManager.swift */; };
+		A00000000000000000000005 /* CameraPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000017 /* CameraPreview.swift */; };
+		A00000000000000000000006 /* CameraView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000018 /* CameraView.swift */; };
+		A00000000000000000000007 /* CameraManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000019 /* CameraManagerTests.swift */; };
+		A00000000000000000000008 /* CameraFramePipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000001B /* CameraFramePipeline.swift */; };
+		A00000000000000000000009 /* CameraFramePipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000001C /* CameraFramePipelineTests.swift */; };
+		A000000000000000000000D1 /* AskAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000000B1 /* AskAPIClient.swift */; };
+		A000000000000000000000D2 /* SnapshotQuestionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000000B2 /* SnapshotQuestionModel.swift */; };
+		A000000000000000000000D3 /* SnapshotQuestionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000000B3 /* SnapshotQuestionView.swift */; };
+		A000000000000000000000D4 /* SnapshotTestScenario.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000000B4 /* SnapshotTestScenario.swift */; };
+		A000000000000000000000D5 /* SnapshotQuestionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000000000000000000B5 /* SnapshotQuestionTests.swift */; };
+		A000000000000000000000E1 /* BackendConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000E1 /* BackendConfiguration.swift */; };
+		A000000000000000000000E2 /* ServerSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000E2 /* ServerSettingsView.swift */; };
+		A000000000000000000000E3 /* BackendConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B000000000000000000000E3 /* BackendConfigurationTests.swift */; };
+		AA9900000000000000000001 /* PremiumTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA9900000000000000000002 /* PremiumTheme.swift */; };
+		B72024A346CDB3628E8EA480 /* WorldOutLoudTests/NativeIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8874FECFECDBD94E5C990D6D /* WorldOutLoudTests/NativeIntegrationTests.swift */; };
+		BFA836D3E3A8AB05B9E8A86C /* WorldOutLoud/App/NativeLiveModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7F452A066B34B3A9F499BBB /* WorldOutLoud/App/NativeLiveModel.swift */; };
+		C000000000000000000000F1 /* AudioRecordingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D000000000000000000000F1 /* AudioRecordingService.swift */; };
+		C000000000000000000000F2 /* VoiceRecordingModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D000000000000000000000F2 /* VoiceRecordingModel.swift */; };
+		C000000000000000000000F3 /* VoiceRecordingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D000000000000000000000F3 /* VoiceRecordingView.swift */; };
+		C000000000000000000000F4 /* VoiceRecordingTestScenario.swift in Sources */ = {isa = PBXBuildFile; fileRef = D000000000000000000000F4 /* VoiceRecordingTestScenario.swift */; };
+		C000000000000000000000F5 /* VoiceRecordingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D000000000000000000000F5 /* VoiceRecordingTests.swift */; };
+		C51364405BE410A0A49907B3 /* BackendURLStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13447A92F085DB292CA2CE92 /* BackendURLStore.swift */; };
+		C9B5BA7C2FD29A0172101E1D /* ConfiguredAskService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1734221452CABC38443A21FF /* ConfiguredAskService.swift */; };
+		CA5C512B7A40374C06C336CC /* ServerSettingsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D89DE9E1520C97F3DF4668B0 /* ServerSettingsViewModel.swift */; };
+		E01B1792EB65E8632529AA87 /* WorldOutLoudUITests/NativeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5AE6C51C5653120DFC40B22 /* WorldOutLoudUITests/NativeUITests.swift */; };
+		E3AEFFAEDD2A773446C098CA /* CameraFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18047629009B40C173E09FBC /* CameraFrame.swift */; };
+		E4AEF07686466517BCF53ED8 /* AppDependencies.swift in Sources */ = {isa = PBXBuildFile; fileRef = E220BF6A1D3C348D4480501C /* AppDependencies.swift */; };
+		ED332C85D77083447F6372E0 /* HTTPTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A88230A9899216A22E5CE970 /* HTTPTransport.swift */; };
+		F10000000000000000000002 /* CameraVoiceQuestion.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000001 /* CameraVoiceQuestion.swift */; };
+		F300000000000000000000E1 /* AssistantReply.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000E1 /* AssistantReply.swift */; };
+		F300000000000000000000E2 /* AssistantAPIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000E2 /* AssistantAPIClient.swift */; };
+		F300000000000000000000E3 /* ConfiguredAssistantService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000E3 /* ConfiguredAssistantService.swift */; };
+		F300000000000000000000E4 /* AssistantQuestionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000E4 /* AssistantQuestionModel.swift */; };
+		F300000000000000000000E5 /* AssistantTestScenario.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000E5 /* AssistantTestScenario.swift */; };
+		F300000000000000000000E6 /* AssistantQuestionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000E6 /* AssistantQuestionTests.swift */; };
+		F40000000000000000000001 /* AnswerSpeechService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F40000000000000000000002 /* AnswerSpeechService.swift */; };
+		F50000000000000000000065 /* StreamingFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50000000000000000000001 /* StreamingFrame.swift */; };
+		F50000000000000000000066 /* FrameStreamingTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50000000000000000000002 /* FrameStreamingTransport.swift */; };
+		F50000000000000000000067 /* CameraStreamingModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50000000000000000000003 /* CameraStreamingModel.swift */; };
+		F5000000000000000000006A /* CameraStreamingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F50000000000000000000006 /* CameraStreamingTests.swift */; };
+		F8E20E1301EB5C10BA1F5233 /* HealthProgressStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = D925E06C349CE8705A8A26E3 /* HealthProgressStyle.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A00000000000000000000042 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000050 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A00000000000000000000040;
+			remoteInfo = WorldOutLoud;
+		};
+		A00000000000000000000045 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000050 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A00000000000000000000040;
+			remoteInfo = WorldOutLoud;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		CA9C0F7B67EDD9DB8F3E1AB4 /* WorldOutLoudTests/Live/LiveParityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoudTests/Live/LiveParityTests.swift; sourceTree = SOURCE_ROOT; };
+		3DED06F0CB456C4B292DAF6E /* WorldOutLoud/Live/LiveScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoud/Live/LiveScreens.swift; sourceTree = SOURCE_ROOT; };
+		EF037E43E0CFDE665293DF03 /* WorldOutLoud/Live/SmoothPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoud/Live/SmoothPreview.swift; sourceTree = SOURCE_ROOT; };
+		D13B21BE26C55A7F7C10B6DA /* WorldOutLoud/Live/LiveMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoud/Live/LiveMotion.swift; sourceTree = SOURCE_ROOT; };
+		F3DACC3755ED37EE281757E3 /* WorldOutLoud/Live/LiveAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoud/Live/LiveAudio.swift; sourceTree = SOURCE_ROOT; };
+		67307838931E21B739506A0B /* WorldOutLoud/Live/LivePreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoud/Live/LivePreferences.swift; sourceTree = SOURCE_ROOT; };
+		F5FE9DD9D11A06E95B3F1D93 /* WorldOutLoud/Live/LiveSpeechArbiter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoud/Live/LiveSpeechArbiter.swift; sourceTree = SOURCE_ROOT; };
+		78D8479CA1E02F9DF075D260 /* WorldOutLoud/Live/LiveStrings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoud/Live/LiveStrings.swift; sourceTree = SOURCE_ROOT; };
+		02F5467BFE96DA066246B5D8 /* SnapshotValidation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotValidation.swift; sourceTree = "<group>"; };
+		13447A92F085DB292CA2CE92 /* BackendURLStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackendURLStore.swift; sourceTree = "<group>"; };
+		14D058DA69FBA811689ABE7A /* MicrophoneAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrophoneAccess.swift; sourceTree = "<group>"; };
+		1734221452CABC38443A21FF /* ConfiguredAskService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfiguredAskService.swift; sourceTree = "<group>"; };
+		18047629009B40C173E09FBC /* CameraFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraFrame.swift; sourceTree = "<group>"; };
+		28B25FD608B98477D7349DE7 /* VoiceState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceState.swift; sourceTree = "<group>"; };
+		2C7A701CA6E481CFFCAA7D65 /* CameraAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraAccess.swift; sourceTree = "<group>"; };
+		33058AB5A5FB2B30AFBDC564 /* WorldOutLoud/App/NativeAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoud/App/NativeAPI.swift; sourceTree = SOURCE_ROOT; };
+		376B2935949B8D2D41D51BA3 /* HealthClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthClient.swift; sourceTree = "<group>"; };
+		37E24F39DD227AB306059DD8 /* AccessibleActionStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibleActionStyle.swift; sourceTree = "<group>"; };
+		3AE80E965606773B2D1EB0C4 /* AudioRecordingLimits.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecordingLimits.swift; sourceTree = "<group>"; };
+		40AAB007D5B4D056C370668F /* CameraStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraStatus.swift; sourceTree = "<group>"; };
+		45174D63B1DEEFC38B0A13C4 /* MicrophonePermission.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrophonePermission.swift; sourceTree = "<group>"; };
+		577BF252C8F6AE3E74E4DB96 /* WorldOutLoudTests/NativeFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoudTests/NativeFlowTests.swift; sourceTree = SOURCE_ROOT; };
+		60B15A1C8204450E1FE7ED24 /* CameraSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraSessionController.swift; sourceTree = "<group>"; };
+		70766857886AA9B6B841C78A /* HealthStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthStatus.swift; sourceTree = "<group>"; };
+		724C1558F8FF11FBCDA964E1 /* AudioRecordingValidation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecordingValidation.swift; sourceTree = "<group>"; };
+		8079ED20CBBCDD041B8ED740 /* ServerSettingsViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSettingsViewModelTests.swift; sourceTree = "<group>"; };
+		8244441FD2B6DCA478137CED /* VoiceRecording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceRecording.swift; sourceTree = "<group>"; };
+		8874FECFECDBD94E5C990D6D /* WorldOutLoudTests/NativeIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoudTests/NativeIntegrationTests.swift; sourceTree = SOURCE_ROOT; };
+		A00000000000000000000011 /* WorldOutLoudApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoudApp.swift; sourceTree = "<group>"; };
+		A00000000000000000000012 /* OpeningScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpeningScreen.swift; sourceTree = "<group>"; };
+		A00000000000000000000013 /* OpeningScreenUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpeningScreenUITests.swift; sourceTree = "<group>"; };
+		A00000000000000000000014 /* WorldOutLoud.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = WorldOutLoud.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A00000000000000000000015 /* WorldOutLoudUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = WorldOutLoudUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A00000000000000000000016 /* CameraManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraManager.swift; sourceTree = "<group>"; };
+		A00000000000000000000017 /* CameraPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraPreview.swift; sourceTree = "<group>"; };
+		A00000000000000000000018 /* CameraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraView.swift; sourceTree = "<group>"; };
+		A00000000000000000000019 /* CameraManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraManagerTests.swift; sourceTree = "<group>"; };
+		A0000000000000000000001A /* WorldOutLoudTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = WorldOutLoudTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A0000000000000000000001B /* CameraFramePipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraFramePipeline.swift; sourceTree = "<group>"; };
+		A0000000000000000000001C /* CameraFramePipelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraFramePipelineTests.swift; sourceTree = "<group>"; };
+		A000000000000000000000B1 /* AskAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskAPIClient.swift; sourceTree = "<group>"; };
+		A000000000000000000000B2 /* SnapshotQuestionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotQuestionModel.swift; sourceTree = "<group>"; };
+		A000000000000000000000B3 /* SnapshotQuestionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotQuestionView.swift; sourceTree = "<group>"; };
+		A000000000000000000000B4 /* SnapshotTestScenario.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotTestScenario.swift; sourceTree = "<group>"; };
+		A000000000000000000000B5 /* SnapshotQuestionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotQuestionTests.swift; sourceTree = "<group>"; };
+		A88230A9899216A22E5CE970 /* HTTPTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTTPTransport.swift; sourceTree = "<group>"; };
+		AA9900000000000000000002 /* PremiumTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PremiumTheme.swift; sourceTree = "<group>"; };
+		B000000000000000000000E1 /* BackendConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackendConfiguration.swift; sourceTree = "<group>"; };
+		B000000000000000000000E2 /* ServerSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSettingsView.swift; sourceTree = "<group>"; };
+		B000000000000000000000E3 /* BackendConfigurationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackendConfigurationTests.swift; sourceTree = "<group>"; };
+		B711DFA02086E17B17F508A0 /* WorldOutLoud/App/NativeLiveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoud/App/NativeLiveView.swift; sourceTree = SOURCE_ROOT; };
+		C5AE6C51C5653120DFC40B22 /* WorldOutLoudUITests/NativeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoudUITests/NativeUITests.swift; sourceTree = SOURCE_ROOT; };
+		C853440B01B4B2A741750D13 /* BackendURLValidation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackendURLValidation.swift; sourceTree = "<group>"; };
+		D000000000000000000000F1 /* AudioRecordingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecordingService.swift; sourceTree = "<group>"; };
+		D000000000000000000000F2 /* VoiceRecordingModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceRecordingModel.swift; sourceTree = "<group>"; };
+		D000000000000000000000F3 /* VoiceRecordingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceRecordingView.swift; sourceTree = "<group>"; };
+		D000000000000000000000F4 /* VoiceRecordingTestScenario.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceRecordingTestScenario.swift; sourceTree = "<group>"; };
+		D000000000000000000000F5 /* VoiceRecordingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceRecordingTests.swift; sourceTree = "<group>"; };
+		D604757BADA29401B9DA85B1 /* AskReply.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskReply.swift; sourceTree = "<group>"; };
+		D7F452A066B34B3A9F499BBB /* WorldOutLoud/App/NativeLiveModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorldOutLoud/App/NativeLiveModel.swift; sourceTree = SOURCE_ROOT; };
+		D89DE9E1520C97F3DF4668B0 /* ServerSettingsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerSettingsViewModel.swift; sourceTree = "<group>"; };
+		D925E06C349CE8705A8A26E3 /* HealthProgressStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthProgressStyle.swift; sourceTree = "<group>"; };
+		E220BF6A1D3C348D4480501C /* AppDependencies.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDependencies.swift; sourceTree = "<group>"; };
+		F10000000000000000000001 /* CameraVoiceQuestion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraVoiceQuestion.swift; sourceTree = "<group>"; };
+		F200000000000000000000E1 /* AssistantReply.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantReply.swift; sourceTree = "<group>"; };
+		F200000000000000000000E2 /* AssistantAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantAPIClient.swift; sourceTree = "<group>"; };
+		F200000000000000000000E3 /* ConfiguredAssistantService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfiguredAssistantService.swift; sourceTree = "<group>"; };
+		F200000000000000000000E4 /* AssistantQuestionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantQuestionModel.swift; sourceTree = "<group>"; };
+		F200000000000000000000E5 /* AssistantTestScenario.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantTestScenario.swift; sourceTree = "<group>"; };
+		F200000000000000000000E6 /* AssistantQuestionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantQuestionTests.swift; sourceTree = "<group>"; };
+		F40000000000000000000002 /* AnswerSpeechService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnswerSpeechService.swift; sourceTree = "<group>"; };
+		F50000000000000000000001 /* StreamingFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamingFrame.swift; sourceTree = "<group>"; };
+		F50000000000000000000002 /* FrameStreamingTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameStreamingTransport.swift; sourceTree = "<group>"; };
+		F50000000000000000000003 /* CameraStreamingModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraStreamingModel.swift; sourceTree = "<group>"; };
+		F50000000000000000000006 /* CameraStreamingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraStreamingTests.swift; sourceTree = "<group>"; };
+		F60000000000000000000001 /* Configuration/Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Configuration/Signing.xcconfig; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A00000000000000000000031 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A00000000000000000000034 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A00000000000000000000037 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		017F9322FB59DF79BD310D23 /* Audio */ = {
+			isa = PBXGroup;
+			children = (
+				3AE80E965606773B2D1EB0C4 /* AudioRecordingLimits.swift */,
+				45174D63B1DEEFC38B0A13C4 /* MicrophonePermission.swift */,
+				8244441FD2B6DCA478137CED /* VoiceRecording.swift */,
+				28B25FD608B98477D7349DE7 /* VoiceState.swift */,
+			);
+			path = Audio;
+			sourceTree = "<group>";
+		};
+		0783EEEABE8C13A5D262CADD /* Networking */ = {
+			isa = PBXGroup;
+			children = (
+				F200000000000000000000E3 /* ConfiguredAssistantService.swift */,
+				F200000000000000000000E2 /* AssistantAPIClient.swift */,
+				A000000000000000000000B1 /* AskAPIClient.swift */,
+				1734221452CABC38443A21FF /* ConfiguredAskService.swift */,
+				F50000000000000000000002 /* FrameStreamingTransport.swift */,
+				A88230A9899216A22E5CE970 /* HTTPTransport.swift */,
+				376B2935949B8D2D41D51BA3 /* HealthClient.swift */,
+			);
+			path = Networking;
+			sourceTree = "<group>";
+		};
+		08BE8CF7094BFF8F15A08A7D /* Voice */ = {
+			isa = PBXGroup;
+			children = (
+				D000000000000000000000F3 /* VoiceRecordingView.swift */,
+			);
+			path = Voice;
+			sourceTree = "<group>";
+		};
+		1568FE36EA8F7C08C676A511 /* Camera */ = {
+			isa = PBXGroup;
+			children = (
+				A00000000000000000000017 /* CameraPreview.swift */,
+				A00000000000000000000018 /* CameraView.swift */,
+			);
+			path = Camera;
+			sourceTree = "<group>";
+		};
+		1F3CE035243320B352504389 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				59CA0A1B8BB96ACCA9912915 /* Audio */,
+				951468771E501D4E46EE4C03 /* Camera */,
+				3C91896BD3315F19C772F687 /* Configuration */,
+				0783EEEABE8C13A5D262CADD /* Networking */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		2BEBEAA5FC596DECEFBCC97E /* Backend */ = {
+			isa = PBXGroup;
+			children = (
+				B000000000000000000000E3 /* BackendConfigurationTests.swift */,
+				8079ED20CBBCDD041B8ED740 /* ServerSettingsViewModelTests.swift */,
+			);
+			path = Backend;
+			sourceTree = "<group>";
+		};
+		38BE71EB3DB68B9205674E99 /* Questions */ = {
+			isa = PBXGroup;
+			children = (
+				F200000000000000000000E1 /* AssistantReply.swift */,
+				F10000000000000000000001 /* CameraVoiceQuestion.swift */,
+				D604757BADA29401B9DA85B1 /* AskReply.swift */,
+				02F5467BFE96DA066246B5D8 /* SnapshotValidation.swift */,
+			);
+			path = Questions;
+			sourceTree = "<group>";
+		};
+		3C91896BD3315F19C772F687 /* Configuration */ = {
+			isa = PBXGroup;
+			children = (
+				13447A92F085DB292CA2CE92 /* BackendURLStore.swift */,
+			);
+			path = Configuration;
+			sourceTree = "<group>";
+		};
+		512A454FFC822A59035291B3 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				017F9322FB59DF79BD310D23 /* Audio */,
+				E227BA1C97555DC103B2B2CC /* Backend */,
+				F84FF5176C29A6E29414E843 /* Camera */,
+				38BE71EB3DB68B9205674E99 /* Questions */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		527416D8F4EC9049CD610EF7 /* Questions */ = {
+			isa = PBXGroup;
+			children = (
+				F200000000000000000000E6 /* AssistantQuestionTests.swift */,
+				A000000000000000000000B5 /* SnapshotQuestionTests.swift */,
+			);
+			path = Questions;
+			sourceTree = "<group>";
+		};
+		59A40164460B66D268705861 /* Questions */ = {
+			isa = PBXGroup;
+			children = (
+				A000000000000000000000B3 /* SnapshotQuestionView.swift */,
+			);
+			path = Questions;
+			sourceTree = "<group>";
+		};
+		59CA0A1B8BB96ACCA9912915 /* Audio */ = {
+			isa = PBXGroup;
+			children = (
+				F40000000000000000000002 /* AnswerSpeechService.swift */,
+				D000000000000000000000F1 /* AudioRecordingService.swift */,
+				724C1558F8FF11FBCDA964E1 /* AudioRecordingValidation.swift */,
+				14D058DA69FBA811689ABE7A /* MicrophoneAccess.swift */,
+			);
+			path = Audio;
+			sourceTree = "<group>";
+		};
+		5BBB150CBAD82D58DBB841B1 /* Settings */ = {
+			isa = PBXGroup;
+			children = (
+				B000000000000000000000E2 /* ServerSettingsView.swift */,
+			);
+			path = Settings;
+			sourceTree = "<group>";
+		};
+		6DE0D034CF46C7DEFB5991B2 /* TestSupport */ = {
+			isa = PBXGroup;
+			children = (
+				F200000000000000000000E5 /* AssistantTestScenario.swift */,
+				A000000000000000000000B4 /* SnapshotTestScenario.swift */,
+				D000000000000000000000F4 /* VoiceRecordingTestScenario.swift */,
+			);
+			path = TestSupport;
+			sourceTree = "<group>";
+		};
+		88F4E4A71C9C5A2018698FF4 /* Components */ = {
+			isa = PBXGroup;
+			children = (
+				37E24F39DD227AB306059DD8 /* AccessibleActionStyle.swift */,
+				AA9900000000000000000002 /* PremiumTheme.swift */,
+				D925E06C349CE8705A8A26E3 /* HealthProgressStyle.swift */,
+			);
+			path = Components;
+			sourceTree = "<group>";
+		};
+		8B44242AC311C64E7FCDBA87 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				1568FE36EA8F7C08C676A511 /* Camera */,
+				88F4E4A71C9C5A2018698FF4 /* Components */,
+				F0D6000D1783C2B9941ED40D /* Home */,
+				59A40164460B66D268705861 /* Questions */,
+				5BBB150CBAD82D58DBB841B1 /* Settings */,
+				08BE8CF7094BFF8F15A08A7D /* Voice */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		951468771E501D4E46EE4C03 /* Camera */ = {
+			isa = PBXGroup;
+			children = (
+				2C7A701CA6E481CFFCAA7D65 /* CameraAccess.swift */,
+				A0000000000000000000001B /* CameraFramePipeline.swift */,
+				60B15A1C8204450E1FE7ED24 /* CameraSessionController.swift */,
+			);
+			path = Camera;
+			sourceTree = "<group>";
+		};
+		9797E9D51FB1A8D1BC776929 /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				F50000000000000000000003 /* CameraStreamingModel.swift */,
+				F200000000000000000000E4 /* AssistantQuestionModel.swift */,
+				B000000000000000000000E1 /* BackendConfiguration.swift */,
+				A00000000000000000000016 /* CameraManager.swift */,
+				D89DE9E1520C97F3DF4668B0 /* ServerSettingsViewModel.swift */,
+				A000000000000000000000B2 /* SnapshotQuestionModel.swift */,
+				D000000000000000000000F2 /* VoiceRecordingModel.swift */,
+			);
+			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000020 = {
+			isa = PBXGroup;
+			children = (
+				F60000000000000000000001 /* Configuration/Signing.xcconfig */,
+				A00000000000000000000021 /* WorldOutLoud */,
+				A00000000000000000000022 /* WorldOutLoudUITests */,
+				A00000000000000000000024 /* WorldOutLoudTests */,
+				A00000000000000000000023 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A00000000000000000000021 /* WorldOutLoud */ = {
+			isa = PBXGroup;
+			children = (
+				B355A7F0D5C7A023CC6593C2 /* App */,
+				512A454FFC822A59035291B3 /* Models */,
+				1F3CE035243320B352504389 /* Services */,
+				9797E9D51FB1A8D1BC776929 /* ViewModels */,
+				8B44242AC311C64E7FCDBA87 /* Views */,
+			);
+			path = WorldOutLoud;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000022 /* WorldOutLoudUITests */ = {
+			isa = PBXGroup;
+			children = (
+				C5AE6C51C5653120DFC40B22 /* WorldOutLoudUITests/NativeUITests.swift */,
+				A00000000000000000000013 /* OpeningScreenUITests.swift */,
+			);
+			path = WorldOutLoudUITests;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000023 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A00000000000000000000014 /* WorldOutLoud.app */,
+				A00000000000000000000015 /* WorldOutLoudUITests.xctest */,
+				A0000000000000000000001A /* WorldOutLoudTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A00000000000000000000024 /* WorldOutLoudTests */ = {
+			isa = PBXGroup;
+			children = (
+				8874FECFECDBD94E5C990D6D /* WorldOutLoudTests/NativeIntegrationTests.swift */,
+				577BF252C8F6AE3E74E4DB96 /* WorldOutLoudTests/NativeFlowTests.swift */,
+				DF3A72CE792A5AFF1900FB80 /* Audio */,
+				2BEBEAA5FC596DECEFBCC97E /* Backend */,
+				BB8A841F98FCB22BD217DE8D /* Camera */,
+				527416D8F4EC9049CD610EF7 /* Questions */,
+							CA9C0F7B67EDD9DB8F3E1AB4 /* WorldOutLoudTests/Live/LiveParityTests.swift */,
+);
+			path = WorldOutLoudTests;
+			sourceTree = "<group>";
+		};
+		B355A7F0D5C7A023CC6593C2 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				33058AB5A5FB2B30AFBDC564 /* WorldOutLoud/App/NativeAPI.swift */,
+				D7F452A066B34B3A9F499BBB /* WorldOutLoud/App/NativeLiveModel.swift */,
+				B711DFA02086E17B17F508A0 /* WorldOutLoud/App/NativeLiveView.swift */,
+				6DE0D034CF46C7DEFB5991B2 /* TestSupport */,
+				E220BF6A1D3C348D4480501C /* AppDependencies.swift */,
+				A00000000000000000000011 /* WorldOutLoudApp.swift */,
+							78D8479CA1E02F9DF075D260 /* WorldOutLoud/Live/LiveStrings.swift */,
+				F5FE9DD9D11A06E95B3F1D93 /* WorldOutLoud/Live/LiveSpeechArbiter.swift */,
+				67307838931E21B739506A0B /* WorldOutLoud/Live/LivePreferences.swift */,
+				F3DACC3755ED37EE281757E3 /* WorldOutLoud/Live/LiveAudio.swift */,
+				D13B21BE26C55A7F7C10B6DA /* WorldOutLoud/Live/LiveMotion.swift */,
+				EF037E43E0CFDE665293DF03 /* WorldOutLoud/Live/SmoothPreview.swift */,
+				3DED06F0CB456C4B292DAF6E /* WorldOutLoud/Live/LiveScreens.swift */,
+);
+			path = App;
+			sourceTree = "<group>";
+		};
+		BB8A841F98FCB22BD217DE8D /* Camera */ = {
+			isa = PBXGroup;
+			children = (
+				F50000000000000000000006 /* CameraStreamingTests.swift */,
+				A0000000000000000000001C /* CameraFramePipelineTests.swift */,
+				A00000000000000000000019 /* CameraManagerTests.swift */,
+			);
+			path = Camera;
+			sourceTree = "<group>";
+		};
+		DF3A72CE792A5AFF1900FB80 /* Audio */ = {
+			isa = PBXGroup;
+			children = (
+				D000000000000000000000F5 /* VoiceRecordingTests.swift */,
+			);
+			path = Audio;
+			sourceTree = "<group>";
+		};
+		E227BA1C97555DC103B2B2CC /* Backend */ = {
+			isa = PBXGroup;
+			children = (
+				C853440B01B4B2A741750D13 /* BackendURLValidation.swift */,
+				70766857886AA9B6B841C78A /* HealthStatus.swift */,
+			);
+			path = Backend;
+			sourceTree = "<group>";
+		};
+		F0D6000D1783C2B9941ED40D /* Home */ = {
+			isa = PBXGroup;
+			children = (
+				A00000000000000000000012 /* OpeningScreen.swift */,
+			);
+			path = Home;
+			sourceTree = "<group>";
+		};
+		F84FF5176C29A6E29414E843 /* Camera */ = {
+			isa = PBXGroup;
+			children = (
+				F50000000000000000000001 /* StreamingFrame.swift */,
+				18047629009B40C173E09FBC /* CameraFrame.swift */,
+				40AAB007D5B4D056C370668F /* CameraStatus.swift */,
+			);
+			path = Camera;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A00000000000000000000040 /* WorldOutLoud */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00000000000000000000061 /* Build configuration list for PBXNativeTarget "WorldOutLoud" */;
+			buildPhases = (
+				A00000000000000000000030 /* Sources */,
+				A00000000000000000000031 /* Frameworks */,
+				A00000000000000000000032 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = WorldOutLoud;
+			productName = WorldOutLoud;
+			productReference = A00000000000000000000014 /* WorldOutLoud.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A00000000000000000000041 /* WorldOutLoudUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00000000000000000000062 /* Build configuration list for PBXNativeTarget "WorldOutLoudUITests" */;
+			buildPhases = (
+				A00000000000000000000033 /* Sources */,
+				A00000000000000000000034 /* Frameworks */,
+				A00000000000000000000035 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A00000000000000000000043 /* PBXTargetDependency */,
+			);
+			name = WorldOutLoudUITests;
+			productName = WorldOutLoudUITests;
+			productReference = A00000000000000000000015 /* WorldOutLoudUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		A00000000000000000000044 /* WorldOutLoudTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00000000000000000000063 /* Build configuration list for PBXNativeTarget "WorldOutLoudTests" */;
+			buildPhases = (
+				A00000000000000000000036 /* Sources */,
+				A00000000000000000000037 /* Frameworks */,
+				A00000000000000000000038 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A00000000000000000000046 /* PBXTargetDependency */,
+			);
+			name = WorldOutLoudTests;
+			productName = WorldOutLoudTests;
+			productReference = A0000000000000000000001A /* WorldOutLoudTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A00000000000000000000050 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2720;
+				TargetAttributes = {
+					A00000000000000000000040 = {
+						CreatedOnToolsVersion = 27.2;
+					};
+					A00000000000000000000041 = {
+						CreatedOnToolsVersion = 27.2;
+						TestTargetID = A00000000000000000000040;
+					};
+					A00000000000000000000044 = {
+						CreatedOnToolsVersion = 27.2;
+						TestTargetID = A00000000000000000000040;
+					};
+				};
+			};
+			buildConfigurationList = A00000000000000000000060 /* Build configuration list for PBXProject "WorldOutLoud" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A00000000000000000000020;
+			productRefGroup = A00000000000000000000023 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A00000000000000000000040 /* WorldOutLoud */,
+				A00000000000000000000041 /* WorldOutLoudUITests */,
+				A00000000000000000000044 /* WorldOutLoudTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A00000000000000000000032 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A00000000000000000000035 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A00000000000000000000038 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A00000000000000000000030 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1AA80401040AB6B48C3D745B /* WorldOutLoud/App/NativeLiveView.swift in Sources */,
+				BFA836D3E3A8AB05B9E8A86C /* WorldOutLoud/App/NativeLiveModel.swift in Sources */,
+				13A174B1F049621F04110B44 /* WorldOutLoud/App/NativeAPI.swift in Sources */,
+				F50000000000000000000065 /* StreamingFrame.swift in Sources */,
+				F50000000000000000000066 /* FrameStreamingTransport.swift in Sources */,
+				F50000000000000000000067 /* CameraStreamingModel.swift in Sources */,
+				F300000000000000000000E5 /* AssistantTestScenario.swift in Sources */,
+				F300000000000000000000E4 /* AssistantQuestionModel.swift in Sources */,
+				F300000000000000000000E3 /* ConfiguredAssistantService.swift in Sources */,
+				F300000000000000000000E2 /* AssistantAPIClient.swift in Sources */,
+				F300000000000000000000E1 /* AssistantReply.swift in Sources */,
+				F10000000000000000000002 /* CameraVoiceQuestion.swift in Sources */,
+				A000000000000000000000D4 /* SnapshotTestScenario.swift in Sources */,
+				C000000000000000000000F4 /* VoiceRecordingTestScenario.swift in Sources */,
+				E4AEF07686466517BCF53ED8 /* AppDependencies.swift in Sources */,
+				A00000000000000000000001 /* WorldOutLoudApp.swift in Sources */,
+				5131FEE4CFDF4D56172D3952 /* AudioRecordingLimits.swift in Sources */,
+				7B69F98CB483074C40D34411 /* MicrophonePermission.swift in Sources */,
+				5913D565F75BD27BEBD55192 /* VoiceRecording.swift in Sources */,
+				06BE6251E924E3E1582442F6 /* VoiceState.swift in Sources */,
+				666AB30BB11BD3BEFB09D25A /* BackendURLValidation.swift in Sources */,
+				196CB0A4FF8A88120EAB5FD0 /* HealthStatus.swift in Sources */,
+				E3AEFFAEDD2A773446C098CA /* CameraFrame.swift in Sources */,
+				0BFB6198E930404299CDEB0B /* CameraStatus.swift in Sources */,
+				7B4F83596E558D1CA1EFABAE /* AskReply.swift in Sources */,
+				5E3CB2485AFF635EEA65A804 /* SnapshotValidation.swift in Sources */,
+				F40000000000000000000001 /* AnswerSpeechService.swift in Sources */,
+				C000000000000000000000F1 /* AudioRecordingService.swift in Sources */,
+				0A82A8C3D991C2CAE69ED363 /* AudioRecordingValidation.swift in Sources */,
+				5E2DB58C51A78A0046C942FF /* MicrophoneAccess.swift in Sources */,
+				8D02FA5EA904EC6FC2039FDD /* CameraAccess.swift in Sources */,
+				A00000000000000000000008 /* CameraFramePipeline.swift in Sources */,
+				428416EB6CA7B263BCF6A78D /* CameraSessionController.swift in Sources */,
+				C51364405BE410A0A49907B3 /* BackendURLStore.swift in Sources */,
+				A000000000000000000000D1 /* AskAPIClient.swift in Sources */,
+				C9B5BA7C2FD29A0172101E1D /* ConfiguredAskService.swift in Sources */,
+				ED332C85D77083447F6372E0 /* HTTPTransport.swift in Sources */,
+				2FAE1875826763C780C89F23 /* HealthClient.swift in Sources */,
+				A000000000000000000000E1 /* BackendConfiguration.swift in Sources */,
+				A00000000000000000000004 /* CameraManager.swift in Sources */,
+				CA5C512B7A40374C06C336CC /* ServerSettingsViewModel.swift in Sources */,
+				A000000000000000000000D2 /* SnapshotQuestionModel.swift in Sources */,
+				C000000000000000000000F2 /* VoiceRecordingModel.swift in Sources */,
+				A00000000000000000000005 /* CameraPreview.swift in Sources */,
+				A00000000000000000000006 /* CameraView.swift in Sources */,
+				7D6E206D007C1BDEB7D2CE01 /* AccessibleActionStyle.swift in Sources */,
+				AA9900000000000000000001 /* PremiumTheme.swift in Sources */,
+				F8E20E1301EB5C10BA1F5233 /* HealthProgressStyle.swift in Sources */,
+				A00000000000000000000002 /* OpeningScreen.swift in Sources */,
+				A000000000000000000000D3 /* SnapshotQuestionView.swift in Sources */,
+				A000000000000000000000E2 /* ServerSettingsView.swift in Sources */,
+				C000000000000000000000F3 /* VoiceRecordingView.swift in Sources */,
+							B30F4AC9C684FCCE3950C455 /* WorldOutLoud/Live/LiveStrings.swift in Sources */,
+				44AED667B63ACF88D0280F0B /* WorldOutLoud/Live/LiveSpeechArbiter.swift in Sources */,
+				750642238DDF415E7093C8B9 /* WorldOutLoud/Live/LivePreferences.swift in Sources */,
+				D11CADC2766093CE58ED539A /* WorldOutLoud/Live/LiveAudio.swift in Sources */,
+				2968805481D10E6C1F69C96C /* WorldOutLoud/Live/LiveMotion.swift in Sources */,
+				8247D48151F273EBE904B770 /* WorldOutLoud/Live/SmoothPreview.swift in Sources */,
+				57B1E599D07722C972FDE5D0 /* WorldOutLoud/Live/LiveScreens.swift in Sources */,
+);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A00000000000000000000033 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E01B1792EB65E8632529AA87 /* WorldOutLoudUITests/NativeUITests.swift in Sources */,
+				A00000000000000000000003 /* OpeningScreenUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A00000000000000000000036 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7457F1776AC8AF9C996EF772 /* WorldOutLoudTests/NativeFlowTests.swift in Sources */,
+				B72024A346CDB3628E8EA480 /* WorldOutLoudTests/NativeIntegrationTests.swift in Sources */,
+				F5000000000000000000006A /* CameraStreamingTests.swift in Sources */,
+				F300000000000000000000E6 /* AssistantQuestionTests.swift in Sources */,
+				C000000000000000000000F5 /* VoiceRecordingTests.swift in Sources */,
+				A000000000000000000000E3 /* BackendConfigurationTests.swift in Sources */,
+				2C2239EBF42BC7C53B0D1926 /* ServerSettingsViewModelTests.swift in Sources */,
+				A00000000000000000000009 /* CameraFramePipelineTests.swift in Sources */,
+				A00000000000000000000007 /* CameraManagerTests.swift in Sources */,
+				A000000000000000000000D5 /* SnapshotQuestionTests.swift in Sources */,
+							8F5434CDADACF1BB8A5D8B78 /* WorldOutLoudTests/Live/LiveParityTests.swift in Sources */,
+);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A00000000000000000000043 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A00000000000000000000040 /* WorldOutLoud */;
+			targetProxy = A00000000000000000000042 /* PBXContainerItemProxy */;
+		};
+		A00000000000000000000046 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A00000000000000000000040 /* WorldOutLoud */;
+			targetProxy = A00000000000000000000045 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		A00000000000000000000070 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		A00000000000000000000071 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A00000000000000000000072 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = F60000000000000000000001 /* Configuration/Signing.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = WorldOutLoud;
+				INFOPLIST_KEY_NSCameraUsageDescription = "While Live is on, WorldOutLoud sends sampled camera images to your paired computer to describe your surroundings, read text and warn about obstacles. Faces are covered before images are shown or kept. Nothing is sent before you agree and press Start Camera.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "WorldOutLoud connects to your configured backend when you test, send a question or explicitly start a consented camera stream. It does not discover or scan devices.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "While Live is on and the microphone switch is on, WorldOutLoud listens for your spoken questions and sends them to your paired computer for transcription and answers. Listening pauses while the app speaks, and recordings are deleted after use.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.worldoutloud.WorldOutLoud;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		A00000000000000000000073 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = F60000000000000000000001 /* Configuration/Signing.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = WorldOutLoud;
+				INFOPLIST_KEY_NSCameraUsageDescription = "While Live is on, WorldOutLoud sends sampled camera images to your paired computer to describe your surroundings, read text and warn about obstacles. Faces are covered before images are shown or kept. Nothing is sent before you agree and press Start Camera.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "WorldOutLoud connects to your configured backend when you test, send a question or explicitly start a consented camera stream. It does not discover or scan devices.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "While Live is on and the microphone switch is on, WorldOutLoud listens for your spoken questions and sends them to your paired computer for transcription and answers. Listening pauses while the app speaks, and recordings are deleted after use.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.worldoutloud.WorldOutLoud;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		A00000000000000000000074 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = org.worldoutloud.WorldOutLoudUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = WorldOutLoud;
+			};
+			name = Debug;
+		};
+		A00000000000000000000075 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = org.worldoutloud.WorldOutLoudUITests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = WorldOutLoud;
+			};
+			name = Release;
+		};
+		A00000000000000000000076 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = org.worldoutloud.WorldOutLoudTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/WorldOutLoud.app/WorldOutLoud";
+			};
+			name = Debug;
+		};
+		A00000000000000000000077 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = org.worldoutloud.WorldOutLoudTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/WorldOutLoud.app/WorldOutLoud";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A00000000000000000000060 /* Build configuration list for PBXProject "WorldOutLoud" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A00000000000000000000070 /* Debug */,
+				A00000000000000000000071 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A00000000000000000000061 /* Build configuration list for PBXNativeTarget "WorldOutLoud" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A00000000000000000000072 /* Debug */,
+				A00000000000000000000073 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A00000000000000000000062 /* Build configuration list for PBXNativeTarget "WorldOutLoudUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A00000000000000000000074 /* Debug */,
+				A00000000000000000000075 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A00000000000000000000063 /* Build configuration list for PBXNativeTarget "WorldOutLoudTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A00000000000000000000076 /* Debug */,
+				A00000000000000000000077 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A00000000000000000000050 /* Project object */;
+}

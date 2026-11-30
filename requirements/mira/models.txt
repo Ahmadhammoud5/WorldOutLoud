@@ -1,0 +1,4 @@
+-r core.txt
+ultralytics>=8.4,<9
+rfdetr>=1.3,<2
+# Fixed-IoU evaluation needs only the detector runtime and core dependencies.

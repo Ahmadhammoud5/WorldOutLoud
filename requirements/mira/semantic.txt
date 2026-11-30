@@ -1,0 +1,4 @@
+-r core.txt
+# Historical optional experiment, NOT part of this milestone or team installation.
+# SemanticSearch is disabled; evaluate compatibility before provisioning OpenCLIP.
+# No conflicting Pillow constraint is added to the team environment.
