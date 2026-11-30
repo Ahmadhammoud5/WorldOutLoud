@@ -3,7 +3,7 @@
 **Overview:**
 - The native app is in `mobile/` (SwiftUI, iOS 18, Swift 6).
 - It runs **no AI model**: everything runs on the backend computer ([SETUP.md](SETUP.md)). Nothing needs to be downloaded onto the iPhone.
-- Build it from branch **`develop`**.
+- Build it from branch **`main`** (final release) or **`develop`**.
 - **Rebuild:** the last device build (26 Nov) predates the final native code (`e218d71`, 27 Nov: laptop natural voice, Apple voice ranking, blurred preview, faster sending), so a rebuild is required. Later changes were backend and web only; the app receives them automatically.
 
 ## 1. Build and install with Xcode

@@ -4,7 +4,7 @@
 - All AI runs on **one computer, the backend**: Ahmad's Windows laptop or Karim's Mac.
 - Phones only need a browser or the native app ([IOS_SETUP.md](IOS_SETUP.md)).
 - **Model weights are never in Git.** Each tool below downloads only missing files, checks their SHA-256 values and never overwrites existing files. The backend itself never downloads anything.
-- Use branch **`develop`**.
+- Use branch **`main`** (final stable release) or **`develop`** (shared development; identical at release).
 
 **Reference hardware:**
 - **Windows:** i7-12650H, RTX 3060 Laptop GPU (6 GB), 16 GB RAM.
@@ -19,7 +19,7 @@ Run demonstrations on mains power, with at least 4 GB of RAM free.
 ```powershell
 git clone https://github.com/Ahmadhammoud5/WorldOutLoud.git
 Set-Location WorldOutLoud
-git switch develop
+git switch main          # or develop for development
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pip check
@@ -31,7 +31,7 @@ py -3.13 -m venv .venv
 brew install git python@3.13 python@3.12 node postgresql@17 mkcert nss
 brew install --cask ollama
 git clone https://github.com/Ahmadhammoud5/WorldOutLoud.git && cd WorldOutLoud
-git switch develop
+git switch main          # or develop for development
 python3.13 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
 .venv/bin/python -m pip install -r requirements.txt
@@ -175,7 +175,7 @@ git diff --check
 
 | Symptom | Fix |
 |---|---|
-| Launcher says the branch is wrong | `git switch develop` |
+| Launcher says the branch is wrong | `git switch main` (or `develop`) |
 | "Qwen3-VL not found" | `ollama pull qwen3-vl:4b-instruct`, and keep Ollama running |
 | Backend refuses to start: privacy models missing | `provision_assistive_models` (YuNet and YOLO26n-pose are required) |
 | No appearance search | CLIP files missing: run `provision_assistive_models`; check `WOL_IMAGE_EMBEDDINGS` is not `0` |

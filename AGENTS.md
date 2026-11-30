@@ -76,10 +76,11 @@ provisioned as described in the README, not auto-fetched by the backend.
 
 ## Branches and publishing
 
-`develop` is the final shared branch (29 Nov 2026): it contains the complete
-application. Work from `develop`; fetch and pull it with `--ff-only`. Older
-personal and integration branches are kept as backups; do not merge them back,
-recreate or delete them. Do not modify or merge into `main` without an explicit task
+Branches: `main` is the final stable version for the professor (released
+30 Nov 2026 from `develop`); `develop` is the shared development and integration
+branch; feature branches keep previous work and history. Work from `develop`; fetch
+and pull it with `--ff-only`. Do not merge old feature branches back, recreate or
+delete them. Do not modify or merge into `main` without an explicit task
 authorizing that. Commit/push/merge only within the user's scope. Check `git status`
 and branches before edits. Full integration uses one backend process and an authorized PostgreSQL
 database. Never install Karim's conflicting Mac OCR pins over the backend runtime;

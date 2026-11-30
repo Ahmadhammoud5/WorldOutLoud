@@ -47,7 +47,7 @@ University project, *Multimedia Database and Image Processing*, Fall 2026/2027, 
 
 ## Setup and start
 
-The full guide is [docs/SETUP.md](docs/SETUP.md). In short, on branch **`develop`**:
+The full guide is [docs/SETUP.md](docs/SETUP.md). In short, on branch **`main`** (final release; `develop` is the shared development branch):
 
 **Windows**
 

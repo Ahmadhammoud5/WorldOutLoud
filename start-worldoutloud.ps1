@@ -4,7 +4,7 @@ param([ValidateRange(1,65535)][int]$Port = 8443, [switch]$NoBrowser, [switch]$Ch
       [switch]$Lan, [string]$LanIp)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-if ((git branch --show-current) -notin @('develop','integration/full-system','feature/web-responsive-ui','feature/real-device-fixes','feature/ios-privacy-voice-performance')) { throw 'Run this application on develop (the final shared branch). No branch was changed.' }
+if ((git branch --show-current) -notin @('main','develop','integration/full-system','feature/web-responsive-ui','feature/real-device-fixes','feature/ios-privacy-voice-performance')) { throw 'Run this application on main (final release) or develop (shared development). No branch was changed.' }
 if ($Lan) {
     # Phone access needs the Private network profile and an inbound rule scoped to it (never Public).
     $WolProfiles = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -ne 'Disconnected' })
